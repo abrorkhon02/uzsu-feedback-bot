@@ -46,24 +46,45 @@ export class TelegramStub {
     this.members.set(`${chatId}:${userId}`, { status, ...(isMember === undefined ? {} : { isMember }) });
   }
 
+  private gate: { chatId: number; started: () => void; released: Promise<void> } | null = null;
+
+  /**
+   * Holds the next sendMessage to `chatId` in flight until release() is
+   * called; `started` resolves once that send has begun.
+   */
+  gateNextSend(chatId: number): { started: Promise<void>; release: () => void } {
+    let release!: () => void;
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => (started = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    this.gate = { chatId, started, released };
+    return { started: startedPromise, release };
+  }
+
   /** The next call of `method` fails with a Bot API error. */
   failNext(method: string, code: number, description: string): void {
     this.failures.push({ method, code, description });
   }
 
-  readonly transformer: Transformer = (_prev, method, payload) => {
+  readonly transformer: Transformer = async (_prev, method, payload) => {
     const plain = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
+    const gate = this.gate;
+    if (gate && method === 'sendMessage' && plain.chat_id === gate.chatId) {
+      this.gate = null;
+      gate.started();
+      await gate.released;
+    }
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
     this.calls.push(call);
     const failureIndex = this.failures.findIndex((f) => f.method === method);
     if (failureIndex >= 0) {
       call.failed = true;
       const [failure] = this.failures.splice(failureIndex, 1);
-      return Promise.resolve({ ok: false, error_code: failure!.code, description: failure!.description } as never);
+      return { ok: false, error_code: failure!.code, description: failure!.description } as never;
     }
     const result = this.result(method, plain);
     if (method === 'sendMessage') call.messageId = (result as { message_id: number }).message_id;
-    return Promise.resolve({ ok: true, result } as never);
+    return { ok: true, result } as never;
   };
 
   private result(method: string, payload: Record<string, unknown>): unknown {

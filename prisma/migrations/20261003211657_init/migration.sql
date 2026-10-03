@@ -1,3 +1,6 @@
+-- CreateSchema
+CREATE SCHEMA IF NOT EXISTS "public";
+
 -- CreateEnum
 CREATE TYPE "CaseType" AS ENUM ('IDEA', 'FEEDBACK', 'PERSON', 'COMPLIANCE');
 
@@ -52,7 +55,8 @@ CREATE TABLE "submitters" (
 CREATE TABLE "case_events" (
     "id" UUID NOT NULL,
     "case_id" UUID NOT NULL,
-    "seq" INTEGER NOT NULL,
+    "seq" INTEGER,
+    "pending_order" INTEGER,
     "kind" "CaseEventKind" NOT NULL,
     "text" TEXT,
     "from_status" "CaseStatus",
@@ -61,6 +65,8 @@ CREATE TABLE "case_events" (
     "occurred_on" DATE NOT NULL,
     "occurred_at" TIMESTAMPTZ(3),
     "delivery_pending" BOOLEAN NOT NULL DEFAULT false,
+    "superseded" BOOLEAN NOT NULL DEFAULT false,
+    "push_pending" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "case_events_pkey" PRIMARY KEY ("id")
 );
@@ -84,7 +90,13 @@ CREATE INDEX "cases_delivery_pending_idx" ON "cases"("delivery_pending");
 CREATE INDEX "case_events_delivery_pending_idx" ON "case_events"("delivery_pending");
 
 -- CreateIndex
+CREATE INDEX "case_events_push_pending_idx" ON "case_events"("push_pending");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "case_events_case_id_seq_key" ON "case_events"("case_id", "seq");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "case_events_case_id_pending_order_key" ON "case_events"("case_id", "pending_order");
 
 -- AddForeignKey
 ALTER TABLE "cases" ADD CONSTRAINT "cases_submitter_id_fkey" FOREIGN KEY ("submitter_id") REFERENCES "submitters"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -92,8 +104,8 @@ ALTER TABLE "cases" ADD CONSTRAINT "cases_submitter_id_fkey" FOREIGN KEY ("submi
 -- AddForeignKey
 ALTER TABLE "case_events" ADD CONSTRAINT "case_events_case_id_fkey" FOREIGN KEY ("case_id") REFERENCES "cases"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- Anonymity constraints (hand-written; Prisma does not model CHECK
--- constraints or triggers but preserves them).
+-- Anonymity and ordering constraints (hand-written; Prisma does not model
+-- CHECK constraints or triggers but preserves them).
 
 -- A case carries a submitter row and a submission time if and only if it is
 -- named. An anonymous case cannot be joined to any identity.
@@ -110,13 +122,50 @@ ALTER TABLE "case_events" ADD CONSTRAINT "case_events_actor_matches_kind" CHECK 
         AND "actor_reviewer_id" IS NOT NULL AND "occurred_at" IS NOT NULL)
 );
 
--- Submitter actions on an anonymous case are stored with a date only.
+-- An event has either a seq or, while it is a pending anonymous submitter
+-- action, a pending_order. A row without seq carries no time of day.
+ALTER TABLE "case_events" ADD CONSTRAINT "case_events_seq_or_pending_order" CHECK (
+    ("seq" IS NOT NULL AND "pending_order" IS NULL)
+    OR ("seq" IS NULL AND "pending_order" IS NOT NULL
+        AND "delivery_pending"
+        AND "kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN')
+        AND "occurred_at" IS NULL)
+);
+
+-- Only a withdrawal can be superseded, and a superseded one is settled.
+ALTER TABLE "case_events" ADD CONSTRAINT "case_events_superseded_withdrawal" CHECK (
+    NOT "superseded" OR ("kind" = 'WITHDRAWN' AND "seq" IS NOT NULL AND NOT "delivery_pending")
+);
+
+-- Only status changes and public replies are pushed to a submitter.
+ALTER TABLE "case_events" ADD CONSTRAINT "case_events_push_kind" CHECK (
+    NOT "push_pending" OR "kind" IN ('STATUS_CHANGE', 'PUBLIC_REPLY')
+);
+
+-- Submitter actions on an anonymous case are stored with a date only, a
+-- named submitter's actions always carry a time (so a row without seq, which
+-- has no time, always belongs to an anonymous case), and an anonymous case
+-- is never flagged for a push.
 CREATE FUNCTION "case_events_anonymous_date_only"() RETURNS trigger AS $$
+DECLARE
+    case_is_anonymous BOOLEAN;
 BEGIN
-    IF NEW."kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN')
-       AND NEW."occurred_at" IS NOT NULL
-       AND EXISTS (SELECT 1 FROM "cases" WHERE "id" = NEW."case_id" AND "anonymous") THEN
-        RAISE EXCEPTION 'anonymous submitter events must not store a time of day'
+    SELECT "anonymous" INTO case_is_anonymous FROM "cases" WHERE "id" = NEW."case_id";
+    IF case_is_anonymous IS NULL THEN
+        RETURN NEW; -- The foreign key reports a missing case.
+    END IF;
+    IF NEW."kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN') THEN
+        IF case_is_anonymous AND NEW."occurred_at" IS NOT NULL THEN
+            RAISE EXCEPTION 'anonymous submitter events must not store a time of day'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NOT case_is_anonymous AND NEW."occurred_at" IS NULL THEN
+            RAISE EXCEPTION 'named submitter events must store a time'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    IF case_is_anonymous AND NEW."push_pending" THEN
+        RAISE EXCEPTION 'anonymous cases are never pushed to'
             USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;

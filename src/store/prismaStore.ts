@@ -323,16 +323,20 @@ export class PrismaCaseStore implements CaseStore {
     await this.prisma.caseEvent.update({ where: { id: eventId }, data: { deliveryPending: false } });
   }
 
-  async listPushPending(): Promise<CaseEventRecord[]> {
+  async listPushPending(caseId?: string): Promise<CaseEventRecord[]> {
     const rows = await this.prisma.caseEvent.findMany({
-      where: { pushPending: true },
+      where: { pushPending: true, ...(caseId ? { caseId } : {}) },
       orderBy: [{ caseId: 'asc' }, { seq: 'asc' }],
     });
     return rows.map(toEvent);
   }
 
-  async clearPushPending(eventId: string): Promise<void> {
-    await this.prisma.caseEvent.update({ where: { id: eventId }, data: { pushPending: false } });
+  async clearPushPending(eventId: string): Promise<boolean> {
+    const updated = await this.prisma.caseEvent.updateMany({
+      where: { id: eventId, pushPending: true },
+      data: { pushPending: false },
+    });
+    return updated.count === 1;
   }
 
   async listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]> {

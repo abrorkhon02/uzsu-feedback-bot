@@ -279,7 +279,7 @@ describe('item 6: durable pushes to named submitters', () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     h.tg.failNext('sendMessage', 502, 'Bad Gateway');
     await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Thanks.', 'PUBLIC_REPLY').then(async (r) => {
-      if (r.ok) await h.app.delivery.pushEvent(r.record, r.event);
+      if (r.ok) await h.app.delivery.dispatchPushes(r.record.id);
     });
     h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user');
     expect((await h.app.runBatch()).pushes).toBe(0);
@@ -373,6 +373,72 @@ describe('item 8: retention removes the card', () => {
 
   it('states in /privacy that other copies are cleared by the chat admins', async () => {
     await h.send(privateText(alice, '/privacy'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('are not removed by the bot; the chat admins clear them');
+    expect(h.tg.lastTextTo(alice.id)).toContain('are generally not removed by the bot; the chat admins clear them');
+  });
+});
+
+describe('round 3: push order and single dispatch', () => {
+  const pushesTo = (chatId: number) =>
+    h.tg.textsTo(chatId).filter((t) => t.startsWith('Update on your case') || t.startsWith('Reply on your case'));
+
+  it('drops a failed "Seen" push once "In progress" exists, so only the current status arrives', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
+    await h.send(groupCallback(reviewer, CHATS.shared, `r:seen:${result.caseId}`));
+    expect(pushesTo(alice.id)).toEqual([]);
+
+    await h.send(groupCallback(reviewer, CHATS.shared, `r:prog:${result.caseId}`));
+    expect(pushesTo(alice.id)).toEqual([
+      `Update on your case ${result.reference}: the status is now In progress.\n\nUzSU Germany team`,
+    ]);
+    const events = await h.store.listEvents(result.caseId);
+    expect(events.map((e) => [e.toStatus, e.pushPending])).toEqual([
+      ['SEEN', false],
+      ['IN_PROGRESS', false],
+    ]);
+    // The batch has nothing left to retry, so "Seen" is never sent.
+    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect(pushesTo(alice.id)).toHaveLength(1);
+    expect(pushesTo(alice.id).join('\n')).not.toContain('Seen');
+  });
+
+  it('still sends public replies, in seq order, after an earlier failure', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
+    const first = await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'First reply.', 'PUBLIC_REPLY');
+    if (first.ok) await h.app.delivery.dispatchPushes(result.caseId);
+    expect(pushesTo(alice.id)).toEqual([]);
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', reviewer.id, null);
+    await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Second reply.', 'PUBLIC_REPLY');
+    await h.app.delivery.dispatchPushes(result.caseId);
+    expect(pushesTo(alice.id)).toEqual([
+      `Reply on your case ${result.reference}:\n\nFirst reply.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Reply on your case ${result.reference}:\n\nSecond reply.\n\nUzSU Germany team`,
+    ]);
+  });
+
+  it('sends exactly once when an immediate send overlaps a batch retry', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    await h.send(groupCallback(reviewer, CHATS.shared, `r:reply:${result.caseId}`));
+    const prompt = h.tg.messagesTo(CHATS.shared).at(-1)!;
+
+    // The immediate push of the reply is held in flight, with its pending
+    // flag still set, while the hourly batch runs.
+    const gate = h.tg.gateNextSend(alice.id);
+    const immediate = h.send(
+      groupText(reviewer, CHATS.shared, 'One reply only.', {
+        replyTo: { messageId: prompt.messageId!, text: String(prompt.payload.text) },
+      }),
+    );
+    await gate.started;
+    expect(await h.store.listPushPending(result.caseId)).toHaveLength(1);
+    const batch = h.app.runBatch();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    gate.release();
+    await Promise.all([immediate, batch]);
+
+    expect(pushesTo(alice.id)).toEqual([`Reply on your case ${result.reference}:\n\nOne reply only.\n\nUzSU Germany team`]);
+    expect(await h.store.listPushPending()).toEqual([]);
   });
 });

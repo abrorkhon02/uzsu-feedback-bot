@@ -94,7 +94,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
     const result = await cases.reviewerSetStatus(caseId, target, ctx.from!.id, text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
     await delivery.refreshCard(caseId);
-    await delivery.pushEvent(result.record, result.event);
+    await delivery.dispatchPushes(result.record.id);
     return { ok: true, reference: result.record.reference };
   }
 
@@ -230,7 +230,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
       return;
     }
     if (kind === 'PUBLIC_REPLY') {
-      await delivery.pushEvent(result.record, result.event);
+      await delivery.dispatchPushes(result.record.id);
       await ctx.reply(reviewer.replySent(record.reference));
     } else {
       await ctx.reply(reviewer.noteSaved(record.reference));

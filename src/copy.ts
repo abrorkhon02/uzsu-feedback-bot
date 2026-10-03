@@ -159,7 +159,7 @@ export const member = {
     'Anonymous cases: the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives anonymous cases in an hourly batch. Your writing style and small details can still identify you.\n\n' +
     'Who reads what: ideas and feedback go to the executive of the chosen department. Cases about a situation involving someone and compliance concerns go to the sensitive cases team, or to UzSU Global if you choose that.\n\n' +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
-    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. The bot then also tries to delete its case card in the team chat. Other copies in the team chats, such as the prompts and notices the bot posted and the team’s own messages, are not removed by the bot; the chat admins clear them.\n\n' +
+    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in the team chats, such as the case cards, prompts and notices the bot posted and the team’s own messages, are generally not removed by the bot; the chat admins clear them.\n\n' +
     `Deletion requests and questions: ${contact}`,
 };
 

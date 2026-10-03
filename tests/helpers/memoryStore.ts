@@ -209,16 +209,20 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve();
   }
 
-  listPushPending(): Promise<CaseEventRecord[]> {
+  listPushPending(caseId?: string): Promise<CaseEventRecord[]> {
     return Promise.resolve(
-      [...this.events.values()].filter((e) => e.pushPending).sort(byHistory).map((e) => structuredClone(e)),
+      [...this.events.values()]
+        .filter((e) => e.pushPending && (caseId === undefined || e.caseId === caseId))
+        .sort(byHistory)
+        .map((e) => structuredClone(e)),
     );
   }
 
-  clearPushPending(eventId: string): Promise<void> {
+  clearPushPending(eventId: string): Promise<boolean> {
     const row = this.events.get(eventId);
-    if (row) row.pushPending = false;
-    return Promise.resolve();
+    if (!row?.pushPending) return Promise.resolve(false);
+    row.pushPending = false;
+    return Promise.resolve(true);
   }
 
   private closedRows(cutoff: IsoDate): Row[] {

@@ -145,11 +145,14 @@ submission. Reviewers see name, username and timestamp on the card.
 ## Retention and privacy
 
 - Cases in `IMPLEMENTED`, `DECLINED` or `WITHDRAWN` are deleted 12 months after
-  closing, with their events. A daily job enforces it, and first makes a
-  best-effort attempt to delete the case's current card in the reviewer chat.
-  Other copies in the reviewer groups (earlier cards, forced-reply prompts,
-  notices and the reviewers' own messages) are not removed by the bot; the
-  group admins clear them. `/privacy` says so.
+  closing, with their events. A daily job enforces it.
+- Before deleting a case, the job makes a best-effort attempt to delete the
+  case's current card in the reviewer chat. Telegram lets a bot delete a
+  message only within 48 hours of sending it, even as an admin, so for a
+  year-old card the attempt normally fails.
+- Cards and every other copy in the reviewer groups (forced-reply prompts,
+  notices and the reviewers' own messages) are cleared by the group admins,
+  by hand or with the group's auto-delete timer. `/privacy` says so.
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
   cases, who reads which type, retention, and a contact for deletion requests.
 

@@ -192,17 +192,23 @@ every department chat; the config validation enforces this.
 
 For each group:
 
-1. Add the bot as a member, then promote it to admin with the "Delete
-   messages" right. Admin status lets it read the replies to its prompts and
-   check membership with `getChatMember`. The delete right lets the
-   retention job remove a year-old case card; without it, Telegram only lets
-   a bot delete its own messages for 48 hours, and the card stays until a
-   group admin removes it. Card deletion is best effort either way: earlier
-   cards, prompts and notices are never removed by the bot, so group admins
-   clear old messages themselves.
+1. Add the bot as a member, then promote it to admin. It needs no special
+   admin rights; admin status lets it read the replies to its prompts and
+   check membership with `getChatMember`.
 2. For a forum group, enable Topics and create one topic per department.
 3. Remember that membership of the group is the authorization: anyone in the
    group can act on its cases. Group admins control who reviews.
+
+Old messages in the reviewer groups are the group admins' job. When the
+retention job deletes a case, it also tries to delete the case's current
+card, but Telegram lets a bot delete a message only within 48 hours of
+sending it, admin rights or not. For a case closed 12 months earlier the
+attempt therefore normally fails (it is logged as `card_delete_failed`),
+and the card stays. Earlier cards, forced-reply prompts, notices and the
+reviewers' own messages are never deleted by the bot. Group admins clear
+old cards and other copies by hand, or set the group's auto-delete timer
+(Telegram's "Auto-delete messages" setting) so messages disappear on their
+own after the chosen period.
 
 Reviewers act from their own accounts. Replies sent as an anonymous group
 admin are refused.

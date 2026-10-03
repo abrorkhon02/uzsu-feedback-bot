@@ -93,8 +93,10 @@ export interface CaseStore {
   listPendingEvents(): Promise<CaseEventRecord[]>;
   markEventDelivered(eventId: string): Promise<void>;
 
-  listPushPending(): Promise<CaseEventRecord[]>;
-  clearPushPending(eventId: string): Promise<void>;
+  /** Events awaiting a push, all or for one case, in seq order per case. */
+  listPushPending(caseId?: string): Promise<CaseEventRecord[]>;
+  /** Clears the push flag only if it is still set; true when it was. */
+  clearPushPending(eventId: string): Promise<boolean>;
 
   /** Closed cases with closedOn on or before the cutoff. */
   listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]>;

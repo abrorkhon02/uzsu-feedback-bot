@@ -12,6 +12,7 @@ import { buttons, caseKindLabel, push, reviewer, routeLabel, statusLabel } from 
 import { berlinDateTime } from '../domain/dates';
 import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
 import type { CardLocation, CaseEventRecord, CaseRecord } from '../domain/types';
+import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from './caseService';
 
@@ -75,6 +76,9 @@ function isNotModified(error: unknown): boolean {
  * delivers anonymous cases and anonymous submitter actions.
  */
 export class Delivery {
+  /** Serialises push dispatch per case. */
+  private readonly pushLock = new KeyedLock();
+
   constructor(
     private readonly api: Api,
     private readonly routing: RoutingConfig,
@@ -219,34 +223,64 @@ export class Delivery {
   }
 
   /**
-   * Pushes a status change or public reply to a named submitter and clears
-   * its pending flag on success. Anonymous submitters are never pushed to.
-   * A failed push stays pending for the hourly batch, except when Telegram
-   * reports the chat as unreachable for good (403, the bot was blocked).
+   * Sends every pending push of a case to its named submitter, in seq order.
+   * Anonymous submitters are never pushed to.
+   *
+   * All dispatch for one case runs under a per-case lock and re-reads the
+   * pending pushes inside it, so an immediate send and a batch retry never
+   * send the same event twice. A status push is dropped (cleared, not sent)
+   * when the case has a later status event, so the member never receives an
+   * outdated status. Public replies are always sent. On a failure the
+   * remaining pushes wait for the next batch, which keeps them in order;
+   * a 403 (the bot was blocked) clears the failed push instead.
+   * Returns the number of pushes sent.
    */
-  async pushEvent(record: CaseRecord, event: CaseEventRecord): Promise<boolean> {
-    if (record.anonymous || !record.submitter || !event.pushPending) return false;
-    let text: string | null = null;
-    if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
-      text = push.statusChanged(record.reference, event.toStatus, event.text);
-    } else if (event.kind === 'PUBLIC_REPLY' && event.text) {
-      text = push.publicReply(record.reference, event.text);
-    }
-    if (text === null) {
-      await this.cases.store.clearPushPending(event.id);
-      return false;
-    }
-    try {
-      await this.api.sendMessage(record.submitter.chatId, truncate(text));
-    } catch (error) {
-      logError(this.logger, error, 'push_failed');
-      if (error instanceof GrammyError && error.error_code === 403) {
-        await this.cases.store.clearPushPending(event.id);
+  dispatchPushes(caseId: string): Promise<number> {
+    return this.pushLock.run(caseId, async () => {
+      const record = await this.cases.findById(caseId);
+      const pending = await this.cases.store.listPushPending(caseId);
+      if (pending.length === 0) return 0;
+      if (!record || record.anonymous || !record.submitter) {
+        for (const event of pending) await this.cases.store.clearPushPending(event.id);
+        return 0;
       }
-      return false;
+      const events = await this.cases.listEvents(caseId);
+      const lastStatusSeq = Math.max(
+        0,
+        ...events
+          .filter((e) => e.seq !== null && (e.kind === 'STATUS_CHANGE' || (e.kind === 'WITHDRAWN' && !e.superseded)))
+          .map((e) => e.seq!),
+      );
+      let sent = 0;
+      for (const event of pending) {
+        const text = this.pushText(record, event);
+        const stale = event.kind === 'STATUS_CHANGE' && event.seq !== null && event.seq < lastStatusSeq;
+        if (text === null || stale) {
+          await this.cases.store.clearPushPending(event.id);
+          continue;
+        }
+        try {
+          await this.api.sendMessage(record.submitter.chatId, truncate(text));
+        } catch (error) {
+          logError(this.logger, error, 'push_failed');
+          if (error instanceof GrammyError && error.error_code === 403) {
+            await this.cases.store.clearPushPending(event.id);
+            continue;
+          }
+          break;
+        }
+        if (await this.cases.store.clearPushPending(event.id)) sent += 1;
+      }
+      return sent;
+    });
+  }
+
+  private pushText(record: CaseRecord, event: CaseEventRecord): string | null {
+    if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
+      return push.statusChanged(record.reference, event.toStatus, event.text);
     }
-    await this.cases.store.clearPushPending(event.id);
-    return true;
+    if (event.kind === 'PUBLIC_REPLY' && event.text) return push.publicReply(record.reference, event.text);
+    return null;
   }
 
   /** Immediate delivery of a new named case. Failures are retried by the batch. */
@@ -382,10 +416,10 @@ export class Delivery {
       }
     }
 
-    for (const event of await this.cases.store.listPushPending()) {
+    const pushCaseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
+    for (const caseId of pushCaseIds) {
       try {
-        const record = await this.cases.findById(event.caseId);
-        if (record && (await this.pushEvent(record, event))) result.pushes += 1;
+        result.pushes += await this.dispatchPushes(caseId);
       } catch (error) {
         result.failures += 1;
         logError(this.logger, error, 'batch_push_failed');
