@@ -1,0 +1,35 @@
+{
+  "name": "uzsu-feedback-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram bot for named and anonymous feedback from UzSU Germany members, with a small case workflow for the team.",
+  "license": "UNLICENSED",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "postinstall": "prisma generate",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:db": "vitest run --config vitest.db.config.mts",
+    "start": "node --env-file=.env dist/main.js"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "grammy": "1.46.0",
+    "pino": "9.14.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "20.19.43",
+    "eslint": "9.39.5",
+    "prisma": "6.19.3",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.71.0",
+    "vitest": "4.1.11"
+  }
+}

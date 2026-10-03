@@ -1,0 +1,271 @@
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { dbToIsoDate, isoDateToDb } from '../domain/dates';
+import type {
+  CardLocation,
+  CaseEventRecord,
+  CaseRecord,
+  CaseStatus,
+  IsoDate,
+} from '../domain/types';
+import { ReferenceTakenError, type CaseStore, type NewCaseData, type NewEventData } from './types';
+
+const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
+
+type CaseRow = Prisma.CaseGetPayload<{ include: { submitter: true } }>;
+type EventRow = Prisma.CaseEventGetPayload<object>;
+
+function toCase(row: CaseRow): CaseRecord {
+  const card: CardLocation | null =
+    row.cardChatId !== null && row.cardMessageId !== null
+      ? { chatId: Number(row.cardChatId), threadId: row.cardThreadId, messageId: row.cardMessageId }
+      : null;
+  return {
+    id: row.id,
+    reference: row.reference,
+    anonymous: row.anonymous,
+    type: row.type,
+    department: row.department,
+    region: row.region,
+    sentiment: row.sentiment,
+    status: row.status,
+    body: row.body,
+    solution: row.solution,
+    routeKey: row.routeKey,
+    submittedOn: dbToIsoDate(row.submittedOn),
+    submittedAt: row.submittedAt,
+    closedOn: row.closedOn ? dbToIsoDate(row.closedOn) : null,
+    deliveryPending: row.deliveryPending,
+    card,
+    submitter: row.submitter
+      ? {
+          telegramUserId: Number(row.submitter.telegramUserId),
+          chatId: Number(row.submitter.chatId),
+          username: row.submitter.username,
+          displayName: row.submitter.displayName,
+        }
+      : null,
+  };
+}
+
+function toEvent(row: EventRow): CaseEventRecord {
+  return {
+    id: row.id,
+    caseId: row.caseId,
+    seq: row.seq,
+    kind: row.kind,
+    text: row.text,
+    fromStatus: row.fromStatus,
+    toStatus: row.toStatus,
+    actorReviewerId: row.actorReviewerId === null ? null : Number(row.actorReviewerId),
+    occurredOn: dbToIsoDate(row.occurredOn),
+    occurredAt: row.occurredAt,
+    deliveryPending: row.deliveryPending,
+  };
+}
+
+function eventCreateData(caseId: string, seq: number, event: NewEventData) {
+  return {
+    id: event.id,
+    caseId,
+    seq,
+    kind: event.kind,
+    text: event.text,
+    fromStatus: event.fromStatus,
+    toStatus: event.toStatus,
+    actorReviewerId: event.actorReviewerId === null ? null : BigInt(event.actorReviewerId),
+    occurredOn: isoDateToDb(event.occurredOn),
+    occurredAt: event.occurredAt,
+    deliveryPending: event.deliveryPending,
+  };
+}
+
+function isReferenceConflict(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+    return false;
+  }
+  const target = (error.meta as { target?: unknown } | undefined)?.target;
+  const fields = Array.isArray(target) ? target.map(String) : [String(target)];
+  return fields.some((f) => f.includes('reference'));
+}
+
+export class PrismaCaseStore implements CaseStore {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async insertCase(data: NewCaseData): Promise<CaseRecord> {
+    if (data.anonymous && (data.submitter !== null || data.submittedAt !== null)) {
+      throw new Error('anonymous case must not carry identity or time');
+    }
+    try {
+      const row = await this.prisma.$transaction(async (tx) => {
+        if (data.submitter) {
+          await tx.submitter.create({
+            data: {
+              id: data.submitter.id,
+              telegramUserId: BigInt(data.submitter.telegramUserId),
+              chatId: BigInt(data.submitter.chatId),
+              username: data.submitter.username,
+              displayName: data.submitter.displayName,
+            },
+          });
+        }
+        return tx.case.create({
+          data: {
+            id: data.id,
+            reference: data.reference,
+            accessKeyHash: data.accessKeyHash,
+            anonymous: data.anonymous,
+            type: data.type,
+            department: data.department,
+            region: data.region,
+            sentiment: data.sentiment,
+            body: data.body,
+            solution: data.solution,
+            routeKey: data.routeKey,
+            submittedOn: isoDateToDb(data.submittedOn),
+            submittedAt: data.submittedAt,
+            deliveryPending: data.deliveryPending,
+            submitterId: data.submitter?.id ?? null,
+          },
+          include: { submitter: true },
+        });
+      });
+      return toCase(row);
+    } catch (error) {
+      if (isReferenceConflict(error)) throw new ReferenceTakenError('reference taken');
+      throw error;
+    }
+  }
+
+  async findCaseById(id: string): Promise<CaseRecord | null> {
+    const row = await this.prisma.case.findUnique({ where: { id }, include: { submitter: true } });
+    return row ? toCase(row) : null;
+  }
+
+  async findCaseByAccessKeyHash(hash: string): Promise<CaseRecord | null> {
+    const row = await this.prisma.case.findUnique({
+      where: { accessKeyHash: hash },
+      include: { submitter: true },
+    });
+    return row ? toCase(row) : null;
+  }
+
+  async findCaseByReference(reference: string): Promise<CaseRecord | null> {
+    const row = await this.prisma.case.findUnique({
+      where: { reference },
+      include: { submitter: true },
+    });
+    return row ? toCase(row) : null;
+  }
+
+  async transitionWithEvent(
+    caseId: string,
+    from: CaseStatus,
+    to: CaseStatus,
+    closedOn: IsoDate | null,
+    event: NewEventData,
+  ): Promise<CaseEventRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.case.updateMany({
+        where: { id: caseId, status: from },
+        data: {
+          status: to,
+          closedOn: closedOn ? isoDateToDb(closedOn) : null,
+          eventSeq: { increment: 1 },
+        },
+      });
+      if (updated.count !== 1) return null;
+      const { eventSeq } = await tx.case.findUniqueOrThrow({
+        where: { id: caseId },
+        select: { eventSeq: true },
+      });
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, eventSeq, event) });
+      return toEvent(row);
+    });
+  }
+
+  async setStatus(
+    caseId: string,
+    from: CaseStatus,
+    to: CaseStatus,
+    closedOn: IsoDate | null,
+  ): Promise<boolean> {
+    const updated = await this.prisma.case.updateMany({
+      where: { id: caseId, status: from },
+      data: { status: to, closedOn: closedOn ? isoDateToDb(closedOn) : null },
+    });
+    return updated.count === 1;
+  }
+
+  async appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      // The increment takes a row lock, so concurrent events get distinct seq.
+      const { eventSeq } = await tx.case.update({
+        where: { id: caseId },
+        data: { eventSeq: { increment: 1 } },
+        select: { eventSeq: true },
+      });
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, eventSeq, event) });
+      return toEvent(row);
+    });
+  }
+
+  async listEvents(caseId: string): Promise<CaseEventRecord[]> {
+    const rows = await this.prisma.caseEvent.findMany({ where: { caseId }, orderBy: { seq: 'asc' } });
+    return rows.map(toEvent);
+  }
+
+  async setCard(caseId: string, card: CardLocation): Promise<void> {
+    await this.prisma.case.update({
+      where: { id: caseId },
+      data: {
+        cardChatId: BigInt(card.chatId),
+        cardThreadId: card.threadId,
+        cardMessageId: card.messageId,
+      },
+    });
+  }
+
+  async listPendingCaseIds(): Promise<string[]> {
+    const rows = await this.prisma.case.findMany({
+      where: { deliveryPending: true },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
+
+  async markCaseDelivered(caseId: string): Promise<void> {
+    await this.prisma.case.update({ where: { id: caseId }, data: { deliveryPending: false } });
+  }
+
+  async listPendingEvents(): Promise<CaseEventRecord[]> {
+    const rows = await this.prisma.caseEvent.findMany({
+      where: { deliveryPending: true },
+      orderBy: [{ caseId: 'asc' }, { seq: 'asc' }],
+    });
+    return rows.map(toEvent);
+  }
+
+  async markEventDelivered(eventId: string): Promise<void> {
+    await this.prisma.caseEvent.update({ where: { id: eventId }, data: { deliveryPending: false } });
+  }
+
+  async deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number> {
+    return this.prisma.$transaction(async (tx) => {
+      const doomed = await tx.case.findMany({
+        where: { status: { in: CLOSED }, closedOn: { lte: isoDateToDb(cutoff) } },
+        select: { id: true, submitterId: true },
+      });
+      if (doomed.length === 0) return 0;
+      const ids = doomed.map((c) => c.id);
+      const submitterIds = doomed
+        .map((c) => c.submitterId)
+        .filter((id): id is string => id !== null);
+      // Events go with their case through ON DELETE CASCADE.
+      await tx.case.deleteMany({ where: { id: { in: ids } } });
+      if (submitterIds.length > 0) {
+        await tx.submitter.deleteMany({ where: { id: { in: submitterIds } } });
+      }
+      return ids.length;
+    });
+  }
+}

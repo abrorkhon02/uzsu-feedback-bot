@@ -1,0 +1,223 @@
+import type { Transformer } from 'grammy';
+import type { Update, User, UserFromGetMe } from 'grammy/types';
+
+// Offline stand-in for the Telegram Bot API. The transformer answers every
+// call itself and never calls the next transformer, so no request leaves
+// the process.
+
+export const BOT_INFO: UserFromGetMe = {
+  id: 4242,
+  is_bot: true,
+  first_name: 'Feedback Test Bot',
+  username: 'feedback_test_bot',
+  can_join_groups: true,
+  can_read_all_group_messages: false,
+  supports_inline_queries: false,
+  can_connect_to_business: false,
+  has_main_web_app: false,
+  has_topics_enabled: false,
+  allows_users_to_create_topics: false,
+  can_manage_bots: false,
+} as UserFromGetMe;
+
+export const TEST_TOKEN = '123456:TEST-TOKEN-NOT-A-REAL-TELEGRAM-TOKEN';
+
+export interface ApiCall {
+  method: string;
+  payload: Record<string, unknown>;
+}
+
+export type MemberStatus = 'creator' | 'administrator' | 'member' | 'restricted' | 'left' | 'kicked';
+
+export class TelegramStub {
+  readonly calls: ApiCall[] = [];
+  private nextMessageId = 1000;
+  private readonly members = new Map<string, { status: MemberStatus; isMember?: boolean }>();
+  private readonly failures: { method: string; code: number; description: string }[] = [];
+
+  setMember(chatId: number, userId: number, status: MemberStatus, isMember?: boolean): void {
+    this.members.set(`${chatId}:${userId}`, { status, ...(isMember === undefined ? {} : { isMember }) });
+  }
+
+  /** The next call of `method` fails with a Bot API error. */
+  failNext(method: string, code: number, description: string): void {
+    this.failures.push({ method, code, description });
+  }
+
+  readonly transformer: Transformer = (_prev, method, payload) => {
+    const plain = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
+    this.calls.push({ method, payload: plain });
+    const failureIndex = this.failures.findIndex((f) => f.method === method);
+    if (failureIndex >= 0) {
+      const [failure] = this.failures.splice(failureIndex, 1);
+      return Promise.resolve({ ok: false, error_code: failure!.code, description: failure!.description } as never);
+    }
+    return Promise.resolve({ ok: true, result: this.result(method, plain) } as never);
+  };
+
+  private result(method: string, payload: Record<string, unknown>): unknown {
+    const chatId = payload.chat_id as number;
+    const chat = { id: chatId, type: chatId < 0 ? 'supergroup' : 'private' };
+    switch (method) {
+      case 'sendMessage':
+        this.nextMessageId += 1;
+        return {
+          message_id: this.nextMessageId,
+          date: 0,
+          chat,
+          from: BOT_INFO,
+          text: payload.text,
+          ...(payload.message_thread_id
+            ? { message_thread_id: payload.message_thread_id, is_topic_message: true }
+            : {}),
+        };
+      case 'editMessageText':
+        return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
+      case 'getChatMember': {
+        const entry = this.members.get(`${chatId}:${payload.user_id as number}`) ?? { status: 'left' };
+        const user = { id: payload.user_id, is_bot: false, first_name: 'Member' };
+        if (entry.status === 'restricted') {
+          return { status: 'restricted', user, is_member: entry.isMember ?? true, until_date: 0 };
+        }
+        return { status: entry.status, user };
+      }
+      default:
+        return true;
+    }
+  }
+
+  messagesTo(chatId: number): ApiCall[] {
+    return this.calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === chatId);
+  }
+
+  textsTo(chatId: number): string[] {
+    return this.messagesTo(chatId).map((c) => String(c.payload.text));
+  }
+
+  lastTextTo(chatId: number): string {
+    const texts = this.textsTo(chatId);
+    return texts[texts.length - 1] ?? '';
+  }
+
+  reset(): void {
+    this.calls.length = 0;
+  }
+}
+
+let updateId = 1;
+let messageId = 1;
+
+export function user(id: number, firstName: string, username?: string): User {
+  return { id, is_bot: false, first_name: firstName, ...(username ? { username } : {}) };
+}
+
+function commandEntities(text: string) {
+  if (!text.startsWith('/')) return {};
+  const length = text.split(/\s/)[0]!.length;
+  return { entities: [{ type: 'bot_command' as const, offset: 0, length }] };
+}
+
+export function privateText(from: User, text: string): Update {
+  return {
+    update_id: updateId++,
+    message: {
+      message_id: messageId++,
+      date: 0,
+      chat: { id: from.id, type: 'private', first_name: from.first_name },
+      from,
+      text,
+      ...commandEntities(text),
+    },
+  };
+}
+
+export function privateMedia(from: User, kind: 'photo' | 'sticker' | 'voice' | 'document'): Update {
+  const media = {
+    photo: { photo: [{ file_id: 'f', file_unique_id: 'u', width: 1, height: 1 }] },
+    sticker: {
+      sticker: { file_id: 'f', file_unique_id: 'u', type: 'regular', width: 1, height: 1, is_animated: false, is_video: false },
+    },
+    voice: { voice: { file_id: 'f', file_unique_id: 'u', duration: 1 } },
+    document: { document: { file_id: 'f', file_unique_id: 'u' } },
+  }[kind];
+  return {
+    update_id: updateId++,
+    message: {
+      message_id: messageId++,
+      date: 0,
+      chat: { id: from.id, type: 'private', first_name: from.first_name },
+      from,
+      ...media,
+    },
+  } as Update;
+}
+
+export function privateCallback(from: User, data: string): Update {
+  return {
+    update_id: updateId++,
+    callback_query: {
+      id: `cb${updateId}`,
+      from,
+      chat_instance: 'private',
+      data,
+      message: {
+        message_id: messageId++,
+        date: 0,
+        chat: { id: from.id, type: 'private', first_name: from.first_name },
+        from: BOT_INFO,
+        text: 'menu',
+      },
+    },
+  };
+}
+
+export function groupCallback(from: User, chatId: number, data: string, threadId?: number): Update {
+  return {
+    update_id: updateId++,
+    callback_query: {
+      id: `cb${updateId}`,
+      from,
+      chat_instance: `group${chatId}`,
+      data,
+      message: {
+        message_id: messageId++,
+        date: 0,
+        chat: { id: chatId, type: 'supergroup', title: 'Reviewers' },
+        from: BOT_INFO,
+        text: 'card',
+        ...(threadId ? { message_thread_id: threadId, is_topic_message: true } : {}),
+      },
+    },
+  };
+}
+
+export function groupText(
+  from: User,
+  chatId: number,
+  text: string | null,
+  options: { replyTo?: { messageId: number; text: string }; threadId?: number; senderChat?: boolean } = {},
+): Update {
+  return {
+    update_id: updateId++,
+    message: {
+      message_id: messageId++,
+      date: 0,
+      chat: { id: chatId, type: 'supergroup', title: 'Reviewers' },
+      from,
+      ...(text === null ? { sticker: { file_id: 'f', file_unique_id: 'u', type: 'regular', width: 1, height: 1, is_animated: false, is_video: false } } : { text, ...commandEntities(text) }),
+      ...(options.threadId ? { message_thread_id: options.threadId, is_topic_message: true } : {}),
+      ...(options.senderChat ? { sender_chat: { id: chatId, type: 'supergroup', title: 'Reviewers' } } : {}),
+      ...(options.replyTo
+        ? {
+            reply_to_message: {
+              message_id: options.replyTo.messageId,
+              date: 0,
+              chat: { id: chatId, type: 'supergroup', title: 'Reviewers' },
+              from: BOT_INFO,
+              text: options.replyTo.text,
+            },
+          }
+        : {}),
+    },
+  } as Update;
+}

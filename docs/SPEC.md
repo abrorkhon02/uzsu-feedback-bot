@@ -21,6 +21,12 @@ later.
 `PERSON` and `COMPLIANCE` also offer "Send to UzSU Global instead", routed to
 the global chat, for cases that involve the sensitive group itself.
 
+Membership, decided 2026-10-03:
+
+- Sensitive group: the UzSU Germany Secretary-General and the UzSU Global
+  Chairperson.
+- Global chat: the UzSU Global Chairperson only.
+
 ## Departments
 
 Taken from the UzSU Germany structure page (last updated 2026-06-30). Each

@@ -1,0 +1,17 @@
+{
+  "departments": [
+    {
+      "key": "OPERATIONS",
+      "label": "Operations and Events",
+      "chatId": -1000000000001,
+      "regions": ["Bayern", "Hamburg-SH", "Hessen", "Berlin", "Other"]
+    },
+    { "key": "INFOCOM", "label": "InfoCom (content and social media)", "chatId": -1000000000002 },
+    { "key": "FINANCE", "label": "Finance and Cooperation", "chatId": -1000000000003 },
+    { "key": "IT", "label": "IT (website, apps, Verify)", "chatId": -1000000000004, "topicId": 2 },
+    { "key": "GENERAL", "label": "Office and leadership", "chatId": -1000000000005 }
+  ],
+  "sensitive": { "chatId": -1000000000008 },
+  "global": { "chatId": -1000000000009 },
+  "privacyContact": "Telegram @placeholder_privacy_contact or privacy@example.org"
+}

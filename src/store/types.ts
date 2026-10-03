@@ -1,0 +1,80 @@
+import type {
+  CardLocation,
+  CaseEventKind,
+  CaseEventRecord,
+  CaseRecord,
+  CaseStatus,
+  CaseDraftInput,
+  IsoDate,
+  SubmitterIdentity,
+} from '../domain/types';
+
+export interface NewCaseData extends CaseDraftInput {
+  id: string;
+  reference: string;
+  accessKeyHash: string;
+  anonymous: boolean;
+  submittedOn: IsoDate;
+  /** Must be null when anonymous. */
+  submittedAt: Date | null;
+  deliveryPending: boolean;
+  /** Must be null when anonymous. */
+  submitter: (SubmitterIdentity & { id: string }) | null;
+}
+
+export interface NewEventData {
+  id: string;
+  kind: CaseEventKind;
+  text: string | null;
+  fromStatus: CaseStatus | null;
+  toStatus: CaseStatus | null;
+  actorReviewerId: number | null;
+  occurredOn: IsoDate;
+  occurredAt: Date | null;
+  deliveryPending: boolean;
+}
+
+/** Thrown by insertCase when the public reference is already taken. */
+export class ReferenceTakenError extends Error {
+  override readonly name = 'ReferenceTakenError';
+}
+
+/**
+ * Persistence boundary. Implemented by PrismaCaseStore in production and by
+ * an in-memory store in the bot tests. Each method is atomic.
+ */
+export interface CaseStore {
+  insertCase(data: NewCaseData): Promise<CaseRecord>;
+  findCaseById(id: string): Promise<CaseRecord | null>;
+  findCaseByAccessKeyHash(hash: string): Promise<CaseRecord | null>;
+  findCaseByReference(reference: string): Promise<CaseRecord | null>;
+
+  /**
+   * Moves a case from `from` to `to` and appends `event`, only if the case
+   * is still in `from`. Returns the stored event, or null when the status
+   * had already changed.
+   */
+  transitionWithEvent(
+    caseId: string,
+    from: CaseStatus,
+    to: CaseStatus,
+    closedOn: IsoDate | null,
+    event: NewEventData,
+  ): Promise<CaseEventRecord | null>;
+
+  /** Status change without a new event; false when the status had changed. */
+  setStatus(caseId: string, from: CaseStatus, to: CaseStatus, closedOn: IsoDate | null): Promise<boolean>;
+
+  appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord>;
+  listEvents(caseId: string): Promise<CaseEventRecord[]>;
+
+  setCard(caseId: string, card: CardLocation): Promise<void>;
+
+  listPendingCaseIds(): Promise<string[]>;
+  markCaseDelivered(caseId: string): Promise<void>;
+  listPendingEvents(): Promise<CaseEventRecord[]>;
+  markEventDelivered(eventId: string): Promise<void>;
+
+  /** Deletes closed cases with closedOn on or before the cutoff. */
+  deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number>;
+}
