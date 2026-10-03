@@ -30,6 +30,27 @@ export const sentimentLabel: Record<Sentiment, string> = {
   NEGATIVE: 'Negative',
 };
 
+/** "Idea", or "Feedback (negative)" for feedback with a sentiment. */
+export function caseKindLabel(type: CaseType, sentiment: Sentiment | null | undefined): string {
+  return type === 'FEEDBACK' && sentiment
+    ? `${typeLabel.FEEDBACK} (${sentimentLabel[sentiment].toLowerCase()})`
+    : typeLabel[type];
+}
+
+/** Field labels in the preview and the /status view. */
+export const labels = {
+  type: 'Type',
+  to: 'To',
+  sentAs: 'Sent as',
+  sent: 'Sent',
+  status: 'Status',
+  history: 'History',
+  proposedSolution: 'Proposed solution',
+  anonymous: 'Anonymous',
+  withYourName: 'With your name',
+  anonymousSuffix: '(anonymous)',
+};
+
 export const routeLabel = {
   sensitive: 'Sensitive cases team',
   global: 'UzSU Global',
@@ -111,6 +132,16 @@ export const member = {
   promptAddition: 'Write the detail you want to add.',
   additionSaved: 'Your detail was added to the case.',
   additionSavedAnonymous: 'Your detail was added. It reaches the team in the next hourly batch.',
+  statusExpired: 'This status view has expired. Send /status followed by your key again.',
+  history: {
+    statusChanged: (date: string, status: CaseStatus) =>
+      `${date}: status changed to ${statusLabel[status]}.`,
+    publicReply: (date: string) => `${date}: reply from the ${SIGNATURE}:`,
+    addition: (date: string) => `${date}: you added:`,
+    withdrawn: (date: string) => `${date}: you withdrew the case.`,
+    withdrawalSuperseded: (date: string) =>
+      `${date}: you asked to withdraw the case, but it had already been closed.`,
+  },
   confirmWithdraw: 'Withdraw this case? The team will stop working on it. This cannot be undone.',
   withdrawn: 'The case was withdrawn.',
   withdrawalRequested:
@@ -128,7 +159,7 @@ export const member = {
     'Anonymous cases: the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives anonymous cases in an hourly batch. Your writing style and small details can still identify you.\n\n' +
     'Who reads what: ideas and feedback go to the executive of the chosen department. Cases about a situation involving someone and compliance concerns go to the sensitive cases team, or to UzSU Global if you choose that.\n\n' +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
-    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history.\n\n' +
+    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. The bot then also tries to delete its case card in the team chat. Other copies in the team chats, such as the prompts and notices the bot posted and the team’s own messages, are not removed by the bot; the chat admins clear them.\n\n' +
     `Deletion requests and questions: ${contact}`,
 };
 
@@ -145,20 +176,26 @@ export const push = {
     `Reply on your case ${reference}:\n\n${text}\n\n${SIGNATURE}`,
 };
 
+/** Shared by every forced-reply prompt; used to recognise a stale prompt. */
+export const PROMPT_MARKER = 'reply to this message with';
+
 export const reviewer = {
+  fallbackName: 'Reviewer',
   notAuthorized: 'You are not authorized to act on this case.',
   caseClosed: 'This case is closed.',
   notForward: 'The case is already at or past that status.',
   caseMissing: 'Case not found.',
   statusSet: (status: CaseStatus) => `Status set to ${statusLabel[status]}.`,
   promptResult: (reference: string) =>
-    `reply to this message with the result for ${reference}. The submitter will see it.`,
+    `${PROMPT_MARKER} the result for ${reference}. The submitter will see it.`,
   promptReason: (reference: string) =>
-    `reply to this message with the reason for declining ${reference}. The submitter will see it.`,
+    `${PROMPT_MARKER} the reason for declining ${reference}. The submitter will see it.`,
   promptReply: (reference: string) =>
-    `reply to this message with the public reply for ${reference}. The submitter will see it, signed "${SIGNATURE}".`,
+    `${PROMPT_MARKER} the public reply for ${reference}. The submitter will see it, signed "${SIGNATURE}".`,
   promptNote: (reference: string) =>
-    `reply to this message with the internal note for ${reference}. The submitter never sees it.`,
+    `${PROMPT_MARKER} the internal note for ${reference}. The submitter never sees it.`,
+  /** Puts the presser's name in front of a prompt. */
+  addressed: (name: string, prompt: string) => `${name}, ${prompt}`,
   promptSent: 'Reply to the bot message in the chat.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
   textRequired: 'Please reply with text.',
@@ -176,6 +213,7 @@ export const reviewer = {
     `Added detail on ${reference} (anonymous, ${date}):\n\n${text}`,
   withdrawnNotice: (reference: string) => `${reference} was withdrawn by the submitter.`,
   card: {
+    header: (reference: string, kind: string) => `${reference} | ${kind}`,
     route: 'Route',
     anonymous: (date: string) => `Anonymous, submitted on ${date}`,
     named: (name: string, username: string | null, when: string) =>

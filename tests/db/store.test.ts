@@ -61,13 +61,74 @@ describe('database constraints', () => {
          VALUES ($1::uuid, $2::uuid, $3, 'SUBMITTER_ADDITION', '2026-10-03', $4::timestamptz, $5)`,
         newId(),
         record.id,
-        Math.floor(Math.random() * 1e6),
+        Math.floor(Math.random() * 1e6) + 1,
         occurredAt,
         actor,
       );
     await expect(insert('2026-10-03T12:00:00Z', null)).rejects.toThrow(/time of day/);
     await expect(insert(null, 777)).rejects.toThrow(/case_events_actor_matches_kind/);
     await expect(insert(null, null)).resolves.toBe(1);
+  });
+});
+
+describe('ordering and push constraints', () => {
+  async function insertEvent(
+    caseId: string,
+    fields: { seq: number | null; pendingOrder: number | null; kind?: string; occurredAt?: string | null; pending?: boolean; push?: boolean; superseded?: boolean; actor?: number | null },
+  ) {
+    return prisma.$executeRawUnsafe(
+      `INSERT INTO case_events (id, case_id, seq, pending_order, kind, occurred_on, occurred_at, delivery_pending, push_pending, superseded, actor_reviewer_id)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5::"CaseEventKind", '2026-10-03', $6::timestamptz, $7, $8, $9, $10)`,
+      newId(),
+      caseId,
+      fields.seq,
+      fields.pendingOrder,
+      fields.kind ?? 'SUBMITTER_ADDITION',
+      fields.occurredAt ?? null,
+      fields.pending ?? true,
+      fields.push ?? false,
+      fields.superseded ?? false,
+      fields.actor ?? null,
+    );
+  }
+
+  it('allows a missing seq only for a pending, time-free anonymous submitter action', async () => {
+    const anonymousCase = (await service().createCase(draft, null)).record;
+    const namedCase = (await service().createCase(draft, named)).record;
+    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 1 })).resolves.toBe(1);
+    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 1 })).rejects.toThrow(/pending_order/);
+    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: null })).rejects.toThrow(/case_events_seq_or_pending_order/);
+    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 2, pending: false })).rejects.toThrow(/case_events_seq_or_pending_order/);
+    await expect(insertEvent(anonymousCase.id, { seq: 5, pendingOrder: 3 })).rejects.toThrow(/case_events_seq_or_pending_order/);
+    await expect(
+      insertEvent(anonymousCase.id, { seq: null, pendingOrder: 4, kind: 'PUBLIC_REPLY', actor: 777, occurredAt: '2026-10-03T12:00:00Z' }),
+    ).rejects.toThrow(/case_events_seq_or_pending_order/);
+    // A named submitter action always carries a time, so it always has a seq.
+    await expect(insertEvent(namedCase.id, { seq: null, pendingOrder: 1 })).rejects.toThrow(/named submitter events must store a time/);
+  });
+
+  it('refuses a push flag on an anonymous case and on non-pushable kinds', async () => {
+    const anonymousCase = (await service().createCase(draft, null)).record;
+    const namedCase = (await service().createCase(draft, named)).record;
+    const reviewerEvent = { kind: 'PUBLIC_REPLY', actor: 777, occurredAt: '2026-10-03T12:00:00Z', pending: false, push: true };
+    await expect(insertEvent(anonymousCase.id, { seq: 1, pendingOrder: null, ...reviewerEvent })).rejects.toThrow(/never pushed/);
+    await expect(insertEvent(namedCase.id, { seq: 1, pendingOrder: null, ...reviewerEvent })).resolves.toBe(1);
+    await expect(
+      insertEvent(namedCase.id, { seq: 2, pendingOrder: null, ...reviewerEvent, kind: 'INTERNAL_NOTE' }),
+    ).rejects.toThrow(/case_events_push_kind/);
+  });
+
+  it('allows superseded only on a settled withdrawal', async () => {
+    const anonymousCase = (await service().createCase(draft, null)).record;
+    await expect(
+      insertEvent(anonymousCase.id, { seq: 1, pendingOrder: null, kind: 'WITHDRAWN', pending: false, superseded: true }),
+    ).resolves.toBe(1);
+    await expect(
+      insertEvent(anonymousCase.id, { seq: 2, pendingOrder: null, kind: 'WITHDRAWN', pending: true, superseded: true }),
+    ).rejects.toThrow(/case_events_superseded_withdrawal/);
+    await expect(
+      insertEvent(anonymousCase.id, { seq: 3, pendingOrder: null, superseded: true }),
+    ).rejects.toThrow(/case_events_superseded_withdrawal/);
   });
 });
 

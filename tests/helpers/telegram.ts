@@ -25,12 +25,19 @@ export const TEST_TOKEN = '123456:TEST-TOKEN-NOT-A-REAL-TELEGRAM-TOKEN';
 export interface ApiCall {
   method: string;
   payload: Record<string, unknown>;
+  /** User whose update was being handled; null for batch and job calls. */
+  origin: number | null;
+  /** The stub answered this call with an error. */
+  failed: boolean;
+  /** message_id returned for a successful sendMessage. */
+  messageId?: number;
 }
 
 export type MemberStatus = 'creator' | 'administrator' | 'member' | 'restricted' | 'left' | 'kicked';
 
 export class TelegramStub {
   readonly calls: ApiCall[] = [];
+  origin: number | null = null;
   private nextMessageId = 1000;
   private readonly members = new Map<string, { status: MemberStatus; isMember?: boolean }>();
   private readonly failures: { method: string; code: number; description: string }[] = [];
@@ -46,13 +53,17 @@ export class TelegramStub {
 
   readonly transformer: Transformer = (_prev, method, payload) => {
     const plain = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
-    this.calls.push({ method, payload: plain });
+    const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
+    this.calls.push(call);
     const failureIndex = this.failures.findIndex((f) => f.method === method);
     if (failureIndex >= 0) {
+      call.failed = true;
       const [failure] = this.failures.splice(failureIndex, 1);
       return Promise.resolve({ ok: false, error_code: failure!.code, description: failure!.description } as never);
     }
-    return Promise.resolve({ ok: true, result: this.result(method, plain) } as never);
+    const result = this.result(method, plain);
+    if (method === 'sendMessage') call.messageId = (result as { message_id: number }).message_id;
+    return Promise.resolve({ ok: true, result } as never);
   };
 
   private result(method: string, payload: Record<string, unknown>): unknown {
@@ -86,8 +97,9 @@ export class TelegramStub {
     }
   }
 
+  /** Messages delivered to a chat (failed attempts excluded). */
   messagesTo(chatId: number): ApiCall[] {
-    return this.calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === chatId);
+    return this.calls.filter((c) => c.method === 'sendMessage' && !c.failed && c.payload.chat_id === chatId);
   }
 
   textsTo(chatId: number): string[] {
@@ -107,8 +119,14 @@ export class TelegramStub {
 let updateId = 1;
 let messageId = 1;
 
-export function user(id: number, firstName: string, username?: string): User {
-  return { id, is_bot: false, first_name: firstName, ...(username ? { username } : {}) };
+export function user(id: number, firstName: string, username?: string, lastName?: string): User {
+  return {
+    id,
+    is_bot: false,
+    first_name: firstName,
+    ...(lastName ? { last_name: lastName } : {}),
+    ...(username ? { username } : {}),
+  };
 }
 
 function commandEntities(text: string) {

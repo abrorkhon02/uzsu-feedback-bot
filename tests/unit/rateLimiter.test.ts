@@ -58,3 +58,19 @@ describe('DailyRateLimiter', () => {
     expect(a.bucketFor(1)).not.toBe(b.bucketFor(1));
   });
 });
+
+describe('DailyRateLimiter.refund', () => {
+  it('gives back a slot that was counted but not used', () => {
+    const limiter = new DailyRateLimiter(5, () => new Date('2026-10-03T10:00:00Z'));
+    for (let i = 0; i < 5; i += 1) limiter.tryConsume(111);
+    limiter.refund(111);
+    expect(limiter.remaining(111)).toBe(1);
+    limiter.refund(111);
+    limiter.refund(111);
+    limiter.refund(111);
+    limiter.refund(111);
+    limiter.refund(111);
+    expect(limiter.remaining(111)).toBe(5);
+    expect(limiter.size).toBe(0);
+  });
+});

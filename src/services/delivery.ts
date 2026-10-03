@@ -1,13 +1,14 @@
 import { randomInt } from 'node:crypto';
 import { GrammyError, InlineKeyboard, type Api } from 'grammy';
 import {
+  chatOwnsRoute,
   findDepartment,
   GLOBAL_ROUTE,
   resolveRoute,
   SENSITIVE_ROUTE,
   type RoutingConfig,
 } from '../config';
-import { buttons, push, reviewer, routeLabel, sentimentLabel, statusLabel, typeLabel } from '../copy';
+import { buttons, caseKindLabel, push, reviewer, routeLabel, statusLabel } from '../copy';
 import { berlinDateTime } from '../domain/dates';
 import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
 import type { CardLocation, CaseEventRecord, CaseRecord } from '../domain/types';
@@ -45,6 +46,8 @@ export interface BatchResult {
   cards: number;
   additions: number;
   withdrawals: number;
+  superseded: number;
+  pushes: number;
   failures: number;
 }
 
@@ -90,11 +93,7 @@ export class Delivery {
   renderCardText(record: CaseRecord, events: CaseEventRecord[]): string {
     const c = reviewer.card;
     const lines: string[] = [];
-    const kind =
-      record.type === 'FEEDBACK' && record.sentiment
-        ? `${typeLabel.FEEDBACK} (${sentimentLabel[record.sentiment].toLowerCase()})`
-        : typeLabel[record.type];
-    lines.push(`${record.reference} | ${kind}`);
+    lines.push(c.header(record.reference, caseKindLabel(record.type, record.sentiment)));
     lines.push(`${c.route}: ${this.routeDescription(record)}`);
     lines.push(`${c.status}: ${statusLabel[record.status]}`);
     if (record.anonymous || !record.submitter || !record.submittedAt) {
@@ -159,10 +158,31 @@ export class Delivery {
     return card;
   }
 
-  /** Edits the card to show the current status. */
+  /** Whether a stored card still sits in the chat that owns the case's route. */
+  private cardIsCurrent(record: CaseRecord): boolean {
+    return record.card !== null && chatOwnsRoute(this.routing, record.routeKey, record.card.chatId);
+  }
+
+  /**
+   * The card to send to. When the route moved to another chat since the
+   * card was posted, a fresh card goes to the current route chat and its
+   * location replaces the old one; nothing more is sent to the old chat.
+   * Null when the case was never posted or its route is not configured.
+   */
+  async ensureCard(record: CaseRecord): Promise<CardLocation | null> {
+    if (!record.card) return null;
+    if (this.cardIsCurrent(record)) return record.card;
+    return this.postCard(record);
+  }
+
+  /** Shows the current status on the card, reposting it if the route moved. */
   async refreshCard(caseId: string): Promise<void> {
     const record = await this.cases.findById(caseId);
     if (!record?.card) return;
+    if (!this.cardIsCurrent(record)) {
+      await this.postCard(record);
+      return;
+    }
     const events = await this.cases.listEvents(caseId);
     try {
       await this.api.editMessageText(
@@ -177,33 +197,56 @@ export class Delivery {
   }
 
   /** Sends a notice to the reviewer chat as a reply to the case card. */
-  async postToCard(record: CaseRecord, text: string): Promise<void> {
-    if (!record.card) return;
-    await this.api.sendMessage(record.card.chatId, truncate(text), {
-      ...(record.card.threadId ? { message_thread_id: record.card.threadId } : {}),
-      reply_parameters: { message_id: record.card.messageId, allow_sending_without_reply: true },
+  async postToCard(caseId: string, text: string): Promise<boolean> {
+    const record = await this.cases.findById(caseId);
+    const card = record ? await this.ensureCard(record) : null;
+    if (!card) return false;
+    await this.api.sendMessage(card.chatId, truncate(text), {
+      ...(card.threadId ? { message_thread_id: card.threadId } : {}),
+      reply_parameters: { message_id: card.messageId, allow_sending_without_reply: true },
     });
+    return true;
   }
 
-  /** Pushes a message to a named submitter. Anonymous submitters never get one. */
-  async pushToSubmitter(record: CaseRecord, text: string): Promise<boolean> {
-    if (record.anonymous || !record.submitter) return false;
+  /** Best-effort removal of the stored card, used by the retention job. */
+  async deleteCard(record: CaseRecord): Promise<void> {
+    if (!record.card) return;
     try {
-      await this.api.sendMessage(record.submitter.chatId, truncate(text));
-      return true;
+      await this.api.deleteMessage(record.card.chatId, record.card.messageId);
     } catch (error) {
-      logError(this.logger, error, 'push_failed');
-      return false;
+      logError(this.logger, error, 'card_delete_failed');
     }
   }
 
-  async pushStatus(record: CaseRecord, event: CaseEventRecord): Promise<void> {
-    if (!event.toStatus) return;
-    await this.pushToSubmitter(record, push.statusChanged(record.reference, event.toStatus, event.text));
-  }
-
-  async pushPublicReply(record: CaseRecord, text: string): Promise<void> {
-    await this.pushToSubmitter(record, push.publicReply(record.reference, text));
+  /**
+   * Pushes a status change or public reply to a named submitter and clears
+   * its pending flag on success. Anonymous submitters are never pushed to.
+   * A failed push stays pending for the hourly batch, except when Telegram
+   * reports the chat as unreachable for good (403, the bot was blocked).
+   */
+  async pushEvent(record: CaseRecord, event: CaseEventRecord): Promise<boolean> {
+    if (record.anonymous || !record.submitter || !event.pushPending) return false;
+    let text: string | null = null;
+    if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
+      text = push.statusChanged(record.reference, event.toStatus, event.text);
+    } else if (event.kind === 'PUBLIC_REPLY' && event.text) {
+      text = push.publicReply(record.reference, event.text);
+    }
+    if (text === null) {
+      await this.cases.store.clearPushPending(event.id);
+      return false;
+    }
+    try {
+      await this.api.sendMessage(record.submitter.chatId, truncate(text));
+    } catch (error) {
+      logError(this.logger, error, 'push_failed');
+      if (error instanceof GrammyError && error.error_code === 403) {
+        await this.cases.store.clearPushPending(event.id);
+      }
+      return false;
+    }
+    await this.cases.store.clearPushPending(event.id);
+    return true;
   }
 
   /** Immediate delivery of a new named case. Failures are retried by the batch. */
@@ -221,8 +264,8 @@ export class Delivery {
   async deliverNamedEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     if (record.anonymous) return;
     try {
-      const fresh = (await this.cases.findById(record.id)) ?? record;
-      if (!fresh.card) return; // The batch posts the card first, then the event.
+      const fresh = await this.cases.findById(record.id);
+      if (!fresh?.card) return; // The batch posts the card first, then the event.
       await this.deliverEvent(fresh, event);
       await this.cases.store.markEventDelivered(event.id);
     } catch (error) {
@@ -239,21 +282,43 @@ export class Delivery {
             event.occurredAt ? berlinDateTime(event.occurredAt) : event.occurredOn,
             event.text,
           );
-      await this.postToCard(record, text);
+      await this.postToCard(record.id, text);
     } else if (event.kind === 'WITHDRAWN') {
       await this.refreshCard(record.id);
-      await this.postToCard(record, reviewer.withdrawnNotice(record.reference));
+      await this.postToCard(record.id, reviewer.withdrawnNotice(record.reference));
     }
   }
 
   /**
-   * Hourly batch. Delivers pending cards and pending submitter events, in a
-   * random order across cases so delivery order says nothing about when
-   * each item was submitted. It also retries named items whose immediate
-   * delivery failed.
+   * Settles a pending event of a case that was never posted (withdrawn
+   * before its first batch): nothing is sent, the event is recorded.
+   */
+  private async settleUnposted(event: CaseEventRecord): Promise<void> {
+    if (event.kind === 'WITHDRAWN') {
+      const outcome = await this.cases.settleWithdrawal(event.id);
+      if (outcome === 'superseded') return; // Already recorded as delivered.
+    } else {
+      await this.cases.store.assignSeq(event.id);
+    }
+    await this.cases.store.markEventDelivered(event.id);
+  }
+
+  /**
+   * Hourly batch. Delivers pending cards and pending submitter actions in a
+   * random order across cases, so delivery order says nothing about when
+   * each item was submitted. A pending anonymous action gets its seq here,
+   * after every reviewer event recorded before the batch. The batch also
+   * retries named deliveries and pushes whose immediate attempt failed.
    */
   async runBatch(): Promise<BatchResult> {
-    const result: BatchResult = { cards: 0, additions: 0, withdrawals: 0, failures: 0 };
+    const result: BatchResult = {
+      cards: 0,
+      additions: 0,
+      withdrawals: 0,
+      superseded: 0,
+      pushes: 0,
+      failures: 0,
+    };
     const pendingCaseIds = await this.cases.store.listPendingCaseIds();
     const pendingEvents = await this.cases.store.listPendingEvents();
     const eventsByCase = new Map<string, CaseEventRecord[]>();
@@ -268,15 +333,15 @@ export class Delivery {
       try {
         let record = await this.cases.findById(caseId);
         if (!record) continue;
-        const events = (eventsByCase.get(caseId) ?? []).sort((a, b) => a.seq - b.seq);
-        const withdrawal = events.find((e) => e.kind === 'WITHDRAWN');
+        // listPendingEvents returns each case's events in order: those with
+        // a seq first, then the deferred ones in the member's own order.
+        const events = eventsByCase.get(caseId) ?? [];
 
         if (record.deliveryPending) {
-          if (withdrawal && record.anonymous) {
-            // Withdrawn before the team ever saw it: apply it and post nothing.
-            await this.cases.applyWithdrawal(record);
+          if (record.anonymous && events.some((e) => e.kind === 'WITHDRAWN')) {
+            // Withdrawn before the team ever saw it: record it, post nothing.
+            for (const event of events) await this.settleUnposted(event);
             await this.cases.store.markCaseDelivered(caseId);
-            for (const event of events) await this.cases.store.markEventDelivered(event.id);
             continue;
           }
           const card = await this.postCard(record);
@@ -291,21 +356,23 @@ export class Delivery {
 
         for (const event of events) {
           if (!record.card) {
-            // The case was never posted (withdrawn before delivery).
-            await this.cases.store.markEventDelivered(event.id);
+            await this.settleUnposted(event);
             continue;
           }
-          if (event.kind === 'WITHDRAWN') {
-            // A named withdrawal is already applied. An anonymous one is
-            // applied now, unless a reviewer closed the case meanwhile.
-            const applied = record.anonymous ? await this.cases.applyWithdrawal(record) : true;
-            if (applied) {
-              await this.deliverEvent(record, event);
-              result.withdrawals += 1;
-            }
-          } else if (event.kind === 'SUBMITTER_ADDITION') {
+          if (event.kind === 'SUBMITTER_ADDITION') {
+            await this.cases.store.assignSeq(event.id);
             await this.deliverEvent(record, event);
             result.additions += 1;
+          } else if (event.kind === 'WITHDRAWN') {
+            // Applies from any open status. A case that closed meanwhile
+            // keeps its status, and the withdrawal is recorded as superseded.
+            const outcome = await this.cases.settleWithdrawal(event.id);
+            if (outcome === 'superseded') {
+              result.superseded += 1;
+              continue;
+            }
+            await this.deliverEvent(record, event);
+            result.withdrawals += 1;
           }
           await this.cases.store.markEventDelivered(event.id);
         }
@@ -314,7 +381,18 @@ export class Delivery {
         logError(this.logger, error, 'batch_item_failed');
       }
     }
-    if (caseIds.length > 0) this.logger.info({ ...result }, 'batch delivered');
+
+    for (const event of await this.cases.store.listPushPending()) {
+      try {
+        const record = await this.cases.findById(event.caseId);
+        if (record && (await this.pushEvent(record, event))) result.pushes += 1;
+      } catch (error) {
+        result.failures += 1;
+        logError(this.logger, error, 'batch_push_failed');
+      }
+    }
+
+    if (caseIds.length > 0 || result.pushes > 0) this.logger.info({ ...result }, 'batch delivered');
     return result;
   }
 }

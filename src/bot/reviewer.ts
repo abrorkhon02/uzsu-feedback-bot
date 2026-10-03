@@ -1,7 +1,7 @@
 import { Composer } from 'grammy';
 import type { MessageEntity } from 'grammy/types';
 import { chatOwnsRoute, type RoutingConfig } from '../config';
-import { MAX_REVIEWER_TEXT, reviewer } from '../copy';
+import { MAX_REVIEWER_TEXT, PROMPT_MARKER, reviewer } from '../copy';
 import { normalizeReference } from '../domain/keys';
 import { checkReviewerTransition, type ReviewerTargetStatus } from '../domain/status';
 import type { CaseRecord } from '../domain/types';
@@ -94,7 +94,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
     const result = await cases.reviewerSetStatus(caseId, target, ctx.from!.id, text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
     await delivery.refreshCard(caseId);
-    await delivery.pushStatus(result.record, result.event);
+    await delivery.pushEvent(result.record, result.event);
     return { ok: true, reference: result.record.reference };
   }
 
@@ -137,11 +137,11 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
             : reviewer.promptNote(record.reference);
     // The presser is mentioned so that the selective forced reply opens the
     // reply field for that person only.
-    const name = (ctx.from.first_name || 'Reviewer').slice(0, 64);
+    const name = (ctx.from.first_name || reviewer.fallbackName).slice(0, 64);
     const entities: MessageEntity[] = [
       { type: 'text_mention', offset: 0, length: name.length, user: ctx.from },
     ];
-    const sent = await ctx.reply(`${name}, ${promptText}`, {
+    const sent = await ctx.reply(reviewer.addressed(name, promptText), {
       entities,
       reply_markup: { force_reply: true, selective: true },
     });
@@ -185,7 +185,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
     prune();
     const prompt = prompts.get(key);
     if (!prompt) {
-      if (replyTo.text?.includes('reply to this message with')) {
+      if (replyTo.text?.includes(PROMPT_MARKER)) {
         await ctx.reply(reviewer.promptExpired);
       }
       return;
@@ -230,7 +230,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
       return;
     }
     if (kind === 'PUBLIC_REPLY') {
-      await delivery.pushPublicReply(result.record, text);
+      await delivery.pushEvent(result.record, result.event);
       await ctx.reply(reviewer.replySent(record.reference));
     } else {
       await ctx.reply(reviewer.noteSaved(record.reference));

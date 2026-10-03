@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { berlinDate, berlinDateTime, dbToIsoDate, isoDateToDb, subtractMonths } from '../../src/domain/dates';
 import { msUntilNextHour } from '../../src/scheduler';
+import { splitMessage } from '../../src/text';
 
 describe('dates', () => {
   it('uses the Berlin calendar day', () => {
@@ -23,5 +24,14 @@ describe('dates', () => {
   it('aligns the hourly batch to the full hour', () => {
     expect(msUntilNextHour(Date.UTC(2026, 9, 3, 12, 0, 0))).toBe(3_600_000);
     expect(msUntilNextHour(Date.UTC(2026, 9, 3, 12, 59, 0))).toBe(60_000);
+  });
+});
+
+describe('splitMessage', () => {
+  it('keeps each part within the limit and breaks at line ends', () => {
+    const text = ['a'.repeat(30), 'b'.repeat(30), 'c'.repeat(30)].join('\n');
+    expect(splitMessage(text, 64)).toEqual(['a'.repeat(30) + '\n' + 'b'.repeat(30), 'c'.repeat(30)]);
+    expect(splitMessage('x'.repeat(130), 64)).toEqual(['x'.repeat(64), 'x'.repeat(64), 'xx']);
+    expect(splitMessage('short')).toEqual(['short']);
   });
 });

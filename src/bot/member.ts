@@ -1,4 +1,4 @@
-import { Composer, InlineKeyboard, MemorySessionStorage, session } from 'grammy';
+import { Composer, InlineKeyboard, session } from 'grammy';
 import {
   departmentRouteKey,
   findDepartment,
@@ -6,17 +6,26 @@ import {
   SENSITIVE_ROUTE,
   type RoutingConfig,
 } from '../config';
-import { buttons, MAX_MEMBER_TEXT, member, routeLabel, sentimentLabel, statusLabel, typeLabel } from '../copy';
+import { buttons, caseKindLabel, labels, MAX_MEMBER_TEXT, member, routeLabel, statusLabel, typeLabel } from '../copy';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
 import { isOpen } from '../domain/status';
 import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/types';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from '../services/caseService';
 import type { Delivery } from '../services/delivery';
-import { initialSession, type BotContext, type Draft, type SessionData } from './context';
+import { splitMessage, withRetry, type Sleep } from '../text';
+import {
+  initialSession,
+  scrubSession,
+  STATUS_CONTEXT_TTL_MS,
+  type BotContext,
+  type Draft,
+  type SessionData,
+} from './context';
+import type { PurgingMemoryStorage } from './sessionStorage';
 
-/** Idle drafts are dropped from memory after this long. */
-export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+/** Waits before the 2nd and 3rd attempt to send the access key. */
+export const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
 
 export interface MemberDeps {
   routing: RoutingConfig;
@@ -24,6 +33,9 @@ export interface MemberDeps {
   delivery: Delivery;
   rateLimiter: DailyRateLimiter;
   logger: Logger;
+  sessions: PurgingMemoryStorage<SessionData>;
+  now: () => number;
+  sleep: Sleep;
 }
 
 function mainMenu(): InlineKeyboard {
@@ -39,9 +51,11 @@ function cancelRow(keyboard: InlineKeyboard): InlineKeyboard {
   return keyboard.row().text(buttons.cancel, 'm:cancel');
 }
 
+/** Back to idle: drops the draft and the /status context. */
 function reset(ctx: BotContext): void {
   ctx.session.step = 'idle';
   ctx.session.draft = {};
+  ctx.session.status = null;
 }
 
 function bodyPrompt(type: CaseType): string {
@@ -57,7 +71,7 @@ function bodyPrompt(type: CaseType): string {
   }
 }
 
-/** Display name of the sender. Used only for named cases. */
+/** Identity of the sender. Read only for named cases. */
 function namedIdentity(ctx: BotContext): SubmitterIdentity | null {
   const from = ctx.from;
   const chatId = ctx.chat?.id;
@@ -88,43 +102,46 @@ function isDraftComplete(draft: Draft): draft is Draft & Required<Pick<Draft, 't
 
 function eventLine(event: CaseEventRecord): string | null {
   const date = event.occurredOn;
+  const h = member.history;
   switch (event.kind) {
     case 'STATUS_CHANGE': {
       if (!event.toStatus) return null;
-      const head = `${date}: status changed to ${statusLabel[event.toStatus]}.`;
+      const head = h.statusChanged(date, event.toStatus);
       return event.text ? `${head}\n${event.text}` : head;
     }
     case 'PUBLIC_REPLY':
-      return `${date}: reply from the UzSU Germany team:\n${event.text ?? ''}`;
+      return `${h.publicReply(date)}\n${event.text ?? ''}`;
     case 'SUBMITTER_ADDITION':
-      return `${date}: you added:\n${event.text ?? ''}`;
+      return `${h.addition(date)}\n${event.text ?? ''}`;
     case 'WITHDRAWN':
-      return event.deliveryPending ? member.withdrawalPendingLine : `${date}: you withdrew the case.`;
+      if (event.superseded) return h.withdrawalSuperseded(date);
+      return event.deliveryPending && event.seq === null ? member.withdrawalPendingLine : h.withdrawn(date);
     case 'INTERNAL_NOTE':
       return null; // Never shown to the submitter.
   }
 }
 
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
-  const { routing, cases, delivery, rateLimiter, logger } = deps;
+  const { routing, cases, delivery, rateLimiter, logger, sessions, now, sleep } = deps;
   const composer = new Composer<BotContext>();
   const priv = composer.chatType('private');
 
-  // Drafts live only in process memory and expire when idle.
-  priv.use(
-    session<SessionData, BotContext>({
-      initial: initialSession,
-      storage: new MemorySessionStorage<SessionData>(SESSION_TTL_MS),
-    }),
-  );
+  // Drafts and the /status context live only in process memory. The
+  // storage purges expired entries on a timer (see app.ts).
+  priv.use(session<SessionData, BotContext>({ initial: initialSession, storage: sessions }));
+
+  /** The case of a live /status context, or null once it has expired. */
+  function statusCaseId(ctx: BotContext): string | null {
+    scrubSession(ctx.session, now());
+    return ctx.session.status?.caseId ?? null;
+  }
 
   async function startNewCase(ctx: BotContext): Promise<void> {
+    reset(ctx);
     if (!ctx.from || rateLimiter.remaining(ctx.from.id) === 0) {
-      reset(ctx);
       await ctx.reply(member.rateLimited);
       return;
     }
-    ctx.session.draft = {};
     ctx.session.step = 'choose_type';
     const keyboard = new InlineKeyboard()
       .text(buttons.typeIdea, 'm:type:IDEA')
@@ -169,15 +186,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     }
     ctx.session.step = 'preview';
     const lines = [member.previewTitle, ''];
-    const kind =
-      draft.type === 'FEEDBACK' && draft.sentiment
-        ? `${typeLabel.FEEDBACK} (${sentimentLabel[draft.sentiment].toLowerCase()})`
-        : typeLabel[draft.type];
-    lines.push(`Type: ${kind}`);
-    lines.push(`To: ${draftRouteDescription(routing, draft)}`);
-    lines.push(`Sent as: ${draft.anonymous ? 'Anonymous' : 'With your name'}`);
+    lines.push(`${labels.type}: ${caseKindLabel(draft.type, draft.sentiment)}`);
+    lines.push(`${labels.to}: ${draftRouteDescription(routing, draft)}`);
+    lines.push(`${labels.sentAs}: ${draft.anonymous ? labels.anonymous : labels.withYourName}`);
     lines.push('', draft.body);
-    if (draft.solution) lines.push('', 'Proposed solution:', draft.solution);
+    if (draft.solution) lines.push('', `${labels.proposedSolution}:`, draft.solution);
     const keyboard = new InlineKeyboard().text(buttons.send, 'm:send').text(buttons.cancel, 'm:cancel');
     await ctx.reply(lines.join('\n'), { reply_markup: keyboard });
   }
@@ -189,7 +202,8 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       await ctx.reply(member.expiredButton);
       return;
     }
-    if (!rateLimiter.tryConsume(ctx.from.id)) {
+    const memberId = ctx.from.id;
+    if (!rateLimiter.tryConsume(memberId)) {
       reset(ctx);
       await ctx.reply(member.rateLimited);
       return;
@@ -198,6 +212,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     // nothing from the update reaches the case service.
     const submitter = draft.anonymous ? null : namedIdentity(ctx);
     if (!draft.anonymous && !submitter) {
+      rateLimiter.refund(memberId);
       reset(ctx);
       await ctx.reply(member.sendFailed);
       return;
@@ -216,52 +231,60 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     try {
       created = await cases.createCase(input, submitter);
     } catch (error) {
+      rateLimiter.refund(memberId);
       logError(logger, error, 'case_create_failed');
       await ctx.reply(member.sendFailed);
       return;
     }
     const { record, accessKey } = created;
-    await ctx.reply(
-      record.anonymous
-        ? member.sentAnonymous(record.reference, accessKey)
-        : member.sentNamed(record.reference, accessKey),
-    );
+    const confirmation = record.anonymous
+      ? member.sentAnonymous(record.reference, accessKey)
+      : member.sentNamed(record.reference, accessKey);
+    // The key exists only in this message, so a failed send is retried.
+    try {
+      await withRetry(() => ctx.reply(confirmation), {
+        delaysMs: CONFIRMATION_RETRY_DELAYS_MS,
+        sleep,
+        onFailure: (error) => logError(logger, error, 'confirmation_send_failed'),
+      });
+    } catch {
+      // Logged above by name and code; the case stays valid.
+    }
     if (!record.anonymous) await delivery.deliverNamedCase(record);
   }
 
   async function showStatus(ctx: BotContext, key: string): Promise<void> {
-    ctx.session.step = 'idle';
+    reset(ctx);
     const record = await cases.findByAccessKey(key);
     if (!record) {
-      ctx.session.statusCaseId = null;
       await ctx.reply(member.keyNotFound);
       return;
     }
-    ctx.session.statusCaseId = record.id;
-    await ctx.reply(...(await renderStatus(record)));
+    ctx.session.status = { caseId: record.id, expiresAt: now() + STATUS_CONTEXT_TTL_MS };
+    const { parts, keyboard } = await renderStatus(record);
+    for (let i = 0; i < parts.length; i += 1) {
+      const last = i === parts.length - 1;
+      await ctx.reply(parts[i]!, last && keyboard ? { reply_markup: keyboard } : {});
+    }
   }
 
-  async function renderStatus(
-    record: CaseRecord,
-  ): Promise<[string, { reply_markup?: InlineKeyboard }]> {
+  async function renderStatus(record: CaseRecord): Promise<{ parts: string[]; keyboard: InlineKeyboard | null }> {
     const events = await cases.listEvents(record.id);
     const lines = [member.statusHeader(record.reference), ''];
-    lines.push(`Type: ${typeLabel[record.type]}`);
-    lines.push(`To: ${delivery.routeDescription(record)}`);
-    lines.push(`Sent: ${record.submittedOn}${record.anonymous ? ' (anonymous)' : ''}`);
-    lines.push(`Status: ${statusLabel[record.status]}`);
+    lines.push(`${labels.type}: ${typeLabel[record.type]}`);
+    lines.push(`${labels.to}: ${delivery.routeDescription(record)}`);
+    lines.push(`${labels.sent}: ${record.submittedOn}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`);
+    lines.push(`${labels.status}: ${statusLabel[record.status]}`);
     lines.push('', record.body);
-    if (record.solution) lines.push('', 'Proposed solution:', record.solution);
+    if (record.solution) lines.push('', `${labels.proposedSolution}:`, record.solution);
     const history = events.map(eventLine).filter((l): l is string => l !== null);
-    if (history.length > 0) lines.push('', 'History:', ...history.flatMap((l) => [l, '']));
+    if (history.length > 0) lines.push('', `${labels.history}:`, ...history.flatMap((l) => [l, '']));
     const pendingWithdrawal = events.some((e) => e.kind === 'WITHDRAWN' && e.deliveryPending);
-    if (isOpen(record.status) && !pendingWithdrawal) {
-      const keyboard = new InlineKeyboard()
-        .text(buttons.addDetail, 'm:detail')
-        .text(buttons.withdraw, 'm:withdraw');
-      return [lines.join('\n').trimEnd(), { reply_markup: keyboard }];
-    }
-    return [lines.join('\n').trimEnd(), {}];
+    const keyboard =
+      isOpen(record.status) && !pendingWithdrawal
+        ? new InlineKeyboard().text(buttons.addDetail, 'm:detail').text(buttons.withdraw, 'm:withdraw')
+        : null;
+    return { parts: splitMessage(lines.join('\n').trimEnd()), keyboard };
   }
 
   priv.command('start', async (ctx) => {
@@ -400,27 +423,37 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
 
     if (data === 'm:send' && step === 'preview') return submit(ctx);
 
-    if (data === 'm:detail' && ctx.session.statusCaseId) {
-      ctx.session.step = 'enter_addition';
-      await ctx.reply(`${member.promptAddition}\n\n${member.lengthHint}`);
-      return;
-    }
-    if (data === 'm:withdraw' && ctx.session.statusCaseId) {
-      ctx.session.step = 'confirm_withdraw';
-      const keyboard = new InlineKeyboard()
-        .text(buttons.confirmWithdraw, 'm:withdraw:yes')
-        .text(buttons.keepCase, 'm:withdraw:no');
-      await ctx.reply(member.confirmWithdraw, { reply_markup: keyboard });
-      return;
-    }
-    if (data === 'm:withdraw:no' && step === 'confirm_withdraw') {
-      ctx.session.step = 'idle';
-      await ctx.reply(member.cancelled);
-      return;
-    }
-    if (data === 'm:withdraw:yes' && step === 'confirm_withdraw' && ctx.session.statusCaseId) {
-      const caseId = ctx.session.statusCaseId;
-      ctx.session.step = 'idle';
+    if (data === 'm:detail' || data === 'm:withdraw' || data === 'm:withdraw:yes' || data === 'm:withdraw:no') {
+      const caseId = statusCaseId(ctx);
+      if (!caseId) {
+        reset(ctx);
+        await ctx.reply(member.statusExpired);
+        return;
+      }
+      if (data === 'm:detail') {
+        ctx.session.step = 'enter_addition';
+        await ctx.reply(`${member.promptAddition}\n\n${member.lengthHint}`);
+        return;
+      }
+      if (data === 'm:withdraw') {
+        ctx.session.step = 'confirm_withdraw';
+        const keyboard = new InlineKeyboard()
+          .text(buttons.confirmWithdraw, 'm:withdraw:yes')
+          .text(buttons.keepCase, 'm:withdraw:no');
+        await ctx.reply(member.confirmWithdraw, { reply_markup: keyboard });
+        return;
+      }
+      if (step !== 'confirm_withdraw') {
+        reset(ctx);
+        await ctx.reply(member.expiredButton);
+        return;
+      }
+      // The withdrawal action finishes here either way.
+      reset(ctx);
+      if (data === 'm:withdraw:no') {
+        await ctx.reply(member.cancelled);
+        return;
+      }
       const result = await cases.requestWithdraw(caseId);
       if (!result.ok) {
         await ctx.reply(result.reason === 'withdrawal_pending' ? member.withdrawalPendingLine : member.caseClosed);
@@ -470,10 +503,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       return showPreview(ctx);
     }
     if (step === 'enter_addition') {
-      const caseId = ctx.session.statusCaseId;
-      ctx.session.step = 'idle';
+      const caseId = statusCaseId(ctx);
+      // The add-detail action finishes here either way.
+      reset(ctx);
       if (!caseId) {
-        await ctx.reply(member.expiredButton);
+        await ctx.reply(member.statusExpired);
         return;
       }
       const result = await cases.addDetail(caseId, text);

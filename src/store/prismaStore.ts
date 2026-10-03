@@ -7,7 +7,13 @@ import type {
   CaseStatus,
   IsoDate,
 } from '../domain/types';
-import { ReferenceTakenError, type CaseStore, type NewCaseData, type NewEventData } from './types';
+import {
+  ReferenceTakenError,
+  type CaseStore,
+  type NewCaseData,
+  type NewEventData,
+  type WithdrawalOutcome,
+} from './types';
 
 const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
@@ -52,6 +58,7 @@ function toEvent(row: EventRow): CaseEventRecord {
     id: row.id,
     caseId: row.caseId,
     seq: row.seq,
+    pendingOrder: row.pendingOrder,
     kind: row.kind,
     text: row.text,
     fromStatus: row.fromStatus,
@@ -60,14 +67,21 @@ function toEvent(row: EventRow): CaseEventRecord {
     occurredOn: dbToIsoDate(row.occurredOn),
     occurredAt: row.occurredAt,
     deliveryPending: row.deliveryPending,
+    superseded: row.superseded,
+    pushPending: row.pushPending,
   };
 }
 
-function eventCreateData(caseId: string, seq: number, event: NewEventData) {
+function eventCreateData(
+  caseId: string,
+  order: { seq: number } | { pendingOrder: number },
+  event: NewEventData,
+) {
   return {
     id: event.id,
     caseId,
-    seq,
+    seq: 'seq' in order ? order.seq : null,
+    pendingOrder: 'pendingOrder' in order ? order.pendingOrder : null,
     kind: event.kind,
     text: event.text,
     fromStatus: event.fromStatus,
@@ -76,7 +90,26 @@ function eventCreateData(caseId: string, seq: number, event: NewEventData) {
     occurredOn: isoDateToDb(event.occurredOn),
     occurredAt: event.occurredAt,
     deliveryPending: event.deliveryPending,
+    pushPending: event.pushPending,
   };
+}
+
+const OPEN: CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
+
+type Tx = Prisma.TransactionClient;
+
+async function lockCase(tx: Tx, caseId: string): Promise<void> {
+  await tx.$queryRaw`SELECT 1 FROM "cases" WHERE "id" = ${caseId}::uuid FOR UPDATE`;
+}
+
+/** Takes the next seq of a case; the increment holds the case row lock. */
+async function nextSeq(tx: Tx, caseId: string): Promise<number> {
+  const { eventSeq } = await tx.case.update({
+    where: { id: caseId },
+    data: { eventSeq: { increment: 1 } },
+    select: { eventSeq: true },
+  });
+  return eventSeq;
 }
 
 function isReferenceConflict(error: unknown): boolean {
@@ -178,40 +211,81 @@ export class PrismaCaseStore implements CaseStore {
         where: { id: caseId },
         select: { eventSeq: true },
       });
-      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, eventSeq, event) });
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { seq: eventSeq }, event) });
       return toEvent(row);
     });
   }
 
-  async setStatus(
-    caseId: string,
-    from: CaseStatus,
-    to: CaseStatus,
-    closedOn: IsoDate | null,
-  ): Promise<boolean> {
-    const updated = await this.prisma.case.updateMany({
-      where: { id: caseId, status: from },
-      data: { status: to, closedOn: closedOn ? isoDateToDb(closedOn) : null },
-    });
-    return updated.count === 1;
-  }
-
   async appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord> {
     return this.prisma.$transaction(async (tx) => {
-      // The increment takes a row lock, so concurrent events get distinct seq.
-      const { eventSeq } = await tx.case.update({
-        where: { id: caseId },
-        data: { eventSeq: { increment: 1 } },
-        select: { eventSeq: true },
+      if (!event.deferSeq) {
+        // The increment takes a row lock, so concurrent events get distinct seq.
+        const seq = await nextSeq(tx, caseId);
+        const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { seq }, event) });
+        return toEvent(row);
+      }
+      // A deferred event gets only its place among the case's pending
+      // actions. The case row lock serialises concurrent appends.
+      await lockCase(tx, caseId);
+      const last = await tx.caseEvent.aggregate({
+        where: { caseId, pendingOrder: { not: null } },
+        _max: { pendingOrder: true },
       });
-      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, eventSeq, event) });
+      const pendingOrder = (last._max.pendingOrder ?? 0) + 1;
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { pendingOrder }, event) });
       return toEvent(row);
     });
   }
 
   async listEvents(caseId: string): Promise<CaseEventRecord[]> {
-    const rows = await this.prisma.caseEvent.findMany({ where: { caseId }, orderBy: { seq: 'asc' } });
+    const rows = await this.prisma.caseEvent.findMany({
+      where: { caseId },
+      orderBy: [{ seq: { sort: 'asc', nulls: 'last' } }, { pendingOrder: 'asc' }],
+    });
     return rows.map(toEvent);
+  }
+
+  async assignSeq(eventId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const { caseId } = await tx.caseEvent.findUniqueOrThrow({ where: { id: eventId }, select: { caseId: true } });
+      await lockCase(tx, caseId);
+      const current = await tx.caseEvent.findUniqueOrThrow({ where: { id: eventId }, select: { seq: true } });
+      if (current.seq !== null) return; // Already assigned by an earlier run.
+      const seq = await nextSeq(tx, caseId);
+      await tx.caseEvent.update({ where: { id: eventId }, data: { seq, pendingOrder: null } });
+    });
+  }
+
+  async settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      const { caseId, kind } = await tx.caseEvent.findUniqueOrThrow({
+        where: { id: eventId },
+        select: { caseId: true, kind: true },
+      });
+      if (kind !== 'WITHDRAWN') throw new Error('not a withdrawal');
+      await lockCase(tx, caseId);
+      const current = await tx.caseEvent.findUniqueOrThrow({
+        where: { id: eventId },
+        select: { seq: true, superseded: true },
+      });
+      // A seq means the withdrawal was settled before (a named withdrawal,
+      // or an anonymous one whose notice failed to send).
+      if (current.seq !== null) return current.superseded ? 'superseded' : 'applied';
+      const seq = await nextSeq(tx, caseId);
+      const updated = await tx.case.updateMany({
+        where: { id: caseId, status: { in: OPEN } },
+        data: { status: 'WITHDRAWN', closedOn: isoDateToDb(closedOn) },
+      });
+      if (updated.count === 1) {
+        await tx.caseEvent.update({ where: { id: eventId }, data: { seq, pendingOrder: null } });
+        return 'applied';
+      }
+      await tx.caseEvent.update({
+        where: { id: eventId },
+        data: { seq, pendingOrder: null, superseded: true, deliveryPending: false },
+      });
+      return 'superseded';
+    });
   }
 
   async setCard(caseId: string, card: CardLocation): Promise<void> {
@@ -240,13 +314,33 @@ export class PrismaCaseStore implements CaseStore {
   async listPendingEvents(): Promise<CaseEventRecord[]> {
     const rows = await this.prisma.caseEvent.findMany({
       where: { deliveryPending: true },
-      orderBy: [{ caseId: 'asc' }, { seq: 'asc' }],
+      orderBy: [{ caseId: 'asc' }, { seq: { sort: 'asc', nulls: 'last' } }, { pendingOrder: 'asc' }],
     });
     return rows.map(toEvent);
   }
 
   async markEventDelivered(eventId: string): Promise<void> {
     await this.prisma.caseEvent.update({ where: { id: eventId }, data: { deliveryPending: false } });
+  }
+
+  async listPushPending(): Promise<CaseEventRecord[]> {
+    const rows = await this.prisma.caseEvent.findMany({
+      where: { pushPending: true },
+      orderBy: [{ caseId: 'asc' }, { seq: 'asc' }],
+    });
+    return rows.map(toEvent);
+  }
+
+  async clearPushPending(eventId: string): Promise<void> {
+    await this.prisma.caseEvent.update({ where: { id: eventId }, data: { pushPending: false } });
+  }
+
+  async listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]> {
+    const rows = await this.prisma.case.findMany({
+      where: { status: { in: CLOSED }, closedOn: { lte: isoDateToDb(cutoff) } },
+      include: { submitter: true },
+    });
+    return rows.map(toCase);
   }
 
   async deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number> {

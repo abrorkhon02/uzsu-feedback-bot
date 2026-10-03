@@ -10,9 +10,11 @@ import {
   type CaseStore,
   type NewCaseData,
   type NewEventData,
+  type WithdrawalOutcome,
 } from '../../src/store/types';
 
 const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
+const OPEN: CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
 
 type Row = CaseRecord & { eventSeq: number; accessKeyHash: string };
 
@@ -20,6 +22,8 @@ type Row = CaseRecord & { eventSeq: number; accessKeyHash: string };
 export class MemoryCaseStore implements CaseStore {
   readonly cases = new Map<string, Row>();
   readonly events = new Map<string, CaseEventRecord>();
+  /** Makes the next insertCase fail, to exercise error paths. */
+  failNextInsert = false;
 
   private snapshot(id: string): CaseRecord | null {
     const row = this.cases.get(id);
@@ -29,6 +33,10 @@ export class MemoryCaseStore implements CaseStore {
   }
 
   insertCase(data: NewCaseData): Promise<CaseRecord> {
+    if (this.failNextInsert) {
+      this.failNextInsert = false;
+      return Promise.reject(new Error('simulated database failure'));
+    }
     if (data.anonymous !== (data.submitter === null) || data.anonymous !== (data.submittedAt === null)) {
       return Promise.reject(new Error('cases_identity_matches_anonymity'));
     }
@@ -63,9 +71,7 @@ export class MemoryCaseStore implements CaseStore {
 
   findCaseByAccessKeyHash(hash: string): Promise<CaseRecord | null> {
     for (const row of this.cases.values()) {
-      if (row.accessKeyHash === hash) {
-        return Promise.resolve(this.snapshot(row.id));
-      }
+      if (row.accessKeyHash === hash) return Promise.resolve(this.snapshot(row.id));
     }
     return Promise.resolve(null);
   }
@@ -83,11 +89,28 @@ export class MemoryCaseStore implements CaseStore {
     const submitterKind = event.kind === 'SUBMITTER_ADDITION' || event.kind === 'WITHDRAWN';
     if (submitterKind !== (event.actorReviewerId === null)) throw new Error('case_events_actor_matches_kind');
     if (!submitterKind && event.occurredAt === null) throw new Error('case_events_actor_matches_kind');
-    if (submitterKind && row.anonymous && event.occurredAt !== null) {
+    if (submitterKind && row.anonymous !== (event.occurredAt === null)) {
       throw new Error('case_events_anonymous_date_only');
     }
-    row.eventSeq += 1;
-    const stored: CaseEventRecord = { ...event, caseId, seq: row.eventSeq };
+    if (event.pushPending && (row.anonymous || !['STATUS_CHANGE', 'PUBLIC_REPLY'].includes(event.kind))) {
+      throw new Error('case_events_push_kind');
+    }
+    let seq: number | null = null;
+    let pendingOrder: number | null = null;
+    if (event.deferSeq) {
+      if (!submitterKind || !event.deliveryPending || event.occurredAt !== null) {
+        throw new Error('case_events_seq_or_pending_order');
+      }
+      const orders = [...this.events.values()]
+        .filter((e) => e.caseId === caseId && e.pendingOrder !== null)
+        .map((e) => e.pendingOrder!);
+      pendingOrder = Math.max(0, ...orders) + 1;
+    } else {
+      row.eventSeq += 1;
+      seq = row.eventSeq;
+    }
+    const { deferSeq: _defer, ...rest } = event;
+    const stored: CaseEventRecord = { ...rest, caseId, seq, pendingOrder, superseded: false };
     this.events.set(event.id, stored);
     return structuredClone(stored);
   }
@@ -106,14 +129,6 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve(this.addEvent(caseId, event));
   }
 
-  setStatus(caseId: string, from: CaseStatus, to: CaseStatus, closedOn: IsoDate | null): Promise<boolean> {
-    const row = this.cases.get(caseId);
-    if (!row || row.status !== from) return Promise.resolve(false);
-    row.status = to;
-    row.closedOn = closedOn;
-    return Promise.resolve(true);
-  }
-
   appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord> {
     try {
       return Promise.resolve(this.addEvent(caseId, event));
@@ -126,9 +141,38 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve(
       [...this.events.values()]
         .filter((e) => e.caseId === caseId)
-        .sort((a, b) => a.seq - b.seq)
+        .sort(byHistory)
         .map((e) => structuredClone(e)),
     );
+  }
+
+  private takeSeq(event: CaseEventRecord): void {
+    const row = this.cases.get(event.caseId)!;
+    row.eventSeq += 1;
+    event.seq = row.eventSeq;
+    event.pendingOrder = null;
+  }
+
+  assignSeq(eventId: string): Promise<void> {
+    const event = this.events.get(eventId);
+    if (event && event.seq === null) this.takeSeq(event);
+    return Promise.resolve();
+  }
+
+  settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome> {
+    const event = this.events.get(eventId);
+    if (!event || event.kind !== 'WITHDRAWN') return Promise.reject(new Error('not a withdrawal'));
+    if (event.seq !== null) return Promise.resolve(event.superseded ? 'superseded' : 'applied');
+    const row = this.cases.get(event.caseId)!;
+    this.takeSeq(event);
+    if (OPEN.includes(row.status)) {
+      row.status = 'WITHDRAWN';
+      row.closedOn = closedOn;
+      return Promise.resolve('applied');
+    }
+    event.superseded = true;
+    event.deliveryPending = false;
+    return Promise.resolve('superseded');
   }
 
   setCard(caseId: string, card: CardLocation): Promise<void> {
@@ -149,27 +193,61 @@ export class MemoryCaseStore implements CaseStore {
 
   listPendingEvents(): Promise<CaseEventRecord[]> {
     return Promise.resolve(
-      [...this.events.values()].filter((e) => e.deliveryPending).map((e) => structuredClone(e)),
+      [...this.events.values()]
+        .filter((e) => e.deliveryPending)
+        .sort(byHistory)
+        .map((e) => structuredClone(e)),
     );
   }
 
   markEventDelivered(eventId: string): Promise<void> {
     const row = this.events.get(eventId);
-    if (row) row.deliveryPending = false;
+    if (row) {
+      if (row.seq === null) throw new Error('case_events_seq_or_pending_order');
+      row.deliveryPending = false;
+    }
     return Promise.resolve();
   }
 
+  listPushPending(): Promise<CaseEventRecord[]> {
+    return Promise.resolve(
+      [...this.events.values()].filter((e) => e.pushPending).sort(byHistory).map((e) => structuredClone(e)),
+    );
+  }
+
+  clearPushPending(eventId: string): Promise<void> {
+    const row = this.events.get(eventId);
+    if (row) row.pushPending = false;
+    return Promise.resolve();
+  }
+
+  private closedRows(cutoff: IsoDate): Row[] {
+    return [...this.cases.values()].filter(
+      (row) => CLOSED.includes(row.status) && row.closedOn !== null && row.closedOn <= cutoff,
+    );
+  }
+
+  listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]> {
+    return Promise.resolve(this.closedRows(cutoff).map((row) => this.snapshot(row.id)!));
+  }
+
   deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number> {
-    let deleted = 0;
-    for (const row of [...this.cases.values()]) {
-      if (CLOSED.includes(row.status) && row.closedOn !== null && row.closedOn <= cutoff) {
-        this.cases.delete(row.id);
-        for (const event of [...this.events.values()]) {
-          if (event.caseId === row.id) this.events.delete(event.id);
-        }
-        deleted += 1;
+    const doomed = this.closedRows(cutoff);
+    for (const row of doomed) {
+      this.cases.delete(row.id);
+      for (const event of [...this.events.values()]) {
+        if (event.caseId === row.id) this.events.delete(event.id);
       }
     }
-    return Promise.resolve(deleted);
+    return Promise.resolve(doomed.length);
   }
+}
+
+/** Case, then seq (nulls last), then pending order. */
+function byHistory(a: CaseEventRecord, b: CaseEventRecord): number {
+  if (a.caseId !== b.caseId) return a.caseId < b.caseId ? -1 : 1;
+  if (a.seq !== null && b.seq !== null) return a.seq - b.seq;
+  if (a.seq !== null) return -1;
+  if (b.seq !== null) return 1;
+  return (a.pendingOrder ?? 0) - (b.pendingOrder ?? 0);
 }

@@ -18,7 +18,12 @@ import type {
   CaseRecord,
   SubmitterIdentity,
 } from '../domain/types';
-import { ReferenceTakenError, type CaseStore, type NewEventData } from '../store/types';
+import {
+  ReferenceTakenError,
+  type CaseStore,
+  type NewEventData,
+  type WithdrawalOutcome,
+} from '../store/types';
 
 const MAX_REFERENCE_ATTEMPTS = 20;
 
@@ -127,11 +132,21 @@ export class CaseService {
       occurredOn: berlinDate(now),
       occurredAt: record.anonymous ? null : now,
       deliveryPending: true,
+      // An anonymous action gets its place in the history only when the
+      // batch delivers it.
+      deferSeq: record.anonymous,
+      pushPending: false,
       ...extra,
     };
   }
 
+  /**
+   * Reviewer event: full time and the reviewer's id. Status changes and
+   * public replies on a named case are flagged for the push to the
+   * submitter, which the batch retries until it succeeds.
+   */
   private reviewerEvent(
+    record: CaseRecord,
     kind: CaseEventKind,
     actorReviewerId: number,
     text: string | null,
@@ -148,6 +163,8 @@ export class CaseService {
       occurredOn: berlinDate(now),
       occurredAt: now,
       deliveryPending: false,
+      deferSeq: false,
+      pushPending: !record.anonymous && (kind === 'STATUS_CHANGE' || kind === 'PUBLIC_REPLY'),
       ...extra,
     };
   }
@@ -198,16 +215,19 @@ export class CaseService {
       this.submitterEvent(record, 'WITHDRAWN', null, {
         fromStatus: record.status,
         toStatus: 'WITHDRAWN',
+        deferSeq: false,
       }),
     );
     if (!event) return { ok: false, reason: 'closed' };
     return { ok: true, applied: true, record: { ...record, status: 'WITHDRAWN' }, event };
   }
 
-  /** Applies a pending anonymous withdrawal; false if the case closed meanwhile. */
-  async applyWithdrawal(record: CaseRecord): Promise<boolean> {
-    if (!canWithdraw(record.status)) return false;
-    return this.store.setStatus(record.id, record.status, 'WITHDRAWN', berlinDate(this.clock()));
+  /**
+   * Settles a pending withdrawal at batch time: applied from any open
+   * status, or recorded as superseded when the case already closed.
+   */
+  settleWithdrawal(eventId: string): Promise<WithdrawalOutcome> {
+    return this.store.settleWithdrawal(eventId, berlinDate(this.clock()));
   }
 
   async reviewerSetStatus(
@@ -228,7 +248,7 @@ export class CaseService {
       record.status,
       to,
       closing ? berlinDate(this.clock()) : null,
-      this.reviewerEvent('STATUS_CHANGE', actorReviewerId, closing ? text : null, {
+      this.reviewerEvent(record, 'STATUS_CHANGE', actorReviewerId, closing ? text : null, {
         fromStatus: record.status,
         toStatus: to,
       }),
@@ -245,7 +265,7 @@ export class CaseService {
   ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: 'missing' }> {
     const record = await this.store.findCaseById(caseId);
     if (!record) return { ok: false, reason: 'missing' };
-    const event = await this.store.appendEvent(caseId, this.reviewerEvent(kind, actorReviewerId, text));
+    const event = await this.store.appendEvent(caseId, this.reviewerEvent(record, kind, actorReviewerId, text));
     return { ok: true, record, event };
   }
 }

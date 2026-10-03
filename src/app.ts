@@ -7,7 +7,9 @@ import { DailyRateLimiter } from './domain/rateLimiter';
 import { logError, type Logger } from './logger';
 import { memberComposer } from './bot/member';
 import { reviewerComposer } from './bot/reviewer';
-import type { BotContext } from './bot/context';
+import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
+import { PurgingMemoryStorage } from './bot/sessionStorage';
+import { realSleep, type Sleep } from './text';
 import { CaseService, type CaseServiceOptions } from './services/caseService';
 import { Delivery } from './services/delivery';
 import { runRetention } from './services/retention';
@@ -23,6 +25,8 @@ export interface AppOptions {
   /** Set in tests so the bot never calls getMe. */
   botInfo?: UserFromGetMe;
   caseOptions?: CaseServiceOptions;
+  /** Delay function for retries; tests pass one that does not wait. */
+  sleep?: Sleep;
 }
 
 export interface App {
@@ -30,8 +34,11 @@ export interface App {
   cases: CaseService;
   delivery: Delivery;
   rateLimiter: DailyRateLimiter;
+  sessions: PurgingMemoryStorage<SessionData>;
   runBatch: () => ReturnType<Delivery['runBatch']>;
   runRetention: () => Promise<number>;
+  /** Drops expired sessions and expired /status contexts. */
+  purgeSessions: () => number;
 }
 
 export function createApp(options: AppOptions): App {
@@ -41,6 +48,8 @@ export function createApp(options: AppOptions): App {
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
   const delivery = new Delivery(bot.api, options.routing, cases, options.logger);
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
+  const now = () => clock().getTime();
+  const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
 
   // Errors are logged by name and code only; the update is never logged.
   bot.catch((error) => logError(options.logger, error.error, 'update_failed'));
@@ -52,6 +61,9 @@ export function createApp(options: AppOptions): App {
       delivery,
       rateLimiter,
       logger: options.logger,
+      sessions,
+      now,
+      sleep: options.sleep ?? realSleep,
     }),
   );
   bot.use(
@@ -60,7 +72,7 @@ export function createApp(options: AppOptions): App {
       cases,
       delivery,
       logger: options.logger,
-      now: () => clock().getTime(),
+      now,
     }),
   );
   // Any other button press, for example an old card button in a wrong chat.
@@ -73,7 +85,9 @@ export function createApp(options: AppOptions): App {
     cases,
     delivery,
     rateLimiter,
+    sessions,
     runBatch: () => delivery.runBatch(),
-    runRetention: () => runRetention(options.store, options.logger, clock),
+    runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCard(record)),
+    purgeSessions: () => sessions.purge(),
   };
 }

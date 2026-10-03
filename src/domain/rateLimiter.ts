@@ -36,6 +36,18 @@ export class DailyRateLimiter {
     return true;
   }
 
+  /**
+   * Gives back one slot, for a submission that was counted but not saved.
+   * After a day change there is nothing to give back.
+   */
+  refund(telegramUserId: number): void {
+    this.rotateIfNeeded();
+    const bucket = this.bucket(telegramUserId);
+    const used = this.counts.get(bucket) ?? 0;
+    if (used <= 1) this.counts.delete(bucket);
+    else this.counts.set(bucket, used - 1);
+  }
+
   /** Bucket name for a member under today's key. Exposed for tests. */
   bucketFor(telegramUserId: number): string {
     this.rotateIfNeeded();

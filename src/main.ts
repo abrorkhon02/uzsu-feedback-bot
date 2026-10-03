@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { createApp } from './app';
 import { ConfigError, loadRouting, parseEnv } from './config';
+import { SESSION_PURGE_INTERVAL_MS } from './bot/context';
 import { createLogger, logError } from './logger';
 import { scheduleDaily, scheduleHourly } from './scheduler';
 import { PrismaCaseStore } from './store/prismaStore';
@@ -25,6 +26,7 @@ async function main(): Promise<void> {
 
   const stopBatch = scheduleHourly(logger, 'batch', () => app.runBatch());
   const stopRetention = scheduleDaily(logger, 'retention', () => app.runRetention());
+  const purgeTimer = setInterval(() => app.purgeSessions(), SESSION_PURGE_INTERVAL_MS);
 
   let stopping = false;
   const shutdown = (signal: string) => {
@@ -33,6 +35,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'shutting down');
     stopBatch();
     stopRetention();
+    clearInterval(purgeTimer);
     void app.bot
       .stop()
       .catch((error: unknown) => logError(logger, error, 'bot_stop_failed'))

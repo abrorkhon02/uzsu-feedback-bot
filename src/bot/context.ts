@@ -29,15 +29,40 @@ export interface Draft {
   solution?: string;
 }
 
+/**
+ * The case opened with /status in this chat, for "Add detail" and
+ * "Withdraw". It links the chat to a case in memory, so it is kept as
+ * briefly as possible: cleared when the action finishes, on /cancel and
+ * /start, and after STATUS_CONTEXT_TTL_MS.
+ */
+export interface StatusContext {
+  caseId: string;
+  expiresAt: number;
+}
+
 export interface SessionData {
   step: Step;
   draft: Draft;
-  /** Case opened with /status in this chat, for "Add detail" and "Withdraw". */
-  statusCaseId: string | null;
+  status: StatusContext | null;
 }
 
 export type BotContext = Context & SessionFlavor<SessionData>;
 
+/** Idle sessions (drafts in progress) are dropped after this long. */
+export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+/** The /status context expires after this long. */
+export const STATUS_CONTEXT_TTL_MS = 10 * 60 * 1000;
+/** How often the session storage purges expired data. */
+export const SESSION_PURGE_INTERVAL_MS = 60 * 1000;
+
 export function initialSession(): SessionData {
-  return { step: 'idle', draft: {}, statusCaseId: null };
+  return { step: 'idle', draft: {}, status: null };
+}
+
+/** Clears an expired status context, and its step, in place. */
+export function scrubSession(session: SessionData, now: number): void {
+  if (session.status && session.status.expiresAt <= now) {
+    session.status = null;
+    if (session.step === 'enter_addition' || session.step === 'confirm_withdraw') session.step = 'idle';
+  }
 }

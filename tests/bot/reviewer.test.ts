@@ -61,13 +61,8 @@ function lastCardEdit(): string {
 }
 
 function lastPrompt(): { messageId: number; text: string; call: ApiCall } {
-  // The stub numbers sent messages; the prompt is the last group message.
-  const index = h.tg.calls.findLastIndex(
-    (c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.shared,
-  );
-  const call = h.tg.calls[index]!;
-  const messageId = 1000 + h.tg.calls.slice(0, index + 1).filter((c) => c.method === 'sendMessage').length;
-  return { messageId, text: String(call.payload.text), call };
+  const call = h.tg.messagesTo(CHATS.shared).at(-1)!;
+  return { messageId: call.messageId!, text: String(call.payload.text), call };
 }
 
 async function press(action: string, caseId: string, from = reviewer, chat = CHATS.shared) {

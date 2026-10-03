@@ -32,7 +32,15 @@ export interface NewEventData {
   occurredOn: IsoDate;
   occurredAt: Date | null;
   deliveryPending: boolean;
+  /**
+   * Leave seq unassigned until the batch delivers the event. Set for
+   * submitter actions on anonymous cases only.
+   */
+  deferSeq: boolean;
+  pushPending: boolean;
 }
+
+export type WithdrawalOutcome = 'applied' | 'superseded';
 
 /** Thrown by insertCase when the public reference is already taken. */
 export class ReferenceTakenError extends Error {
@@ -62,11 +70,21 @@ export interface CaseStore {
     event: NewEventData,
   ): Promise<CaseEventRecord | null>;
 
-  /** Status change without a new event; false when the status had changed. */
-  setStatus(caseId: string, from: CaseStatus, to: CaseStatus, closedOn: IsoDate | null): Promise<boolean>;
-
   appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord>;
+  /** History in order: events with seq first, then pending ones. */
   listEvents(caseId: string): Promise<CaseEventRecord[]>;
+
+  /** Gives a pending event its seq, if it has none yet. */
+  assignSeq(eventId: string): Promise<void>;
+
+  /**
+   * Settles a pending withdrawal at batch time, atomically: from any open
+   * status the case becomes WITHDRAWN ('applied'); a case that already
+   * closed keeps its status and the event is recorded as superseded and
+   * delivered. An event that already has a seq was applied earlier and is
+   * reported as 'applied' without further change.
+   */
+  settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome>;
 
   setCard(caseId: string, card: CardLocation): Promise<void>;
 
@@ -75,6 +93,11 @@ export interface CaseStore {
   listPendingEvents(): Promise<CaseEventRecord[]>;
   markEventDelivered(eventId: string): Promise<void>;
 
+  listPushPending(): Promise<CaseEventRecord[]>;
+  clearPushPending(eventId: string): Promise<void>;
+
+  /** Closed cases with closedOn on or before the cutoff. */
+  listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]>;
   /** Deletes closed cases with closedOn on or before the cutoff. */
   deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number>;
 }

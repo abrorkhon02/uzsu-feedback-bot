@@ -71,6 +71,8 @@ export interface Harness {
   store: CaseStore;
   logs: string[];
   logger: Logger;
+  /** This harness's own copy of the routing config, safe to change. */
+  routing: RoutingConfig;
   now: { value: Date };
   send(update: Update): Promise<void>;
 }
@@ -86,13 +88,15 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
   const logger = createLogger('trace', sink);
   const store = await makeStore();
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
+  const routing = structuredClone(ROUTING);
   const app = createApp({
     token: TEST_TOKEN,
-    routing: ROUTING,
+    routing,
     store,
     logger,
     clock: () => now.value,
     botInfo: BOT_INFO,
+    sleep: () => Promise.resolve(),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
   });
   const tg = new TelegramStub();
@@ -100,15 +104,20 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
   // bot.handleUpdate rethrows middleware errors; the polling loop of
   // bot.start() hands them to the installed error handler instead. The
   // harness does the same, so tests exercise the production handler.
+  // Each API call is tagged with the user whose update caused it, so tests
+  // can tell direct responses from messages the bot sent on its own.
   const send = async (update: Update): Promise<void> => {
+    tg.origin = update.message?.from?.id ?? update.callback_query?.from.id ?? null;
     try {
       await app.bot.handleUpdate(update);
     } catch (error) {
       if (error instanceof BotError) await app.bot.errorHandler(error as BotError<BotContext>);
       else throw error;
+    } finally {
+      tg.origin = null;
     }
   };
-  return { app, tg, store, logs, logger, now, send };
+  return { app, tg, store, logs, logger, routing, now, send };
 }
 
 export interface CaseSpec {
@@ -129,7 +138,12 @@ export interface Submitted {
 }
 
 /** Drives the member flow through the bot, from /start to Send. */
-export async function submitCase(h: Harness, member: User, spec: CaseSpec): Promise<Submitted> {
+export async function submitCase(
+  h: Harness,
+  member: User,
+  spec: CaseSpec,
+  options: { beforeSend?: () => void } = {},
+): Promise<Submitted> {
   await h.send(privateText(member, '/start'));
   await h.send(privateCallback(member, 'm:new'));
   await h.send(privateCallback(member, `m:type:${spec.type}`));
@@ -156,6 +170,7 @@ export async function submitCase(h: Harness, member: User, spec: CaseSpec): Prom
   await h.send(privateText(member, spec.body));
   if (spec.type === 'IDEA') await h.send(privateText(member, spec.solution ?? 'A solution.'));
   expect(h.tg.lastTextTo(member.id)).toContain('Please check your case before sending');
+  options.beforeSend?.();
   await h.send(privateCallback(member, 'm:send'));
 
   const confirmation = h.tg.lastTextTo(member.id);

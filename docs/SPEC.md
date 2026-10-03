@@ -68,7 +68,17 @@ translation later is a copy change.
 `RECEIVED` -> `SEEN` -> `IN_PROGRESS` -> `IMPLEMENTED` | `DECLINED`, plus
 `WITHDRAWN` by the submitter from any open status.
 
-- `IMPLEMENTED` requires a result text; `DECLINED` requires a reason.
+- Reviewers may move a case forward and may skip steps (for example
+  `RECEIVED` -> `DECLINED`), but never move it back. Closed statuses are
+  final.
+- `IMPLEMENTED` requires a result text; `DECLINED` requires a reason. Both
+  texts are public: the submitter sees them in `/status`, and a named
+  submitter also receives them as a push.
+- A named submitter's withdrawal applies at once. An anonymous submitter's
+  withdrawal is recorded and applies at the next hourly batch, from whatever
+  open status the case then has. If a reviewer closed the case first, the
+  case keeps that status and the withdrawal is recorded as superseded; the
+  submitter sees this in `/status`.
 - Reviewers can post a public reply (the submitter sees it) or an internal
   note (the submitter never sees it) at any status.
 - Every status change and public reply is pushed to a named submitter's chat.
@@ -106,6 +116,9 @@ never stored or logged with anything that identifies its sender:
   draft.
 - Anonymous cases and anonymous submitter actions are stored with date
   precision only and reach reviewers in an hourly batch, never immediately.
+  An anonymous submitter action takes its place in the case history only at
+  that batch, after every reviewer action recorded before it, so its
+  position among timestamped reviewer actions does not reveal its time.
   Named cases are delivered immediately with full timestamps.
 - Identifiers are random (UUID v4 primary keys, random references), never
   sequential, so ordering does not reveal timing.
@@ -132,7 +145,11 @@ submission. Reviewers see name, username and timestamp on the card.
 ## Retention and privacy
 
 - Cases in `IMPLEMENTED`, `DECLINED` or `WITHDRAWN` are deleted 12 months after
-  closing, with their events. A daily job enforces it.
+  closing, with their events. A daily job enforces it, and first makes a
+  best-effort attempt to delete the case's current card in the reviewer chat.
+  Other copies in the reviewer groups (earlier cards, forced-reply prompts,
+  notices and the reviewers' own messages) are not removed by the bot; the
+  group admins clear them. `/privacy` says so.
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
   cases, who reads which type, retention, and a contact for deletion requests.
 

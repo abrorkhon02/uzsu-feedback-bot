@@ -150,7 +150,8 @@ active on the host.
 ## 4. Backups
 
 `scripts/backup.sh` writes `~/backups/uzsu_feedback-YYYY-MM-DD.sql.gz` with
-mode 600 and deletes dumps older than 14 days (`KEEP_DAYS`). Add it to the
+mode 600, then deletes dumps that `find -mtime +14` matches (`KEEP_DAYS`).
+Add it to the
 `feedbackbot` user's crontab (`crontab -e`):
 
 ```cron
@@ -160,8 +161,19 @@ mode 600 and deletes dumps older than 14 days (`KEEP_DAYS`). Add it to the
 It authenticates by peer authentication over the local socket as the
 `feedbackbot` role. Check the first run with `ls -l ~/backups`.
 
-A deleted case stays in older dumps until they rotate out, so a case deleted
-by the retention job can survive in backups for up to `KEEP_DAYS` days.
+What the rotation keeps: `-mtime +14` matches files whose age, counted in
+whole days with the remainder dropped, is above 14, so a dump is deleted
+only once it is at least 15 days old. With one run a day, the directory
+holds the new dump plus the previous 14 or 15 (15 or 16 files): a dump from
+exactly 15 days earlier survives one more day when that run finished a few
+seconds later in the day than the current one.
+
+Rotation runs only after a successful dump. A failed `pg_dump` or a corrupt
+archive stops the script first (`set -e` with `pipefail`), so failed runs
+never delete older dumps; during a run of failures nothing rotates.
+
+A deleted case stays in older dumps until they rotate out: a case deleted by
+the retention job can survive in backups for up to about 16 days.
 
 Restore into an empty database:
 
@@ -180,9 +192,14 @@ every department chat; the config validation enforces this.
 
 For each group:
 
-1. Add the bot as a member, then promote it to admin. It needs no special
-   admin rights; admin status lets it read the replies to its prompts and
-   check membership with `getChatMember`.
+1. Add the bot as a member, then promote it to admin with the "Delete
+   messages" right. Admin status lets it read the replies to its prompts and
+   check membership with `getChatMember`. The delete right lets the
+   retention job remove a year-old case card; without it, Telegram only lets
+   a bot delete its own messages for 48 hours, and the card stays until a
+   group admin removes it. Card deletion is best effort either way: earlier
+   cards, prompts and notices are never removed by the bot, so group admins
+   clear old messages themselves.
 2. For a forum group, enable Topics and create one topic per department.
 3. Remember that membership of the group is the authorization: anyone in the
    group can act on its cases. Group admins control who reviews.
@@ -217,9 +234,21 @@ Put the ids into `config/routing.json` and restart the bot.
 
 Edit `config/routing.json` and run `pm2 restart uzsu-feedback-bot`. Cases
 store a route key (`dept:IT`, `sensitive`, `global`), so moving a department
-to a new chat moves its open cases too: their old cards stop accepting
-actions, and `/case UZ-XXXX` in the new chat posts a fresh card. Do not remove
-a department key while it has open cases.
+to a new chat moves its open cases too:
+
+- Old cards in the previous chat stop accepting actions, because only the
+  chat that currently owns the route may act.
+- The bot sends nothing more to the previous chat. The next time something
+  happens on a case (a status change, an added detail, a withdrawal), the bot
+  posts a fresh card to the new chat, records its location, and sends the
+  update there.
+- Reviewers in the new chat can call up any case at once with
+  `/case UZ-XXXX`.
+- The old chat keeps its existing messages; its admins remove them if the
+  chat should no longer hold the cases.
+
+Do not remove a department key while it has open cases: their route would no
+longer resolve, and they could not be delivered or acted on.
 
 ## 7. Local development and tests
 
