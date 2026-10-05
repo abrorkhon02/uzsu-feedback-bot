@@ -53,7 +53,8 @@ async function main(): Promise<void> {
   // Command menu and profile texts; written only when they differ.
   await app.syncProfile();
   await app.bot.start({
-    allowed_updates: ['message', 'callback_query'],
+    // my_chat_member: the bot learns it was added to a group, and leaves unknown ones.
+    allowed_updates: ['message', 'callback_query', 'my_chat_member'],
     onStart: () => logger.info('bot started'),
   });
 }

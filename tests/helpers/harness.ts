@@ -18,7 +18,6 @@ import {
   buttonFor,
   TEST_TOKEN,
   groupCallback,
-  groupText,
   privateCallback,
   privateReply,
   privateText,
@@ -77,7 +76,7 @@ export function testPrisma(): PrismaClient {
 
 /** Empties every table. Only ever pointed at the throwaway test database. */
 export async function truncateAll(prisma: PrismaClient): Promise<void> {
-  await prisma.$executeRawUnsafe('TRUNCATE TABLE "case_cards", "case_events", "cases", "submitters" CASCADE');
+  await prisma.$executeRawUnsafe('TRUNCATE TABLE "case_cards", "case_events", "cases", "submitters", "bot_settings" CASCADE');
 }
 
 async function makeStore(): Promise<CaseStore> {
@@ -99,7 +98,11 @@ export interface Harness {
   send(update: Update): Promise<void>;
 }
 
-export async function createHarness(options: { caseOptions?: CaseServiceOptions } = {}): Promise<Harness> {
+/**
+ * A bot on the offline Telegram stub. With `store`, the bot reuses that
+ * store as it is (a restart); otherwise it gets a fresh, empty one.
+ */
+export async function createHarness(options: { caseOptions?: CaseServiceOptions; store?: CaseStore } = {}): Promise<Harness> {
   const logs: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer | string, _encoding, callback) {
@@ -108,7 +111,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
     },
   });
   const logger = createLogger('trace', sink);
-  const store = await makeStore();
+  const store = options.store ?? (await makeStore());
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
   const tg = new TelegramStub();
@@ -231,25 +234,22 @@ export async function press(h: Harness, who: User, action: string, caseId: strin
 }
 
 /**
- * Answers the last forced-reply prompt the bot sent to `who` (or in the
- * team topic). Returns the message id of the answer.
+ * Answers the last forced-reply prompt the bot sent to `who`. Prompts go to
+ * the reviewer's private chat, for team cards too. Returns the message id
+ * of the answer.
  */
-export async function answerPrompt(h: Harness, who: User, text: string | null, inTeam: boolean): Promise<number> {
-  const chatId = inTeam ? CHATS.team : who.id;
-  const prompt = h.tg.messagesTo(chatId).at(-1)!;
+export async function answerPrompt(h: Harness, who: User, text: string | null): Promise<number> {
+  const prompt = h.tg.messagesTo(who.id).at(-1)!;
   const replyTo = { messageId: prompt.messageId!, text: String(prompt.payload.text) };
-  const update = inTeam
-    ? groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC })
-    : privateReply(who, text, replyTo);
+  const update = privateReply(who, text, replyTo);
   await h.send(update);
   return update.message!.message_id;
 }
 
 /** Presses a text action (impl, decl, reply, note) and answers its prompt. */
 export async function act(h: Harness, who: User, action: string, caseId: string, text: string): Promise<void> {
-  const record = await h.store.findCaseById(caseId);
   await press(h, who, action, caseId);
-  await answerPrompt(h, who, text, record?.routeKey === 'team');
+  await answerPrompt(h, who, text);
 }
 
 /** Messages the bot sent to the team chat (delivered, any topic). */

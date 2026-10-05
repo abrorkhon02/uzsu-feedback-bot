@@ -167,3 +167,12 @@ model CaseCardNotice {
   @@index([deliveryPending])
   @@map("case_card_notices")
 }
+
+// Bot-wide settings that managers change from the team topic (/pause,
+// /quiet). Small key/value rows; they survive restarts.
+model BotSetting {
+  key   String @id @db.VarChar(64)
+  value String @db.VarChar(256)
+
+  @@map("bot_settings")
+}

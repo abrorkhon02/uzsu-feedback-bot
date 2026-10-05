@@ -8,6 +8,8 @@ import { logError, type Logger } from './logger';
 import { memberComposer } from './bot/member';
 import { realSchedule, reviewerFlow, type Schedule } from './bot/reviewer';
 import { syncProfile, type ProfileSyncResult } from './bot/profile';
+import { teamComposer } from './bot/team';
+import { Settings } from './services/settings';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, type Sleep } from './text';
@@ -49,8 +51,9 @@ export interface App {
   runRetention: () => Promise<number>;
   /** Drops expired sessions and expired /status contexts, and deletes expired reviewer prompts. */
   purgeSessions: () => Promise<number>;
-  /** Sets the command menu and profile texts where they differ. */
+  /** Sets the command menus and profile texts where they differ. */
   syncProfile: () => Promise<ProfileSyncResult>;
+  settings: Settings;
 }
 
 /** Methods whose text is sent in HTML parse mode. */
@@ -72,9 +75,24 @@ export function createApp(options: AppOptions): App {
   const config: BotConfig<BotContext> = options.botInfo ? { botInfo: options.botInfo } : {};
   const bot = new Bot<BotContext>(options.token, config);
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
+  const settings = new Settings(options.store);
   if (options.transport) bot.api.config.use(options.transport);
   bot.api.config.use(htmlParseMode);
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock);
+  // /quiet: every message to the team chat goes out without a notification,
+  // unless the call already chose (prompts and hints are always silent).
+  bot.api.config.use(async (prev, method, payload, signal) => {
+    if (
+      method === 'sendMessage' &&
+      payload &&
+      (payload as { chat_id?: unknown }).chat_id === options.routing.team.chatId &&
+      !('disable_notification' in payload) &&
+      (await settings.isQuiet())
+    ) {
+      return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+    }
+    return prev(method, payload, signal);
+  });
+  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings);
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -82,7 +100,20 @@ export function createApp(options: AppOptions): App {
   // Errors are logged by name and code only; the update is never logged.
   bot.catch((error) => logError(options.logger, error.error, 'update_failed'));
 
-  // Reviewer handlers run first: a reviewer's answer to a forced-reply prompt
+  // Manager commands in the team topic, and leaving unknown groups.
+  bot.use(
+    teamComposer({
+      routing: options.routing,
+      cases,
+      delivery,
+      settings,
+      logger: options.logger,
+      api: bot.api,
+      now,
+      schedule: options.schedule ?? realSchedule,
+    }),
+  );
+  // Reviewer handlers run next: a reviewer's answer to a forced-reply prompt
   // in a private chat must not reach the member flow.
   const reviewers = reviewerFlow({
     routing: options.routing,
@@ -121,6 +152,7 @@ export function createApp(options: AppOptions): App {
     reportPendingDms: () => delivery.reportPendingDms(),
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),
-    syncProfile: () => syncProfile(bot.api, options.logger),
+    syncProfile: () => syncProfile(bot.api, options.logger, options.routing.team.chatId),
+    settings,
   };
 }

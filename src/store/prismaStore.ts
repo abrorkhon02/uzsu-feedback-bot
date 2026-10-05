@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { dbToIsoDate, isoDateToDb } from '../domain/dates';
+import { OPEN_STATUSES } from '../domain/status';
 import type {
   CardCopy,
   CardNotice,
@@ -381,6 +382,24 @@ export class PrismaCaseStore implements CaseStore {
     });
     const reviewers = new Set([...cards.map((r) => r.chatId), ...notices.map((n) => n.card.chatId)]);
     return { cards: cards.length, notices: notices.length, reviewers: reviewers.size };
+  }
+
+  async listOpenCases(routeKey: string): Promise<CaseRecord[]> {
+    const rows = await this.prisma.case.findMany({
+      where: { routeKey, deliveryPending: false, status: { in: [...OPEN_STATUSES] } },
+      orderBy: [{ submittedOn: 'asc' }, { reference: 'asc' }],
+      include: { submitter: true },
+    });
+    return rows.map(toCase);
+  }
+
+  async getSetting(key: string): Promise<string | null> {
+    const row = await this.prisma.botSetting.findUnique({ where: { key } });
+    return row?.value ?? null;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    await this.prisma.botSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
   }
 
   async listPendingCaseIds(): Promise<string[]> {

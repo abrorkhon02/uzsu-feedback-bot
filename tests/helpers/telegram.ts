@@ -88,6 +88,12 @@ export function buttonFor(message: ShownMessage, data: string): string | undefin
   return message.buttons.find((b) => b === data || b.startsWith(`${data}#`));
 }
 
+/** "all_private_chats", or "chat_administrators:<chat id>". */
+export function scopeKey(scope: unknown): string {
+  const s = scope as { type?: string; chat_id?: number } | undefined;
+  return `${s?.type ?? 'default'}${s?.chat_id === undefined ? '' : `:${s.chat_id}`}`;
+}
+
 function inlineData(markup: unknown): string[] {
   const rows = (markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard;
   return rows ? rows.flat().map((b) => b.callback_data ?? '') : [];
@@ -284,10 +290,9 @@ export class TelegramStub {
       case 'editMessageText':
         return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
       case 'getMyCommands':
-        return this.profile.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] ?? [];
+        return this.profile.commands[scopeKey(payload.scope)] ?? [];
       case 'setMyCommands':
-        this.profile.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] =
-          payload.commands as BotCommand[];
+        this.profile.commands[scopeKey(payload.scope)] = payload.commands as BotCommand[];
         return true;
       case 'getMyShortDescription':
         return { short_description: this.profile.shortDescription };
@@ -449,6 +454,30 @@ export function groupCallback(from: User, chatId: number, data: string, threadId
       },
     },
   };
+}
+
+/** The bot's own membership changed in a chat, for example it was added to a group. */
+export function botMembership(
+  chat: { id: number; type: 'group' | 'supergroup' | 'channel' },
+  status: 'member' | 'administrator' | 'left' | 'kicked',
+  by: User,
+): Update {
+  const title = chat.type === 'channel' ? 'Some channel' : 'Some group';
+  return {
+    update_id: updateId++,
+    my_chat_member: {
+      chat: { ...chat, title },
+      from: by,
+      date: 0,
+      old_chat_member: { user: BOT_INFO, status: 'left' },
+      new_chat_member:
+        status === 'administrator'
+          ? { user: BOT_INFO, status, can_be_edited: false, can_manage_chat: true, can_change_info: false, can_delete_messages: true, can_invite_users: false, can_restrict_members: false, can_pin_messages: false, can_promote_members: false, can_manage_video_chats: false, can_post_stories: false, can_edit_stories: false, can_delete_stories: false, is_anonymous: false }
+          : status === 'kicked'
+            ? { user: BOT_INFO, status, until_date: 0 }
+            : { user: BOT_INFO, status },
+    },
+  } as unknown as Update;
 }
 
 export function groupText(

@@ -174,13 +174,14 @@ translation later is a copy change.
   Reply and Note.
 - Reviewer names are the first and last name, or the @username when the
   first name is shorter than two characters.
-- Text-requiring actions ask for the text with a forced reply where the card
-  lives: in the team topic addressed to the presser (selective), or in the
-  reviewer's private chat. Once the answer is saved the bot deletes its
-  prompt and the reviewer's answer when it has the right to; the card update
-  and the button's short answer are the confirmation, with no further
-  message. A prompt left unanswered for 24 hours is deleted. Prompts are held
-  in memory, so after a restart the button is pressed again.
+- Text-requiring actions ask for the text with a forced reply in the
+  reviewer's private chat with the bot, for team cards too (see "Managing
+  the bot in the team chat"); no prompt is ever posted in the team chat.
+  Once the answer is saved the bot deletes its prompt and the reviewer's
+  answer; the card update and the button's short answer are the
+  confirmation, with no further message. A prompt left unanswered for 24
+  hours is deleted. Prompts are held in memory, so after a restart the
+  button is pressed again.
 - A text reply to the card itself from someone who may act on it gets the
   hint "Use the buttons under the case to reply or add a note", deleted after
   30 seconds; it changes nothing. Anyone else gets no answer.
@@ -196,13 +197,16 @@ translation later is a copy change.
   - a `global` card only from the reviewer's own private chat, by a user in
     `globalReviewers`.
   A press from anyone else, or from anywhere else, gets a short "not
-  authorized" answer and changes nothing. The same rule applies to
-  forced-reply answers and `/case`. Replies sent as an anonymous group admin
-  are refused.
+  authorized" answer and changes nothing. A forced-reply answer counts only
+  in the reviewer's own private chat, from a reviewer still allowed to act
+  on the case. In the team chat, anyone but a manager in the topic is
+  ignored without an answer, anonymous group admins included.
 - `/case <reference>` reposts the card where the sender may act on it (the
   team topic, or the sender's private chat), followed by every detail the
-  submitter added that reviewers have received so far. Anyone else gets one
-  uniform answer that reveals nothing about the case.
+  submitter added that reviewers have received so far. In a private chat
+  anyone else gets one uniform answer that reveals nothing about the case;
+  in the team topic the command message is deleted and a manager gets that
+  answer privately.
 - Delivery is tracked per copy and per item. Each copy's card, and each
   notice owed to that copy (an added detail, the withdrawal, another
   reviewer's action), stays pending until Telegram accepts it, and the hourly
@@ -220,8 +224,8 @@ translation later is a copy change.
   updates that copy (held in memory, so a restart leaves them in place). A
   card message that no longer exists is given up on and logged as
   `card_edit_gave_up`.
-- A reviewer must have started the bot (`/start`) before it can send them a
-  private message. At startup the bot logs only the number of failing
+- A reviewer, managers included, must have started the bot (`/start`)
+  before it can send them a private message. At startup the bot logs only the number of failing
   reviewer copies and notices and of reviewers concerned, never their ids.
 - Every reviewer action is written to the case event log with the reviewer's
   Telegram id and display name, for accountability inside the team.
@@ -286,6 +290,72 @@ submission. Reviewers see name, username and timestamp on the card.
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
   cases, who reads which type, retention, and a contact for deletion requests.
 
+## Managing the bot in the team chat
+
+Nothing the bot says in reply to one manager is shown to the whole team
+chat. Telegram has no per-user messages in groups, so every answer to a
+manager goes to that manager's private chat with the bot. Each manager
+therefore opens the bot and presses Start once.
+
+Commands, sent in the "Internal Feedback" topic by a user in `managers`:
+
+| Command | Hidden aliases | What it does |
+|---|---|---|
+| `/takeanap` | `/pause`, `/nap`, `/takeawalk` | Pause posting new cases to the team topic |
+| `/wakeup` | `/resume`, `/gmvietnam` | Resume, posting the held cases |
+| `/shutup` | `/quiet`, `/shh` | Silent mode |
+| `/speak` | `/loud`, `/megaphone` | Notifications back on |
+| `/whatsup` | `/cases` | Open cases |
+| `/vibecheck` | `/settings` | Current settings |
+| `/help` | `/halp` | List the commands |
+
+- Only the names in the first column appear in the command menu, which is
+  registered for the team chat's admins (`chat_administrators` scope). Who
+  may use a command is still decided by the `managers` list alone. The
+  aliases keep working but are not shown.
+- A command from anyone else, from a manager outside the topic, or sent as
+  an anonymous group admin, is ignored without an answer.
+- The command message is deleted when the bot has the delete right. The
+  answer goes to the manager's private chat, silently, and deletes itself:
+  after 2 minutes for `/whatsup`, after 30 seconds otherwise. If the private
+  chat is not open, `/whatsup`, `/vibecheck` and `/help` leave a note in the
+  topic asking the manager to start the bot, deleted after 15 seconds;
+  `/takeanap`, `/wakeup`, `/shutup` and `/speak` still take effect and post
+  nothing in the group.
+- `/takeanap`: new team cards, and notices to team cards (added details,
+  withdrawals), are held as pending instead of posted. Members are not
+  affected and still receive their key; confidential cases in private chats
+  are never held. `/wakeup` posts what was held, in the order it was held,
+  and the hourly batch retries anything that fails. The hold order is kept
+  in memory only; after a restart during a pause the held items post by
+  submission date. A manager may still act on cards already posted, and
+  `/case` still posts a card on request.
+- `/shutup`: every bot message to the team chat is sent without a
+  notification. With `/speak` (the default) new cards and notices notify.
+  Edits never notify, and prompts and hints are always silent.
+- `/whatsup` lists the open team cases (received, seen, in progress), one
+  line each: reference, type, department, status and age in days. It never
+  shows a submitter or a confidential case. At most 30 lines, then
+  "and N more".
+- `/vibecheck` shows whether new cases are held, whether silent mode is on,
+  and the number of open team cases.
+- The pause and silent settings are stored in the `bot_settings` table and
+  survive a restart.
+- Text actions on a team card (Implemented, Declined, Reply, Note) answer
+  the button with "Check your private chat with the bot" and ask for the
+  text there, by forced reply. The answer is accepted only in that private
+  chat, from a manager still in `managers`, and updates the card in the
+  topic. A manager who never started the bot gets an alert on the button:
+  "Open @<bot username> and press Start first". Seen and In progress answer
+  with a toast and edit the card; nothing is posted.
+- A manager's text reply to a card in the topic gets the hint "Use the
+  buttons under the case to reply or add a note" in their private chat (in
+  the topic for 30 seconds if the private chat is not open). In the team
+  chat the bot ignores every other message.
+- Added to any group or channel other than the configured team chat, the
+  bot leaves at once without posting, and logs only that it did, never the
+  chat id.
+
 ## Runtime
 
 - Node 20 (matches the host), TypeScript, grammY, Prisma, PostgreSQL 14.
@@ -294,8 +364,14 @@ submission. Reviewers see name, username and timestamp on the card.
   (cards, notices, submitter actions and pushes), and a daily retention job.
   A one-minute timer drops expired sessions and deletes expired reviewer
   prompts.
-- At startup the bot sets its private-chat command menu, short description
-  and description, each only when it differs from the current one.
+- At startup the bot sets its private-chat command menu, the manager
+  command menu for the team chat's admins, its short description and its
+  description, each only when it differs from the current one.
+- Updates received: messages, button presses, and the bot's own membership
+  changes (to leave unknown groups).
+- The `bot_settings` table holds the team chat's pause and silent mode
+  flags only: no identities, no case data. While paused, the hourly job
+  leaves held team items alone; `/wakeup` posts them.
 - Host: the UzSU Hetzner server, under its own Linux user, its own PM2 process
   and its own database and role. It shares nothing with the Verify app.
 - Secrets (`BOT_TOKEN`, `DATABASE_URL`) live only in the server `.env`.

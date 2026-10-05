@@ -281,14 +281,28 @@ describe('anonymity guarantee', () => {
       expect(events.every((e) => !e.deliveryPending)).toBe(true);
     }
 
+    // A manager's settings row exists, so the scan covers bot_settings too.
+    await h.app.settings.setQuiet(true);
+    await h.app.settings.setQuiet(false);
+
     // Database scan: every column of every table.
     const { hits, columns } = await scanDatabase(prisma);
     const types = new Set(columns.map((c) => c.data_type));
     for (const t of ['text', 'character varying', 'bigint']) expect(types.has(t)).toBe(true);
     expect(new Set(columns.map((c) => c.table_name))).toEqual(
-      new Set(['_prisma_migrations', 'case_card_notices', 'case_cards', 'case_events', 'cases', 'submitters']),
+      new Set([
+        '_prisma_migrations',
+        'bot_settings',
+        'case_card_notices',
+        'case_cards',
+        'case_events',
+        'cases',
+        'submitters',
+      ]),
     );
     expect(hits).toEqual([]);
+    const settingRows = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM bot_settings`;
+    expect(settingRows[0]!.n).toBeGreaterThan(0);
     // The scan covered real notice rows: details and relays owed to copies.
     const noticeRows = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM case_card_notices`;
     expect(noticeRows[0]!.n).toBeGreaterThan(0);
@@ -392,7 +406,10 @@ describe('anonymity guarantee', () => {
       expect(texts).toContain(result.reference);
       for (const needle of NEEDLES) expect(texts).not.toContain(needle);
     }
-    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    // In the team topic the manager's command is answered in their private chat.
+    expect(h.tg.lastTextTo(reviewer.id)).toBe('No case with that reference is available here.');
+    expect(h.tg.textsTo(CHATS.team)).toEqual([]);
+    expect(teamCallsMentioning(result.reference)).toEqual([]);
     expect(teamCallsMentioning('Receipts are missing')).toEqual([]);
   });
 });

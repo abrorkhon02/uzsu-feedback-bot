@@ -167,6 +167,72 @@ export const memberCommands = [
   { command: 'cancel', description: 'Cancel what you are doing' },
 ];
 
+/**
+ * Commands for managers in the team chat, as the menu shows them to the
+ * chat's admins. Only the ids in `managers` may use them, and only in the
+ * topic. Each also answers to hidden aliases that are not in the menu.
+ */
+export const teamCommands = [
+  { command: 'takeanap', description: 'pause posting new cases to the team topic' },
+  { command: 'wakeup', description: 'resume, posting the held cases' },
+  { command: 'shutup', description: 'silent mode' },
+  { command: 'speak', description: 'notifications back on' },
+  { command: 'whatsup', description: 'open cases' },
+  { command: 'vibecheck', description: 'current settings' },
+  { command: 'help', description: 'list the commands' },
+];
+
+/** Hidden aliases of the manager commands, mapped to the menu names. */
+export const teamCommandAliases: Record<string, string> = {
+  pause: 'takeanap',
+  resume: 'wakeup',
+  quiet: 'shutup',
+  loud: 'speak',
+  cases: 'whatsup',
+  settings: 'vibecheck',
+  nap: 'takeanap',
+  shh: 'shutup',
+  megaphone: 'speak',
+  halp: 'help',
+  takeawalk: 'takeanap',
+  gmvietnam: 'wakeup',
+};
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Answers to manager commands, sent to the manager's private chat. */
+export const team = {
+  paused: 'Taking a nap. New cases wait until /wakeup. Private-chat cases are not affected.',
+  alreadyPaused: 'Already napping. Send /wakeup to post what is waiting.',
+  resumed: (cards: number, notices: number) => {
+    if (cards + notices === 0) return 'Awake. Nothing was waiting.';
+    const parts = [
+      ...(cards > 0 ? [plural(cards, 'held case', 'held cases')] : []),
+      ...(notices > 0 ? [plural(notices, 'held update', 'held updates')] : []),
+    ];
+    return `Awake. ${parts.join(' and ')} posted.`;
+  },
+  notPaused: 'Already awake. Nothing is waiting.',
+  quiet: 'Silent mode on: no notification sounds in the team chat.',
+  loud: 'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
+  casesTitle: (n: number) => bold(`Open cases (${n})`),
+  noCases: 'No open cases.',
+  caseLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string) =>
+    `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusLabel[status]} | ${age}`,
+  age: (days: number) => (days <= 0 ? 'today' : days === 1 ? '1 day' : `${days} days`),
+  more: (n: number) => `and ${n} more`,
+  settings: (paused: boolean, quiet: boolean, open: number) =>
+    `${bold('Vibe check')}\n` +
+    `${field('Napping (new cases held)', paused ? 'yes' : 'no')}\n` +
+    `${field('Silent mode (no sounds)', quiet ? 'yes' : 'no')}\n` +
+    `${field('Open cases', String(open))}`,
+  help: () =>
+    `${bold('Manager commands')}\n` +
+    'Send them in the team topic. The answers come here, in your private chat with the bot.\n\n' +
+    teamCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
+    '\n\nAlso: /case UZ-XXXX posts a case card again.',
+};
+
 /** The bot's profile texts (plain text, set through the Bot API). */
 export const profile = {
   shortDescription: 'Send ideas, feedback and concerns to UzSU Germany, named or anonymous.',
@@ -292,8 +358,6 @@ export const push = {
 /** Shared by every forced-reply prompt; used to recognise a stale prompt. */
 export const PROMPT_MARKER = 'reply to this message with';
 
-/** A mention that opens the selective forced reply for one user. */
-export const mention = (userId: number, name: string) => `<a href="tg://user?id=${userId}">${esc(name)}</a>`;
 
 export const reviewer = {
   fallbackName: 'Reviewer',
@@ -310,8 +374,6 @@ export const reviewer = {
     `${PROMPT_MARKER} the public reply for ${code(reference)}. The submitter will see it, signed "${SIGNATURE}".`,
   promptNote: (reference: string) =>
     `${PROMPT_MARKER} the internal note for ${code(reference)}. The submitter never sees it.`,
-  /** Puts a mention of the presser in front of a prompt. */
-  addressed: (mentionHtml: string, prompt: string) => `${mentionHtml}, ${prompt}`,
   /** A prompt on its own, in a reviewer's private chat. */
   capitalized: (prompt: string) => prompt.charAt(0).toUpperCase() + prompt.slice(1),
   relayStatus: (name: string, reference: string, status: CaseStatus) =>
@@ -321,6 +383,13 @@ export const reviewer = {
   relayNote: (name: string, reference: string, text: string) =>
     `${esc(name)} added an internal note on ${code(reference)}:\n\n${esc(text)}`,
   promptSent: 'Reply to the bot’s message to continue.',
+  /** Toast on a team card's text button: the prompt is in the presser's private chat (plain text). */
+  checkPrivateChat: 'Check your private chat with the bot',
+  /** Alert when the bot cannot write to a manager who never started it (plain text). */
+  startBotFirst: (username: string) => `Open @${username} and press Start first`,
+  /** Short note in the team topic when a command answer could not reach the manager's private chat. */
+  startBotNote: (username: string) =>
+    `The bot could not answer in your private chat. Open @${esc(username)} and press Start, then send the command again.`,
   /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */
   cardBehind: 'Saved. The card will update shortly.',
   saved: 'Saved. The card shows it.',
@@ -328,7 +397,6 @@ export const reviewer = {
   textRequired: 'Please reply with text.',
   textTooLong: `Please keep it under ${MAX_REVIEWER_TEXT} characters and reply again.`,
   useButtons: 'Use the buttons under the case to reply or add a note.',
-  anonymousSender: 'Please act from your own account, not as an anonymous admin.',
   caseUsage: 'Usage: /case UZ-XXXX',
   caseNotHere: 'No case with that reference is available here.',
   additionNamed: (reference: string, when: string, text: string) =>

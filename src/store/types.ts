@@ -117,6 +117,16 @@ export interface CaseStore {
    */
   countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }>;
 
+  /**
+   * Released open cases on one route, oldest first (by submission date,
+   * then reference).
+   */
+  listOpenCases(routeKey: string): Promise<CaseRecord[]>;
+
+  /** A bot-wide setting, or null when it was never set. */
+  getSetting(key: string): Promise<string | null>;
+  setSetting(key: string, value: string): Promise<void>;
+
   /** Cases not yet released to reviewers because their delivery failed. */
   listPendingCaseIds(): Promise<string[]>;
   /** Submitter events whose fan-out to the card copies failed, in seq order per case. */

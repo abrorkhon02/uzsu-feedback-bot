@@ -123,8 +123,11 @@ npx prisma migrate deploy     # applies prisma/migrations; never migrate dev her
 Migrations are additive after the first deployment: the init migration is
 never edited once applied, and each later schema change is its own folder
 under `prisma/migrations`. `20261005120000_card_refresh_pending` adds the
-`case_cards.refresh_pending` flag (default false) behind the card-edit retry;
-`migrate deploy` applies it before the restart.
+`case_cards.refresh_pending` flag (default false) behind the card-edit retry.
+`20261005200000_bot_settings` adds the `bot_settings` key/value table that
+keeps the managers' pause and silent mode settings across restarts (empty
+means not paused and not silent). `migrate deploy` applies both before the
+restart.
 
 ## 3. Start and update with PM2
 
@@ -146,7 +149,12 @@ pm2 restart uzsu-feedback-bot
 A restart loses drafts in progress and open forced-reply prompts by design:
 they are held in memory only. A member who presses an old button gets a short
 "That step expired, starting fresh" and the menu (a type button starts a new
-draft at once); reviewers press the card button again.
+draft at once); reviewers press the card button again. The pause and silent
+mode settings survive a restart; held cases stay held until `/wakeup`.
+
+The bot receives messages, button presses and its own membership changes
+(`allowed_updates`: `message`, `callback_query`, `my_chat_member`); the last
+one lets it leave groups and channels it was not configured for.
 
 Run exactly one instance. Two processes polling the same token conflict, and
 the in-memory rate limiter would split.
@@ -198,18 +206,66 @@ Feedback" forum topic of the UzSU Germany leadership team chat.
 
 1. In the leadership team group, enable Topics and create a topic named
    "Internal Feedback".
-2. Add the bot as a member, then promote it to admin with the "Delete
-   messages" right. Admin status lets it read the replies to its prompts;
-   the delete right lets it remove its prompt and the reviewer's answer once
-   the answer is saved, and its short hints after 30 seconds. Without the
-   delete right these messages simply stay in the topic: the attempt fails
-   silently and nothing else changes.
-3. Put the group's chat id into `team.chatId` and the topic id into
-   `team.topicId` (see "Finding chat and topic ids" below). Both are
-   required; the bot refuses to start without a topic id.
+2. Put the group's chat id into `team.chatId` and the topic id into
+   `team.topicId` (see "Finding chat and topic ids" below) and restart the
+   bot before adding it. Both are required; the bot refuses to start
+   without a topic id. A running bot added to a group that is not the
+   configured team chat leaves it at once.
+3. Add the bot as a member, then promote it to admin with the "Delete
+   messages" right. Admin status lets it see managers' commands and replies
+   in the topic; the delete right lets it remove a manager's command message
+   and its own short notes there. Without the delete right these messages
+   simply stay in the topic: the attempt fails silently and nothing else
+   changes.
+4. Each manager opens a private chat with the bot and presses Start once.
+   Everything the bot says in answer to one manager (text prompts, command
+   answers, hints) goes to that private chat, never to the group.
 
 Being in the group does not authorize anyone: only the Telegram ids in
 `managers` may act on cards in the topic, and only from that topic.
+
+### Managing the bot in the team chat
+
+Managers send these commands in the "Internal Feedback" topic. The command
+message is deleted (with the "Delete messages" right) and the answer comes
+in the manager's private chat with the bot, deleting itself after 30
+seconds (`/whatsup` after 2 minutes). Anyone not in `managers`, a command
+outside the topic, and a command sent as an anonymous group admin are
+ignored without an answer.
+
+| Command | What it does |
+|---|---|
+| `/takeanap` | Pause posting new cases to the team topic. New team cards and notices to team cards are held; members still get their key, and private-chat cases are never held. |
+| `/wakeup` | Resume, posting the held cases in the order they were held, for example "Awake. 3 held cases posted." Anything that fails is retried by the hourly batch. |
+| `/shutup` | Silent mode: every bot message to the team chat arrives without a notification sound. |
+| `/speak` | Notifications back on (the default). Edits, prompts and hints stay silent. |
+| `/whatsup` | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
+| `/vibecheck` | Current settings: napping or not, silent or not, and the number of open team cases. |
+| `/help` | List the commands. |
+
+Hidden aliases keep working without appearing in the menu: `/pause`,
+`/nap` and `/takeawalk` for `/takeanap`; `/resume` and `/gmvietnam` for
+`/wakeup`; `/quiet` and `/shh` for `/shutup`; `/loud` and `/megaphone` for
+`/speak`; `/cases` for `/whatsup`; `/settings` for `/vibecheck`; `/halp` for
+`/help`. `/case UZ-XXXX` still reposts a card, also while napping.
+
+- The settings are stored in the `bot_settings` table and survive a
+  restart. The order of held items is kept in memory: after a restart
+  during a nap they post by submission date.
+- If a manager has not pressed Start, `/whatsup`, `/vibecheck` and `/help`
+  leave a short note in the topic asking them to start the bot, deleted
+  after 15 seconds; `/takeanap`, `/wakeup`, `/shutup` and `/speak` take
+  effect and post nothing in the group (`manager_dm_failed` in the log).
+- Implemented, Declined, Reply and Note on a team card answer the button
+  with "Check your private chat with the bot" and ask for the text there.
+  The answer updates the card in the topic. A manager who never started the
+  bot gets an alert on the button: "Open @<bot username> and press Start
+  first". Seen and In progress only edit the card.
+- In the team chat the bot ignores everything except managers' commands in
+  the topic and a manager's direct reply to a card, which gets the hint "Use
+  the buttons under the case to reply or add a note" in the private chat.
+- Added to any other group or channel, the bot leaves at once without
+  posting and logs only `left_unknown_chat`.
 
 `PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
 message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
@@ -218,11 +274,15 @@ Global instead", in `globalReviewers`).
 ### Commands and profile texts
 
 Nothing is set by hand in BotFather. At every start the bot reads its
-private-chat command menu (/new, /status, /privacy, /myid, /cancel), its
-short description and its description, and writes each one only when it
-differs from the text in `src/copy.ts`. A failure is logged by name and code
-(`commands_sync_failed`, `short_description_sync_failed`,
-`description_sync_failed`) and the bot starts anyway.
+private-chat command menu (/new, /status, /privacy, /myid, /cancel), the
+manager command menu shown to the team chat's admins (/takeanap, /wakeup,
+/shutup, /speak, /whatsup, /vibecheck, /help), its short description and its
+description, and writes each one only when it differs from the text in
+`src/copy.ts`. The manager menu is visible to every admin of the team chat;
+only ids in `managers` get an answer. A failure is logged by name and code
+(`commands_sync_failed`, `team_commands_sync_failed`,
+`short_description_sync_failed`, `description_sync_failed`) and the bot
+starts anyway.
 
 ### Reviewer ids
 
@@ -267,15 +327,18 @@ reviewers' other messages are never deleted by the bot. Clear them by hand,
 or set Telegram's "Auto-delete messages" timer on the team chat and on each
 reviewer's private chat with the bot.
 
-Forced-reply prompts are the exception. Once a reviewer's answer is saved
-and the card in that chat shows it, the bot deletes its prompt and the
+Forced-reply prompts are the exception. They are always sent in the
+reviewer's private chat with the bot, for team cards too. Once a reviewer's
+answer is saved and the card shows it, the bot deletes its prompt and the
 answer, and a prompt left unanswered for
 24 hours is deleted on the next one-minute purge. Short hints ("Please reply
-with text.", "Use the buttons under the case to reply or add a note.") are
-deleted after 30 seconds. In a private chat the bot may always do this; in
-the team topic it needs the "Delete messages" admin right (see above).
-Without it, or after the 48-hour window, the delete fails silently and the
-message stays. Prompts are held in memory: after a restart the bot can no
+with text.", "Use the buttons under the case to reply or add a note.") and
+command answers are deleted after 30 seconds (`/whatsup` after 2 minutes).
+In a private chat the bot may always do this; in the team topic, where only
+managers' command messages and the 15-second and 30-second fallback notes
+are deleted, it needs the "Delete messages" admin right (see above). Without
+it, or after the 48-hour window, the delete fails silently and the message
+stays. Prompts are held in memory: after a restart the bot can no
 longer delete prompts it sent before, and a reviewer presses the card button
 again.
 
@@ -286,31 +349,34 @@ While the acting reviewer's own copy is behind, their prompt and answer stay
 in the chat with the hint "Saved. The card will update shortly.", and are
 deleted once the batch has updated that copy.
 
-Reviewers act from their own accounts. Replies sent as an anonymous group
-admin are refused.
+Reviewers act from their own accounts. Commands and replies sent as an
+anonymous group admin are ignored.
 
 ### Finding chat and topic ids
 
 The bot never logs chat ids, so find them in one of these ways.
 
-From a message link (private supergroups): in the desktop or web client,
+From a message link (private supergroups, no bot needed): in the desktop or
+web client,
 choose "Copy Message Link" on a message in the topic. A link
 `https://t.me/c/1234567890/12/345` means chat id `-1001234567890`, topic id
 `12` (message `345`).
 
 From the Bot API, with the bot stopped (`pm2 stop uzsu-feedback-bot`), since
-polling and `getUpdates` cannot run at the same time:
+polling and `getUpdates` cannot run at the same time. A stopped bot may be
+added to the group first; it does not leave while stopped:
 
 ```sh
 read -rs BOT_TOKEN            # paste the token; it stays out of shell history
 # Send a message in the topic that mentions the bot, then:
 curl -s "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates" \
-  | jq '.result[].message | {chat: .chat.id, title: .chat.title, topic: .message_thread_id}'
+  | jq '.result[] | select(.message) | .message | {chat: .chat.id, title: .chat.title, topic: .message_thread_id}'
 unset BOT_TOKEN
-pm2 start uzsu-feedback-bot
 ```
 
-Put the ids into `config/routing.json` and restart the bot.
+Put the ids into `config/routing.json` before `pm2 start uzsu-feedback-bot`.
+The bot processes the queued "added to group" update on start, and would
+leave the group if its id were not configured yet.
 
 ## 6. Changing managers, reviewers, departments or the team chat
 
@@ -340,6 +406,10 @@ Team chat or topic:
   bot posts a fresh card in the new topic and sends the update there.
 - Managers can call up any case at once with `/case UZ-XXXX` in the new
   topic.
+- Put the new chat id into the config and restart before adding the bot to
+  the new group; a running bot leaves any group that is not the configured
+  team chat. After moving, the bot stays in the old group until removed by
+  hand.
 
 Departments and regions are labels on the case. Adding or renaming one
 changes what members can choose; a removed department's open cases keep

@@ -46,6 +46,11 @@ export function readableDateTime(instant: Date): string {
   return `${readableDate(berlinDate(instant))}, ${timeFormatter.format(instant)}`;
 }
 
+/** Whole calendar days from `from` to `to` (both YYYY-MM-DD). */
+export function daysBetween(from: IsoDate, to: IsoDate): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
 /** Date value for a Postgres DATE column. */
 export function isoDateToDb(date: IsoDate): Date {
   return new Date(`${date}T00:00:00.000Z`);

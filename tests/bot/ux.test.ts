@@ -180,7 +180,12 @@ describe('round 7: the menu and the hint', () => {
   });
 
   it('sets the command menu and profile texts at startup, and skips them when unchanged', async () => {
-    expect(await h.app.syncProfile()).toEqual({ commands: true, shortDescription: true, description: true });
+    expect(await h.app.syncProfile()).toEqual({
+      commands: true,
+      teamCommands: true,
+      shortDescription: true,
+      description: true,
+    });
     const [commands] = h.tg.callsOf('setMyCommands');
     expect(commands!.payload).toEqual({ commands: memberCommands, scope: { type: 'all_private_chats' } });
     expect(memberCommands.map((c) => c.command)).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
@@ -191,8 +196,14 @@ describe('round 7: the menu and the hint', () => {
     expect(profile.description.split('\n')).toHaveLength(3);
 
     const before = h.tg.calls.length;
-    expect(await h.app.syncProfile()).toEqual({ commands: false, shortDescription: false, description: false });
+    expect(await h.app.syncProfile()).toEqual({
+      commands: false,
+      teamCommands: false,
+      shortDescription: false,
+      description: false,
+    });
     expect(h.tg.calls.slice(before).map((c) => c.method).sort()).toEqual([
+      'getMyCommands',
       'getMyCommands',
       'getMyDescription',
       'getMyShortDescription',
@@ -200,7 +211,12 @@ describe('round 7: the menu and the hint', () => {
 
     // A changed description alone is written again.
     h.tg.profile.description = 'Old text';
-    expect(await h.app.syncProfile()).toEqual({ commands: false, shortDescription: false, description: true });
+    expect(await h.app.syncProfile()).toEqual({
+      commands: false,
+      teamCommands: false,
+      shortDescription: false,
+      description: true,
+    });
   });
 
   it('keeps the bot running when the profile cannot be set, logging name and code only', async () => {
@@ -357,12 +373,10 @@ describe('addendum: HTML is escaped everywhere', () => {
     expect(h.tg.htmlErrors).toEqual([]);
   });
 
-  it('in reviewer names on the card and in the prompt mention', async () => {
+  it('in reviewer names on the card', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const rita = { ...manager, first_name: '<i>Rita', last_name: '& Co' };
     await act(h, rita, 'note', result.caseId, 'A note.');
-    const prompt = String(teamMessages(h).at(-1)!.payload.text);
-    expect(prompt).toContain('>&lt;i&gt;Rita &amp; Co</a>');
     const card = String(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team).at(-1)!.payload.text);
     expect(card).toContain('&lt;i&gt;Rita &amp; Co:');
     expect(plainText(card)).toContain('Last action: Internal note by <i>Rita & Co');
@@ -447,13 +461,13 @@ describe('addendum: reviewer chats stay clean', () => {
   it('sends no confirmation and deletes the prompt and the answer once captured', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
-    const prompt = teamMessages(h).at(-1)!.messageId!;
+    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     const before = teamMessages(h).length;
-    const answer = await answerPrompt(h, manager, 'Internal.', true);
+    const answer = await answerPrompt(h, manager, 'Internal.');
     expect(teamMessages(h)).toHaveLength(before);
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([
-      { chat_id: CHATS.team, message_id: prompt },
-      { chat_id: CHATS.team, message_id: answer },
+      { chat_id: manager.id, message_id: prompt },
+      { chat_id: manager.id, message_id: answer },
     ]);
   });
 
@@ -462,7 +476,7 @@ describe('addendum: reviewer chats stay clean', () => {
     await press(h, manager, 'note', result.caseId);
     h.tg.failNext('deleteMessage', 400, "Bad Request: message can't be deleted");
     h.tg.failNext('deleteMessage', 400, "Bad Request: message can't be deleted");
-    await answerPrompt(h, manager, 'Saved anyway.', true);
+    await answerPrompt(h, manager, 'Saved anyway.');
     expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['Saved anyway.']);
     expect(h.logs.join('')).not.toContain('update_failed');
   });
@@ -470,27 +484,36 @@ describe('addendum: reviewer chats stay clean', () => {
   it('deletes a prompt that expired unanswered on the next purge', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'reply', result.caseId);
-    const prompt = teamMessages(h).at(-1)!.messageId!;
+    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     advance(23 * 60 * 60 * 1000);
     await h.app.purgeSessions();
     expect(h.tg.callsOf('deleteMessage')).toEqual([]);
     advance(2 * 60 * 60 * 1000);
     await h.app.purgeSessions();
-    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: prompt }]);
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: manager.id, message_id: prompt }]);
   });
 
-  it('answers a manager who replies to the card itself with a hint that removes itself', async () => {
+  it('answers a manager who replies to the card itself with a private hint that removes itself', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const card = teamMessages(h)[0]!;
     const replyTo = { messageId: card.messageId!, text: plainText(String(card.payload.text)) };
     await h.send(groupText(manager, CHATS.team, 'Looks good', { replyTo, threadId: TEAM_TOPIC }));
-    expect(h.tg.lastTextTo(CHATS.team)).toBe('Use the buttons under the case to reply or add a note.');
-    const hint = teamMessages(h).at(-1)!.messageId!;
+    expect(teamMessages(h)).toHaveLength(1);
+    expect(h.tg.lastTextTo(manager.id)).toBe('Use the buttons under the case to reply or add a note.');
+    const hint = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     expect(h.tg.scheduled.map((j) => j.ms)).toEqual([30_000]);
     h.tg.runScheduled();
-    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: hint }]);
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: manager.id, message_id: hint }]);
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
+
+    // When the private chat is closed, the hint falls back to the topic for 30 seconds.
+    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', manager.id);
+    await h.send(groupText(manager, CHATS.team, 'Again', { replyTo, threadId: TEAM_TOPIC }));
+    const fallback = teamMessages(h).at(-1)!;
+    expect(plainText(String(fallback.payload.text))).toBe('Use the buttons under the case to reply or add a note.');
+    expect(fallback.payload).toMatchObject({ message_thread_id: TEAM_TOPIC, disable_notification: true });
+    expect(h.tg.scheduled.map((j) => j.ms)).toEqual([30_000]);
 
     // Anyone else gets no answer at all.
     const before = h.tg.calls.length;
@@ -603,14 +626,15 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
   it('keeps the prompt and the answer, marks the copy, and the batch updates the card and cleans up', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
-    const prompt = teamMessages(h).at(-1)!.messageId!;
+    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     h.tg.failNext('editMessageText', 502, 'Bad Gateway', CHATS.team);
-    const answer = await answerPrompt(h, manager, 'Saved while Telegram was down.', true);
+    const answer = await answerPrompt(h, manager, 'Saved while Telegram was down.');
 
     // Saved, but the card does not show it: nothing is deleted and the copy is marked.
     expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['Saved while Telegram was down.']);
-    expect(h.tg.lastTextTo(CHATS.team)).toBe('Saved. The card will update shortly.');
-    const hint = teamMessages(h).at(-1)!.messageId!;
+    expect(h.tg.lastTextTo(manager.id)).toBe('Saved. The card will update shortly.');
+    expect(teamMessages(h)).toHaveLength(1);
+    const hint = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     expect(h.tg.callsOf('deleteMessage')).toEqual([]);
     expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([true]);
     expect(h.logs.join('')).toContain('card_edit_failed');
@@ -653,7 +677,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
     h.tg.failNext('editMessageText', 400, 'Bad Request: message to edit not found', CHATS.team);
-    await answerPrompt(h, manager, 'Note.', true);
+    await answerPrompt(h, manager, 'Note.');
     expect(h.logs.join('')).toContain('card_edit_gave_up');
     expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
     expect(h.tg.callsOf('deleteMessage')).toHaveLength(2);

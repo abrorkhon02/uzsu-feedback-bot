@@ -8,6 +8,7 @@ import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewC
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from './caseService';
+import type { Settings } from './settings';
 import { renderCard } from './card';
 
 /** Callback data actions on a reviewer card: r:<action>:<caseId>. */
@@ -82,6 +83,12 @@ export type CardRefreshedListener = (caseId: string, chatId: number) => void;
 export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
+  /**
+   * Cases with team cards or team notices held by /pause, in the order the
+   * first item of each was held, so /resume posts them in that order. Held
+   * in memory only: after a restart the held items post by submission date.
+   */
+  private held: string[] = [];
 
   constructor(
     private readonly api: Api,
@@ -89,6 +96,7 @@ export class Delivery {
     private readonly cases: CaseService,
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
+    private readonly settings?: Settings,
   ) {}
 
   /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
@@ -253,8 +261,16 @@ export class Delivery {
     events: CaseEventRecord[],
   ): Promise<{ cards: number; notices: number }> {
     const result = { cards: 0, notices: 0 };
+    const paused = (await this.settings?.isPaused()) ?? false;
     for (const original of copies) {
       let copy = original;
+      if (paused && copy.kind === 'TEAM_CARD') {
+        // /pause holds the team card and its notices; private-chat copies go on.
+        if (copy.deliveryPending || (await this.cases.store.listPendingNotices(copy.id)).length > 0) {
+          if (!this.held.includes(record.id)) this.held.push(record.id);
+        }
+        continue;
+      }
       if (copy.deliveryPending) {
         try {
           const live = await this.sendPendingCopy(record, copy, events);
@@ -550,6 +566,54 @@ export class Delivery {
   }
 
   /**
+   * Cases in the order their held or failed items should post: first the
+   * order in which /pause held them, then by submission date and reference.
+   */
+  private async postingOrder(caseIds: string[]): Promise<string[]> {
+    const rank = (id: string) => {
+      const index = this.held.indexOf(id);
+      return index === -1 ? Number.POSITIVE_INFINITY : index;
+    };
+    const keyed = await Promise.all(
+      caseIds.map(async (id) => ({ id, record: await this.cases.findById(id) })),
+    );
+    return keyed
+      .sort(
+        (a, b) =>
+          rank(a.id) - rank(b.id) ||
+          (a.record?.submittedOn ?? '').localeCompare(b.record?.submittedOn ?? '') ||
+          (a.record?.reference ?? '').localeCompare(b.record?.reference ?? ''),
+      )
+      .map((k) => k.id);
+  }
+
+  /** Forgets held cases whose team items have all been posted. */
+  private async pruneHeld(): Promise<void> {
+    if (this.held.length === 0) return;
+    const pending = new Set(await this.cases.store.listCaseIdsWithPendingDelivery());
+    this.held = this.held.filter((id) => pending.has(id));
+  }
+
+  /**
+   * Posts what /pause held, in order, after /resume. Items that fail stay
+   * pending for the hourly batch. Returns how many cards and notices went out.
+   */
+  async postHeld(): Promise<{ cards: number; notices: number }> {
+    const result = { cards: 0, notices: 0 };
+    for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
+      try {
+        const sent = await this.syncCards(caseId);
+        result.cards += sent.cards;
+        result.notices += sent.notices;
+      } catch (error) {
+        logError(this.logger, error, 'resume_item_failed');
+      }
+    }
+    await this.pruneHeld();
+    return result;
+  }
+
+  /**
    * Hourly retry of deliveries that failed when they were first attempted:
    * cases not yet released, submitter actions not yet fanned out, card
    * copies and notices not yet accepted by Telegram, and pushes to named
@@ -600,7 +664,7 @@ export class Delivery {
 
     // Copies, notices and card edits that failed earlier, such as DMs to a
     // reviewer who had not yet started the bot.
-    for (const caseId of await this.cases.store.listCaseIdsWithPendingDelivery()) {
+    for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
       try {
         const sent = await this.syncCards(caseId);
         result.copies += sent.cards;
@@ -611,6 +675,8 @@ export class Delivery {
         logError(this.logger, error, 'batch_copy_failed');
       }
     }
+
+    await this.pruneHeld();
 
     const pushCaseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
     for (const caseId of pushCaseIds) {

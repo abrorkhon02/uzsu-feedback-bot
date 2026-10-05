@@ -8,6 +8,7 @@ import type {
   CaseStatus,
   IsoDate,
 } from '../../src/domain/types';
+import { isOpen } from '../../src/domain/status';
 import {
   ReferenceTakenError,
   type CaseStore,
@@ -304,6 +305,24 @@ export class MemoryCaseStore implements CaseStore {
       ...notices.map((n) => this.cards.get(n.cardId)!.chatId),
     ]);
     return Promise.resolve({ cards: cards.length, notices: notices.length, reviewers: reviewers.size });
+  }
+
+  readonly settings = new Map<string, string>();
+
+  listOpenCases(routeKey: string): Promise<CaseRecord[]> {
+    const rows = [...this.cases.values()]
+      .filter((c) => c.routeKey === routeKey && !c.deliveryPending && isOpen(c.status))
+      .sort((a, b) => a.submittedOn.localeCompare(b.submittedOn) || a.reference.localeCompare(b.reference));
+    return Promise.resolve(rows.map((c) => this.snapshot(c.id)!));
+  }
+
+  getSetting(key: string): Promise<string | null> {
+    return Promise.resolve(this.settings.get(key) ?? null);
+  }
+
+  setSetting(key: string, value: string): Promise<void> {
+    this.settings.set(key, value);
+    return Promise.resolve();
   }
 
   listPendingCaseIds(): Promise<string[]> {

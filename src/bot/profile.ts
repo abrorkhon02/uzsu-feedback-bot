@@ -1,35 +1,53 @@
 import type { Api } from 'grammy';
-import { memberCommands, profile } from '../copy';
+import { memberCommands, profile, teamCommands } from '../copy';
 import { logError, type Logger } from '../logger';
-
-const PRIVATE_SCOPE = { scope: { type: 'all_private_chats' as const } };
 
 export interface ProfileSyncResult {
   commands: boolean;
+  /** Manager commands, shown to the team chat's admins. */
+  teamCommands: boolean;
   shortDescription: boolean;
   description: boolean;
 }
 
+type CommandScope = { type: 'all_private_chats' } | { type: 'chat_administrators'; chat_id: number };
+
+/** Sets one command menu when it differs. Returns true when it was written. */
+async function syncCommands(
+  api: Api,
+  commands: readonly { command: string; description: string }[],
+  scope: CommandScope,
+): Promise<boolean> {
+  const current = await api.getMyCommands({ scope });
+  const same =
+    current.length === commands.length &&
+    current.every((c, i) => c.command === commands[i]!.command && c.description === commands[i]!.description);
+  if (same) return false;
+  await api.setMyCommands(commands, { scope });
+  return true;
+}
+
 /**
- * Brings the bot's command menu (private chats) and profile texts in line
- * with copy.ts. Each value is read first and written only when it differs,
+ * Brings the bot's command menus (members in private chats, managers among
+ * the team chat's admins) and profile texts in line with copy.ts. The
+ * manager menu is visible to the chat's admins only; who may use the
+ * commands is still decided by the `managers` list. Each value is read first and written only when it differs,
  * so a restart does not repeat the writes. A failure is logged by name and
  * code and does not stop the bot.
  */
-export async function syncProfile(api: Api, logger: Logger): Promise<ProfileSyncResult> {
-  const result: ProfileSyncResult = { commands: false, shortDescription: false, description: false };
+export async function syncProfile(api: Api, logger: Logger, teamChatId: number): Promise<ProfileSyncResult> {
+  const result: ProfileSyncResult = { commands: false, teamCommands: false, shortDescription: false, description: false };
 
   try {
-    const current = await api.getMyCommands(PRIVATE_SCOPE);
-    const same =
-      current.length === memberCommands.length &&
-      current.every((c, i) => c.command === memberCommands[i]!.command && c.description === memberCommands[i]!.description);
-    if (!same) {
-      await api.setMyCommands(memberCommands, PRIVATE_SCOPE);
-      result.commands = true;
-    }
+    result.commands = await syncCommands(api, memberCommands, { type: 'all_private_chats' });
   } catch (error) {
     logError(logger, error, 'commands_sync_failed');
+  }
+
+  try {
+    result.teamCommands = await syncCommands(api, teamCommands, { type: 'chat_administrators', chat_id: teamChatId });
+  } catch (error) {
+    logError(logger, error, 'team_commands_sync_failed');
   }
 
   try {

@@ -1,10 +1,10 @@
 import { Composer, type Api } from 'grammy';
 import { allowedActors, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { MAX_REVIEWER_TEXT, mention, PROMPT_MARKER, reviewer } from '../copy';
+import { MAX_REVIEWER_TEXT, PROMPT_MARKER, reviewer } from '../copy';
 import { normalizeReference } from '../domain/keys';
 import { checkReviewerTransition, type ReviewerTargetStatus } from '../domain/status';
 import type { CaseRecord } from '../domain/types';
-import type { Logger } from '../logger';
+import { logError, type Logger } from '../logger';
 import type { CaseService, ReviewerFailure } from '../services/caseService';
 import { REVIEWER_ACTIONS, type Delivery, type ReviewerAction } from '../services/delivery';
 import type { BotContext } from './context';
@@ -13,6 +13,8 @@ import { reviewerName } from './names';
 const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 /** Short hints in a reviewer chat are deleted after this long. */
 export const HINT_TTL_MS = 30 * 1000;
+/** A note in the team chat asking a manager to start the bot is deleted after this long. */
+export const START_NOTE_TTL_MS = 15 * 1000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID})$`);
 
@@ -21,6 +23,7 @@ type TextAction = 'impl' | 'decl' | 'reply' | 'note';
 interface PendingPrompt {
   caseId: string;
   action: TextAction;
+  /** The reviewer's private chat with the bot, where the prompt was sent. */
   chatId: number;
   messageId: number;
   expiresAt: number;
@@ -48,9 +51,12 @@ export interface ReviewerFlow {
   purgePrompts: () => Promise<number>;
 }
 
-/** A saved prompt and answer kept until the card in their chat shows the change. */
+/** A saved prompt and answer kept until the card they belong to shows the change. */
 interface DeferredCleanup {
   caseId: string;
+  /** The chat of the card copy that has to be brought up to date. */
+  cardChatId: number;
+  /** The private chat holding the prompt and the answer. */
   chatId: number;
   messageIds: number[];
 }
@@ -71,22 +77,27 @@ function failureText(reason: ReviewerFailure): string {
 
 /**
  * Reviewer flow. Authorization is by allowlist and by place:
- * - a team-route case (IDEA, FEEDBACK) only from the team topic, by a user
- *   in `managers`;
- * - a sensitive or global case only from the acting reviewer's own private
+ * - a team-route case (IDEA, FEEDBACK): buttons and /case only in the team
+ *   topic, by a user in `managers`;
+ * - a sensitive or global case: only in the acting reviewer's own private
  *   chat with the bot, by a user in `sensitiveReviewers` or
  *   `globalReviewers`.
- * The same rule covers button presses, forced-reply answers and /case.
  *
- * The chats stay clean: a prompt and the reviewer's answer are deleted once
- * the answer is saved and the card in that chat shows it (when the bot may
- * delete them), an expired prompt is deleted, and the card itself confirms
- * what happened. If Telegram refuses the card edit, the prompt and the
- * answer stay until the hourly batch brings the card up to date. Short hints
- * delete themselves after HINT_TTL_MS.
+ * Nothing the bot says to one reviewer is posted in the team chat. Text
+ * actions (Implemented, Declined, Reply, Note) ask for the text by forced
+ * reply in the reviewer's private chat, for team cards too, and the answer
+ * is accepted only there, from a reviewer still allowed to act on the case.
+ * Status buttons answer with a toast. A manager who never started the bot
+ * gets an alert on the button instead.
+ *
+ * The private chats stay clean: a prompt and the answer are deleted once
+ * the answer is saved and the card shows it, an expired prompt is deleted,
+ * and short hints delete themselves after HINT_TTL_MS. If Telegram refuses
+ * the card edit, the prompt and the answer stay until the hourly batch
+ * brings the card up to date.
  */
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
-  const { routing, cases, delivery, api } = deps;
+  const { routing, cases, delivery, logger, api } = deps;
   const now = deps.now ?? Date.now;
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
@@ -110,7 +121,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   delivery.onCardRefreshed((caseId, chatId) => {
     for (let i = deferred.length - 1; i >= 0; i -= 1) {
       const item = deferred[i]!;
-      if (item.caseId !== caseId || item.chatId !== chatId) continue;
+      if (item.caseId !== caseId || item.cardChatId !== chatId) continue;
       deferred.splice(i, 1);
       for (const messageId of item.messageIds) void quietDelete(item.chatId, messageId);
     }
@@ -128,10 +139,31 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return removed;
   }
 
-  /** A short reply that deletes itself after HINT_TTL_MS. */
+  /** A silent message that deletes itself after `ttl`. Throws when Telegram refuses it. */
+  async function selfDeleting(chatId: number, text: string, ttl: number, threadId?: number): Promise<void> {
+    const sent = await api.sendMessage(chatId, text, {
+      disable_notification: true,
+      ...(threadId ? { message_thread_id: threadId } : {}),
+    });
+    schedule(() => void quietDelete(sent.chat.id, sent.message_id), ttl);
+  }
+
+  /** A short silent reply in the current chat that deletes itself after HINT_TTL_MS. */
   async function hint(ctx: BotContext, text: string): Promise<void> {
-    const sent = await ctx.reply(text);
-    schedule(() => void quietDelete(sent.chat.id, sent.message_id), HINT_TTL_MS);
+    await selfDeleting(ctx.chat!.id, text, HINT_TTL_MS, ctx.msg?.is_topic_message ? ctx.msg.message_thread_id : undefined);
+  }
+
+  /**
+   * A hint for a manager who wrote in the team chat: sent to their private
+   * chat, or, when that fails, as a 30-second hint in the topic.
+   */
+  async function managerHint(ctx: BotContext, text: string): Promise<void> {
+    try {
+      await selfDeleting(ctx.from!.id, text, HINT_TTL_MS);
+    } catch (error) {
+      logError(logger, error, 'manager_dm_failed');
+      await hint(ctx, text);
+    }
   }
 
   /** Released to reviewers: not a case whose first delivery failed and awaits the retry. */
@@ -139,7 +171,14 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return record !== null && !record.deliveryPending;
   }
 
-  /** Whether the sender may act on the case from where this update came. */
+  /** A manager, in person, in the team topic. */
+  function isManagerInTopic(ctx: BotContext): boolean {
+    const from = ctx.from;
+    if (!from || ctx.chat?.id !== routing.team.chatId || ctx.msg?.sender_chat) return false;
+    return routing.managers.includes(from.id) && ctx.msg?.message_thread_id === routing.team.topicId;
+  }
+
+  /** Whether the sender may act on the case's card from where this update came. */
   function isAuthorized(ctx: BotContext, record: CaseRecord): boolean {
     const chat = ctx.chat;
     const from = ctx.from;
@@ -152,24 +191,38 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return chat.type === 'private' && chat.id === from.id;
   }
 
+  /** Whether the sender may answer a prompt about the case: in their own private chat, while still allowed. */
+  function mayAnswer(ctx: BotContext, record: CaseRecord): boolean {
+    const chat = ctx.chat;
+    const from = ctx.from;
+    if (!chat || !from || chat.type !== 'private' || chat.id !== from.id) return false;
+    return allowedActors(routing, record.routeKey).includes(from.id);
+  }
+
+  /** The chat of the card copy a reviewer acts on: the team chat, or their own private chat. */
+  function cardChatOf(record: CaseRecord, from: number): number {
+    return record.routeKey === TEAM_ROUTE ? routing.team.chatId : from;
+  }
+
   function actor(ctx: BotContext) {
     return { id: ctx.from!.id, name: reviewerName(ctx.from) };
   }
 
   async function applyStatus(
     ctx: BotContext,
-    caseId: string,
+    record: CaseRecord,
     target: ReviewerTargetStatus,
     text: string | null,
   ): Promise<{ ok: true; cardCurrent: boolean } | { ok: false; message: string }> {
-    const result = await cases.reviewerSetStatus(caseId, target, actor(ctx), text);
+    const result = await cases.reviewerSetStatus(record.id, target, actor(ctx), text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
     // Every copy shows the new status; other reviewers' DM copies also get
     // a short notice, since an edit alone does not notify them.
-    const refresh = await delivery.refreshCards(caseId);
-    await delivery.postEvent(caseId, result.event.id, { excludeChatId: ctx.chat!.id });
+    const cardChat = cardChatOf(record, ctx.from!.id);
+    const refresh = await delivery.refreshCards(record.id);
+    await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
     await delivery.dispatchPushes(result.record.id);
-    return { ok: true, cardCurrent: !refresh.failedChatIds.includes(ctx.chat!.id) };
+    return { ok: true, cardCurrent: !refresh.failedChatIds.includes(cardChat) };
   }
 
   composer.callbackQuery(CALLBACK, async (ctx) => {
@@ -182,7 +235,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
 
     if (action === 'seen' || action === 'prog') {
-      const outcome = await applyStatus(ctx, caseId, REVIEWER_ACTIONS[action], null);
+      const outcome = await applyStatus(ctx, record, REVIEWER_ACTIONS[action], null);
       await ctx.answerCallbackQuery({
         text: !outcome.ok
           ? outcome.message
@@ -209,15 +262,18 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
           : action === 'reply'
             ? reviewer.promptReply(record.reference)
             : reviewer.promptNote(record.reference);
+    // The prompt always goes to the presser's private chat, never to the
+    // team chat, so nobody else sees it.
     let sent;
-    if (ctx.chat?.type === 'private') {
-      sent = await ctx.reply(reviewer.capitalized(promptText), { reply_markup: { force_reply: true } });
-    } else {
-      // In the team topic the presser is mentioned, so that the selective
-      // forced reply opens the reply field for that person only.
-      sent = await ctx.reply(reviewer.addressed(mention(ctx.from.id, reviewerName(ctx.from)), promptText), {
-        reply_markup: { force_reply: true, selective: true },
+    try {
+      sent = await api.sendMessage(ctx.from.id, reviewer.capitalized(promptText), {
+        reply_markup: { force_reply: true },
+        disable_notification: true,
       });
+    } catch (error) {
+      logError(logger, error, 'prompt_dm_failed');
+      await ctx.answerCallbackQuery({ text: reviewer.startBotFirst(ctx.me.username), show_alert: true });
+      return;
     }
     await purgePrompts();
     prompts.set(`${sent.chat.id}:${sent.message_id}`, {
@@ -227,31 +283,46 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       messageId: sent.message_id,
       expiresAt: now() + PROMPT_TTL_MS,
     });
-    await ctx.answerCallbackQuery({ text: reviewer.promptSent });
+    await ctx.answerCallbackQuery({ text: record.routeKey === TEAM_ROUTE ? reviewer.checkPrivateChat : reviewer.promptSent });
   });
 
-  // /case UZ-XXXX reposts a card where the sender may act on it. Any other
-  // request gets the same answer, so it reveals nothing about the case.
+  // /case UZ-XXXX reposts a card where the sender may act on it. In the
+  // team chat only a manager in the topic is answered, and the command
+  // message is removed; elsewhere any other request gets the same answer,
+  // so it reveals nothing about the case.
   composer.command('case', async (ctx) => {
+    const inTeamChat = ctx.chat.id === routing.team.chatId;
+    if (inTeamChat) {
+      if (!isManagerInTopic(ctx)) return;
+      await quietDelete(ctx.chat.id, ctx.msg.message_id);
+    }
+    const answer = (text: string) => (inTeamChat ? managerHint(ctx, text) : ctx.reply(text).then(() => undefined));
     const reference = normalizeReference(ctx.match);
-    if (!reference) {
-      await ctx.reply(reviewer.caseUsage);
-      return;
-    }
+    if (!reference) return answer(reviewer.caseUsage);
     const record = await cases.findByReference(reference);
-    if (!visible(record) || ctx.msg.sender_chat || !isAuthorized(ctx, record)) {
-      await ctx.reply(reviewer.caseNotHere);
-      return;
-    }
+    if (!visible(record) || ctx.msg.sender_chat || !isAuthorized(ctx, record)) return answer(reviewer.caseNotHere);
     const threadId = ctx.msg.is_topic_message ? (ctx.msg.message_thread_id ?? null) : null;
     if (!(await delivery.repostCard(record.id, { chatId: ctx.chat.id, threadId }))) {
-      await ctx.reply(reviewer.caseNotHere);
+      await answer(reviewer.caseNotHere);
     }
   });
 
-  // Answers to forced-reply prompts, in the team topic or a reviewer's DM,
-  // and direct replies to a card.
+  // In the team chat: a manager's text reply to a card or to an old prompt
+  // gets a hint in their private chat; everyone else is ignored.
   composer.on('message', async (ctx, next) => {
+    if (ctx.chat.id !== routing.team.chatId) return next();
+    const replyTo = ctx.message.reply_to_message;
+    if (!replyTo || replyTo.from?.id !== ctx.me.id || !isManagerInTopic(ctx)) return;
+    if (replyTo.text?.toLowerCase().includes(PROMPT_MARKER)) {
+      await managerHint(ctx, reviewer.promptExpired);
+      return;
+    }
+    const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
+    if (copy) await managerHint(ctx, reviewer.useButtons);
+  });
+
+  // Answers to forced-reply prompts, in a reviewer's private chat.
+  composer.chatType('private').on('message', async (ctx, next) => {
     const replyTo = ctx.message.reply_to_message;
     if (!replyTo || replyTo.from?.id !== ctx.me.id) return next();
     const key = `${ctx.chat.id}:${replyTo.message_id}`;
@@ -262,18 +333,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         await hint(ctx, reviewer.promptExpired);
         return;
       }
-      // A direct text reply to a card: a short hint for someone who may act
-      // on it there, silence for everyone else, and no change either way.
+      // A direct text reply to a private-chat card: a short hint for someone
+      // who may act on it there, and no change either way.
       const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
       if (!copy) return next(); // Not a reviewer message, for example a member's reply.
       const record = await cases.findById(copy.caseId);
-      if (visible(record) && !ctx.message.sender_chat && isAuthorized(ctx, record)) {
-        await hint(ctx, reviewer.useButtons);
-      }
-      return;
-    }
-    if (ctx.message.sender_chat) {
-      await hint(ctx, reviewer.anonymousSender);
+      if (visible(record) && isAuthorized(ctx, record)) await hint(ctx, reviewer.useButtons);
       return;
     }
     const record = await cases.findById(prompt.caseId);
@@ -283,7 +348,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       await hint(ctx, reviewer.caseMissing);
       return;
     }
-    if (!isAuthorized(ctx, record)) {
+    if (!mayAnswer(ctx, record)) {
       await hint(ctx, reviewer.notAuthorized);
       return;
     }
@@ -297,10 +362,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       return;
     }
 
+    const cardChat = cardChatOf(record, ctx.from.id);
     let failure: string | null = null;
     let cardCurrent = true;
     if (prompt.action === 'impl' || prompt.action === 'decl') {
-      const outcome = await applyStatus(ctx, record.id, REVIEWER_ACTIONS[prompt.action], text);
+      const outcome = await applyStatus(ctx, record, REVIEWER_ACTIONS[prompt.action], text);
       if (!outcome.ok) failure = outcome.message;
       else cardCurrent = outcome.cardCurrent;
     } else {
@@ -311,8 +377,8 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       } else {
         // The card records the reply or note; other reviewers get a notice.
         const refresh = await delivery.refreshCards(record.id);
-        cardCurrent = !refresh.failedChatIds.includes(ctx.chat.id);
-        await delivery.postEvent(record.id, result.event.id, { excludeChatId: ctx.chat.id });
+        cardCurrent = !refresh.failedChatIds.includes(cardChat);
+        await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
         if (kind === 'PUBLIC_REPLY') await delivery.dispatchPushes(result.record.id);
       }
     }
@@ -326,7 +392,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     if (!cardCurrent) {
       // The card does not show the answer yet: the prompt and the answer stay
       // as the visible record until the batch updates the card.
-      deferred.push({ caseId: record.id, chatId: ctx.chat.id, messageIds: [prompt.messageId, ctx.message.message_id] });
+      deferred.push({
+        caseId: record.id,
+        cardChatId: cardChat,
+        chatId: ctx.chat.id,
+        messageIds: [prompt.messageId, ctx.message.message_id],
+      });
       await hint(ctx, reviewer.cardBehind);
       return;
     }
