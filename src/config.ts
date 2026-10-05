@@ -18,31 +18,41 @@ export const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
-const chatIdSchema = z
-  .number()
-  .int()
-  .refine((n) => n < 0, 'chatId must be a group chat id (negative number)');
+const userIdListSchema = z
+  .array(z.number().int().positive('a Telegram user id is a positive number'))
+  .min(1, 'must list at least one Telegram user id')
+  .max(50)
+  .refine((ids) => new Set(ids).size === ids.length, 'must not list an id twice');
 
-const routeSchema = z
+const departmentSchema = z
   .object({
-    chatId: chatIdSchema,
-    topicId: z.number().int().positive().optional(),
-  })
-  .strict();
-
-const departmentSchema = routeSchema
-  .extend({
     key: z.string().regex(/^[A-Z][A-Z0-9_]{1,31}$/, 'department key must be UPPER_SNAKE_CASE'),
     label: z.string().trim().min(1).max(64),
     regions: z.array(z.string().trim().min(1).max(48)).min(1).max(20).optional(),
   })
   .strict();
 
+/**
+ * Routing:
+ * - IDEA and FEEDBACK cases of every department go to one forum topic of
+ *   the team group (`team`), where `managers` may act on them.
+ * - PERSON and COMPLIANCE cases go by private message to each of
+ *   `sensitiveReviewers`, or with "Send to UzSU Global instead" to each of
+ *   `globalReviewers`. Nothing about them reaches the team chat.
+ * An id may appear in both reviewer lists: one person can hold both roles.
+ */
 export const routingSchema = z
   .object({
+    team: z
+      .object({
+        chatId: z.number().int().refine((n) => n < 0, 'chatId must be a group chat id (negative number)'),
+        topicId: z.number().int().positive().optional(),
+      })
+      .strict(),
     departments: z.array(departmentSchema).min(1).max(20),
-    sensitive: routeSchema,
-    global: routeSchema,
+    managers: userIdListSchema,
+    sensitiveReviewers: userIdListSchema,
+    globalReviewers: userIdListSchema,
     privacyContact: z.string().trim().min(3).max(200),
   })
   .strict()
@@ -65,40 +75,10 @@ export const routingSchema = z
         });
       }
     });
-    // PERSON and COMPLIANCE cases must never land in a department group, and
-    // "Send to UzSU Global instead" exists for cases about the sensitive
-    // group itself, so the two must be separate chats.
-    const departmentChats = new Set(value.departments.map((d) => d.chatId));
-    if (departmentChats.has(value.sensitive.chatId)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['sensitive', 'chatId'],
-        message: 'the sensitive chat must not be a department chat',
-      });
-    }
-    if (departmentChats.has(value.global.chatId)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['global', 'chatId'],
-        message: 'the global chat must not be a department chat',
-      });
-    }
-    if (value.sensitive.chatId === value.global.chatId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['global', 'chatId'],
-        message: 'the global chat must differ from the sensitive chat',
-      });
-    }
   });
 
 export type RoutingConfig = z.infer<typeof routingSchema>;
 export type Department = RoutingConfig['departments'][number];
-
-export interface Route {
-  chatId: number;
-  topicId?: number | undefined;
-}
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -135,40 +115,27 @@ export function loadRouting(path: string): RoutingConfig {
   return parseRouting(raw);
 }
 
-// Route keys stored on a case: "dept:<KEY>", "sensitive" or "global".
+// Route keys stored on a case.
+export const TEAM_ROUTE = 'team';
 export const SENSITIVE_ROUTE = 'sensitive';
 export const GLOBAL_ROUTE = 'global';
-
-export function departmentRouteKey(key: string): string {
-  return `dept:${key}`;
-}
+export type RouteKey = typeof TEAM_ROUTE | typeof SENSITIVE_ROUTE | typeof GLOBAL_ROUTE;
 
 export function findDepartment(routing: RoutingConfig, key: string): Department | undefined {
   return routing.departments.find((d) => d.key === key);
 }
 
-/** Current chat and topic for a stored route key; undefined if unknown. */
-export function resolveRoute(routing: RoutingConfig, routeKey: string): Route | undefined {
-  if (routeKey === SENSITIVE_ROUTE) return routing.sensitive;
-  if (routeKey === GLOBAL_ROUTE) return routing.global;
-  if (routeKey.startsWith('dept:')) {
-    const dept = findDepartment(routing, routeKey.slice('dept:'.length));
-    return dept ? { chatId: dept.chatId, topicId: dept.topicId } : undefined;
-  }
-  return undefined;
+/** Users who may act on cases of a route; empty for an unknown route. */
+export function allowedActors(routing: RoutingConfig, routeKey: string): readonly number[] {
+  if (routeKey === TEAM_ROUTE) return routing.managers;
+  if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
+  if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
+  return [];
 }
 
-/** Whether a chat is the chat that owns a route key. */
-export function chatOwnsRoute(routing: RoutingConfig, routeKey: string, chatId: number): boolean {
-  const route = resolveRoute(routing, routeKey);
-  return route !== undefined && route.chatId === chatId;
-}
-
-/** Whether a chat is any configured reviewer chat. */
-export function isReviewerChat(routing: RoutingConfig, chatId: number): boolean {
-  return (
-    routing.sensitive.chatId === chatId ||
-    routing.global.chatId === chatId ||
-    routing.departments.some((d) => d.chatId === chatId)
-  );
+/** Reviewers who receive a DM card for a route; empty for the team route. */
+export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly number[] {
+  if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
+  if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
+  return [];
 }

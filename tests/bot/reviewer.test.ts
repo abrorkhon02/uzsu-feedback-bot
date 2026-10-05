@@ -1,25 +1,30 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   CHATS,
+  PEOPLE,
+  SENSITIVE,
+  TEAM_TOPIC,
+  act,
+  answerPrompt,
+  cardsTo,
   createHarness,
+  press,
   submitCase,
+  teamMessages,
   testPrisma,
   usingPrisma,
   type Harness,
   type Submitted,
 } from '../helpers/harness';
-import { groupCallback, groupText, privateText, user, type ApiCall } from '../helpers/telegram';
+import { groupCallback, groupText, privateCallback, privateReply, privateText, user, type ApiCall } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
-const reviewer = user(6660001, 'Rita', 'rita_reviewer');
-const outsider = user(6660002, 'Otto', 'otto_outsider');
+const { manager, manager2, secGen, deputy, chair, outsider } = PEOPLE;
 
 let h: Harness;
 beforeEach(async () => {
   h = await createHarness();
-  h.tg.setMember(CHATS.shared, reviewer.id, 'member');
-  h.tg.setMember(CHATS.sensitive, reviewer.id, 'administrator');
 });
 afterAll(async () => {
   if (usingPrisma()) await testPrisma().$disconnect();
@@ -47,6 +52,15 @@ async function anonymousIdea(): Promise<Submitted> {
   return result;
 }
 
+async function namedPerson(route: 'sensitive' | 'global' = 'sensitive'): Promise<Submitted> {
+  return submitCase(h, alice, {
+    type: 'PERSON',
+    route,
+    anonymous: false,
+    body: 'A board member shouted at volunteers.',
+  });
+}
+
 function answers(): ApiCall[] {
   return h.tg.calls.filter((c) => c.method === 'answerCallbackQuery');
 }
@@ -55,218 +69,323 @@ function lastAnswer(): string | undefined {
   return answers().at(-1)?.payload.text as string | undefined;
 }
 
-function lastCardEdit(): string {
-  const text = h.tg.calls.filter((c) => c.method === 'editMessageText').at(-1)?.payload.text;
+function edits(chatId?: number): ApiCall[] {
+  return h.tg.calls.filter((c) => c.method === 'editMessageText' && (chatId === undefined || c.payload.chat_id === chatId));
+}
+
+function lastCardEdit(chatId?: number): string {
+  const text = edits(chatId).at(-1)?.payload.text;
   return typeof text === 'string' ? text : '';
 }
 
-function lastPrompt(): { messageId: number; text: string; call: ApiCall } {
-  const call = h.tg.messagesTo(CHATS.shared).at(-1)!;
+function lastPrompt(chatId: number): { messageId: number; text: string; call: ApiCall } {
+  const call = h.tg.messagesTo(chatId).at(-1)!;
   return { messageId: call.messageId!, text: String(call.payload.text), call };
 }
 
-async function press(action: string, caseId: string, from = reviewer, chat = CHATS.shared) {
-  await h.send(groupCallback(from, chat, `r:${action}:${caseId}`, 12));
+function buttonTexts(call: ApiCall): string[] {
+  return (call.payload.reply_markup as { inline_keyboard: { text: string }[][] }).inline_keyboard.flat().map((b) => b.text);
 }
 
-async function answerPrompt(text: string | null, from = reviewer) {
-  const prompt = lastPrompt();
-  await h.send(groupText(from, CHATS.shared, text, { replyTo: { messageId: prompt.messageId, text: prompt.text }, threadId: 12 }));
-}
-
-describe('reviewer card', () => {
-  it('posts a card with the status buttons, Reply and Note', async () => {
+describe('team card', () => {
+  it('posts one card in the team topic with the status buttons, Reply and Note', async () => {
     const result = await namedIdea();
-    const card = h.tg.messagesTo(CHATS.shared)[0]!;
+    expect(teamMessages(h)).toHaveLength(1);
+    const card = teamMessages(h)[0]!;
+    expect(card.payload.message_thread_id).toBe(TEAM_TOPIC);
     const buttons = (card.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard.flat();
     expect(buttons.map((b) => b.text)).toEqual(['Seen', 'In progress', 'Implemented', 'Declined', 'Reply', 'Note']);
     for (const b of buttons) expect(b.callback_data).toContain(result.caseId);
-    expect(String(card.payload.text)).toContain('Status: Received');
+    const text = String(card.payload.text);
+    expect(text).toContain('Status: Received');
+    expect(text).toContain('IT (website, apps, Verify)');
+    // Team cases never reach reviewer DMs.
+    for (const reviewer of [...SENSITIVE, manager, manager2]) expect(cardsTo(h, reviewer.id)).toEqual([]);
   });
 });
 
-describe('reviewer buttons', () => {
+describe('team buttons', () => {
   it('Seen and In progress update the status, edit the card and push to the named submitter', async () => {
     const result = await namedIdea();
     const before = h.tg.messagesTo(alice.id).length;
 
-    await press('seen', result.caseId);
+    await press(h, manager, 'seen', result.caseId);
     expect(lastAnswer()).toBe('Status set to Seen.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
-    expect(lastCardEdit()).toContain('Status: Seen');
+    expect(lastCardEdit(CHATS.team)).toContain('Status: Seen');
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
     );
 
-    await press('prog', result.caseId);
+    await press(h, manager2, 'prog', result.caseId);
     expect(lastAnswer()).toBe('Status set to In progress.');
-    expect(lastCardEdit()).toContain('Status: In progress');
+    expect(lastCardEdit(CHATS.team)).toContain('Status: In progress');
     expect(h.tg.messagesTo(alice.id).length).toBe(before + 2);
+    // The team topic already shows the edit: no relay message is posted there.
+    expect(teamMessages(h)).toHaveLength(1);
 
     const events = await h.store.listEvents(result.caseId);
     expect(events.map((e) => [e.kind, e.fromStatus, e.toStatus, e.actorReviewerId])).toEqual([
-      ['STATUS_CHANGE', 'RECEIVED', 'SEEN', reviewer.id],
-      ['STATUS_CHANGE', 'SEEN', 'IN_PROGRESS', reviewer.id],
+      ['STATUS_CHANGE', 'RECEIVED', 'SEEN', manager.id],
+      ['STATUS_CHANGE', 'SEEN', 'IN_PROGRESS', manager2.id],
     ]);
     expect(events.every((e) => e.occurredAt !== null)).toBe(true);
   });
 
   it('refuses a backward move', async () => {
     const result = await namedIdea();
-    await press('prog', result.caseId);
-    await press('seen', result.caseId);
+    await press(h, manager, 'prog', result.caseId);
+    await press(h, manager, 'seen', result.caseId);
     expect(lastAnswer()).toBe('The case is already at or past that status.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('IN_PROGRESS');
   });
 
-  it('Implemented asks for a result by forced reply, then closes the case', async () => {
+  it('Implemented asks for a result by selective forced reply in the topic, then closes the case', async () => {
     const result = await namedIdea();
-    await press('impl', result.caseId);
+    await press(h, manager, 'impl', result.caseId);
     expect(lastAnswer()).toBe('Reply to the bot message in the chat.');
-    const prompt = lastPrompt();
+    const prompt = lastPrompt(CHATS.team);
     expect(prompt.text).toBe(
       `Rita, reply to this message with the result for ${result.reference}. The submitter will see it.`,
     );
     expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true, selective: true });
-    expect(prompt.call.payload.message_thread_id).toBe(12);
-    expect(prompt.call.payload.entities).toEqual([
-      { type: 'text_mention', offset: 0, length: 4, user: reviewer },
-    ]);
+    expect(prompt.call.payload.message_thread_id).toBe(TEAM_TOPIC);
+    expect(prompt.call.payload.entities).toEqual([{ type: 'text_mention', offset: 0, length: 4, user: manager }]);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
-    await answerPrompt('The calendar is now linked from /start.');
+    await answerPrompt(h, manager, 'The calendar is now linked from /start.', true);
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('IMPLEMENTED');
     expect(record.closedOn).toBe('2026-10-03');
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe(`${result.reference} is now Implemented.`);
-    expect(lastCardEdit()).toContain('Result:\nThe calendar is now linked from /start.');
+    expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} is now Implemented.`);
+    expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is now linked from /start.\n\nUzSU Germany team`,
     );
-    const closedCard = h.tg.calls.filter((c) => c.method === 'editMessageText').at(-1)!;
-    const buttons = (closedCard.payload.reply_markup as { inline_keyboard: { text: string }[][] }).inline_keyboard.flat();
-    expect(buttons.map((b) => b.text)).toEqual(['Reply', 'Note']);
+    expect(buttonTexts(edits(CHATS.team).at(-1)!)).toEqual(['Reply', 'Note']);
   });
 
   it('Declined asks for a reason and refuses an empty or non-text answer', async () => {
     const result = await namedIdea();
-    await press('decl', result.caseId);
-    expect(lastPrompt().text).toBe(
+    await press(h, manager, 'decl', result.caseId);
+    const prompt = lastPrompt(CHATS.team);
+    expect(prompt.text).toBe(
       `Rita, reply to this message with the reason for declining ${result.reference}. The submitter will see it.`,
     );
-    const prompt = lastPrompt();
-    await h.send(groupText(reviewer, CHATS.shared, null, { replyTo: { messageId: prompt.messageId, text: prompt.text } }));
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('Please reply with text.');
+    const replyTo = { messageId: prompt.messageId, text: prompt.text };
+    await h.send(groupText(manager, CHATS.team, null, { replyTo, threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('Please reply with text.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
-    await h.send(groupText(reviewer, CHATS.shared, 'Out of budget this year.', { replyTo: { messageId: prompt.messageId, text: prompt.text } }));
+    await h.send(groupText(manager, CHATS.team, 'Out of budget this year.', { replyTo, threadId: TEAM_TOPIC }));
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
     expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nOut of budget this year.');
   });
 
   it('Reply posts a public reply signed by the team and pushes it', async () => {
     const result = await namedIdea();
-    await press('reply', result.caseId);
-    expect(lastPrompt().text).toBe(
+    await press(h, manager, 'reply', result.caseId);
+    expect(lastPrompt(CHATS.team).text).toBe(
       `Rita, reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
     );
-    await answerPrompt('We will add it next week.');
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe(`Public reply saved for ${result.reference}.`);
+    await answerPrompt(h, manager, 'We will add it next week.', true);
+    expect(h.tg.lastTextTo(CHATS.team)).toBe(`Public reply saved for ${result.reference}.`);
     const pushText = h.tg.lastTextTo(alice.id);
     expect(pushText).toBe(`Reply on your case ${result.reference}:\n\nWe will add it next week.\n\nUzSU Germany team`);
     expect(pushText).not.toContain('Rita');
     const [event] = await h.store.listEvents(result.caseId);
-    expect(event).toMatchObject({ kind: 'PUBLIC_REPLY', text: 'We will add it next week.', actorReviewerId: reviewer.id });
+    expect(event).toMatchObject({ kind: 'PUBLIC_REPLY', text: 'We will add it next week.', actorReviewerId: manager.id });
   });
 
   it('Note stores an internal note and never pushes it', async () => {
     const result = await namedIdea();
     const before = h.tg.messagesTo(alice.id).length;
-    await press('note', result.caseId);
-    expect(lastPrompt().text).toBe(
+    await press(h, manager, 'note', result.caseId);
+    expect(lastPrompt(CHATS.team).text).toBe(
       `Rita, reply to this message with the internal note for ${result.reference}. The submitter never sees it.`,
     );
-    await answerPrompt('Check with the IT lead first.');
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe(`Internal note saved for ${result.reference}.`);
+    await answerPrompt(h, manager, 'Check with the IT lead first.', true);
+    expect(h.tg.lastTextTo(CHATS.team)).toBe(`Internal note saved for ${result.reference}.`);
     expect(h.tg.messagesTo(alice.id)).toHaveLength(before);
     const [event] = await h.store.listEvents(result.caseId);
-    expect(event).toMatchObject({ kind: 'INTERNAL_NOTE', actorReviewerId: reviewer.id });
+    expect(event).toMatchObject({ kind: 'INTERNAL_NOTE', actorReviewerId: manager.id });
   });
 
   it('allows a reply and a note on a closed case', async () => {
     const result = await namedIdea();
-    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', reviewer.id, 'No');
-    await press('reply', result.caseId);
-    await answerPrompt('Feel free to submit it again next year.');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', manager.id, 'No');
+    await act(h, manager, 'reply', result.caseId, 'Feel free to submit it again next year.');
     expect(h.tg.lastTextTo(alice.id)).toContain('Feel free to submit it again next year.');
   });
 
   it('refuses a prompt that is no longer known after a restart', async () => {
     await namedIdea();
     await h.send(
-      groupText(reviewer, CHATS.shared, 'Late answer', {
+      groupText(manager, CHATS.team, 'Late answer', {
         replyTo: { messageId: 99999, text: 'Rita, reply to this message with the result for UZ-AAAA.' },
+        threadId: TEAM_TOPIC,
       }),
     );
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('This prompt has expired. Press the button on the case card again.');
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('This prompt has expired. Press the button on the case card again.');
+  });
+});
+
+describe('sensitive DM cards', () => {
+  it('sends one DM copy to each of the three sensitive reviewers and nothing to the team chat', async () => {
+    const result = await namedPerson();
+    expect(teamMessages(h)).toEqual([]);
+    for (const reviewer of SENSITIVE) {
+      const cards = cardsTo(h, reviewer.id);
+      expect(cards).toHaveLength(1);
+      expect(String(cards[0]!.payload.text)).toContain(result.reference);
+      expect(cards[0]!.payload.message_thread_id).toBeUndefined();
+    }
+    for (const reviewer of [manager, manager2]) expect(cardsTo(h, reviewer.id)).toEqual([]);
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies.map((c) => [c.kind, c.chatId]).sort()).toEqual(SENSITIVE.map((r) => ['DM_CARD', r.id]).sort());
+  });
+
+  it('keeps every copy in sync when one reviewer acts, and tells the others', async () => {
+    const result = await namedPerson();
+
+    await press(h, deputy, 'seen', result.caseId);
+    expect(lastAnswer()).toBe('Status set to Seen.');
+    for (const reviewer of SENSITIVE) expect(lastCardEdit(reviewer.id)).toContain('Status: Seen');
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Dilnoza set ${result.reference} to Seen.`);
+    expect(h.tg.lastTextTo(chair.id)).toBe(`Dilnoza set ${result.reference} to Seen.`);
+    // The actor sees the edit on their own copy; no relay to them.
+    expect(h.tg.textsTo(deputy.id).some((t) => t.startsWith('Dilnoza set'))).toBe(false);
+
+    // A plain forced reply in the reviewer's own DM.
+    await press(h, chair, 'decl', result.caseId);
+    const prompt = lastPrompt(chair.id);
+    expect(prompt.text).toBe(`Reply to this message with the reason for declining ${result.reference}. The submitter will see it.`);
+    expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true });
+    expect(prompt.call.payload.entities).toBeUndefined();
+    await answerPrompt(h, chair, 'Handled in a personal conversation.', false);
+    expect(h.tg.lastTextTo(chair.id)).toBe(`${result.reference} is now Declined.`);
+    for (const reviewer of SENSITIVE) {
+      const last = edits(reviewer.id).at(-1)!;
+      expect(String(last.payload.text)).toContain('Status: Declined');
+      expect(buttonTexts(last)).toEqual(['Reply', 'Note']);
+    }
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
+    expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nHandled in a personal conversation.');
+
+    // Replies and notes reach the other reviewers too.
+    await act(h, secGen, 'note', result.caseId, 'Spoke to both sides.');
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Internal note saved for ${result.reference}.`);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(`Sara added an internal note on ${result.reference}:\n\nSpoke to both sides.`);
+    expect(h.tg.lastTextTo(chair.id)).toBe(`Sara added an internal note on ${result.reference}:\n\nSpoke to both sides.`);
+    await act(h, deputy, 'reply', result.caseId, 'Thank you for telling us.');
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Dilnoza posted a public reply on ${result.reference}:\n\nThank you for telling us.`);
+    expect(h.tg.lastTextTo(alice.id)).toBe(
+      `Reply on your case ${result.reference}:\n\nThank you for telling us.\n\nUzSU Germany team`,
+    );
+
+    // Relays answer the copy they belong to.
+    const relay = h.tg.messagesTo(chair.id).at(-1)!;
+    const chairCopy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === chair.id)!;
+    expect(relay.payload.reply_parameters).toMatchObject({ message_id: chairCopy.messageId });
+    expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('sends a global case only to the global reviewers', async () => {
+    const result = await namedPerson('global');
+    expect(teamMessages(h)).toEqual([]);
+    expect(cardsTo(h, chair.id)).toHaveLength(1);
+    expect(cardsTo(h, secGen.id)).toEqual([]);
+    expect(cardsTo(h, deputy.id)).toEqual([]);
+
+    await press(h, chair, 'prog', result.caseId);
+    expect(lastAnswer()).toBe('Status set to In progress.');
+    // The Secretary-General is not a global reviewer.
+    await press(h, secGen, 'impl', result.caseId);
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('IN_PROGRESS');
   });
 });
 
 describe('reviewer authorization', () => {
-  it('refuses a presser who is not a member of the chat and changes nothing', async () => {
+  it('refuses a non-manager in the team topic and changes nothing', async () => {
     const result = await namedIdea();
-    for (const status of ['left', 'kicked'] as const) {
-      h.tg.setMember(CHATS.shared, outsider.id, status);
+    for (const who of [outsider, secGen, chair]) {
       const callsBefore = h.tg.calls.length;
-      await press('seen', result.caseId, outsider);
+      await press(h, who, 'seen', result.caseId);
       expect(lastAnswer()).toBe('You are not authorized to act on this case.');
-      const newCalls = h.tg.calls.slice(callsBefore).map((c) => c.method);
-      expect(newCalls).toEqual(['getChatMember', 'answerCallbackQuery']);
+      expect(h.tg.calls.slice(callsBefore).map((c) => c.method)).toEqual(['answerCallbackQuery']);
     }
-    h.tg.setMember(CHATS.shared, outsider.id, 'restricted', false);
-    await press('impl', result.caseId, outsider);
+    await press(h, outsider, 'impl', result.caseId);
     expect(lastAnswer()).toBe('You are not authorized to act on this case.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
+    expect(h.tg.calls.some((c) => c.method === 'getChatMember')).toBe(false);
   });
 
-  it('refuses a press from a chat that does not own the route, even by a member there', async () => {
+  it('refuses a manager outside the team topic', async () => {
     const result = await namedIdea();
-    h.tg.setMember(CHATS.sensitive, reviewer.id, 'creator');
-    await press('seen', result.caseId, reviewer, CHATS.sensitive);
+    // Another group, the team chat without the topic, another topic, and a DM.
+    await h.send(groupCallback(manager, CHATS.other, `r:seen:${result.caseId}`));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC + 1));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    await h.send(privateCallback(manager, `r:seen:${result.caseId}`));
     expect(lastAnswer()).toBe('You are not authorized to act on this case.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
   });
 
-  it('refuses a forced reply from a non-member', async () => {
+  it('refuses a manager pressing a DM card, from the team topic or from their own chat', async () => {
+    const result = await namedPerson();
+    await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    await h.send(privateCallback(manager, `r:seen:${result.caseId}`));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    // A sensitive reviewer pressing the same case from the team topic is refused too.
+    await h.send(groupCallback(secGen, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC));
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
+    expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('refuses a forced reply from someone who is not allowed to act', async () => {
     const result = await namedIdea();
-    await press('reply', result.caseId);
-    h.tg.setMember(CHATS.shared, outsider.id, 'left');
-    await answerPrompt('Injected reply', outsider);
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('You are not authorized to act on this case.');
+    await press(h, manager, 'reply', result.caseId);
+    await answerPrompt(h, outsider, 'Injected reply', true);
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('You are not authorized to act on this case.');
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
     expect(h.tg.textsTo(alice.id).join('\n')).not.toContain('Injected reply');
   });
 
   it('refuses a forced reply sent as an anonymous admin', async () => {
     const result = await namedIdea();
-    await press('note', result.caseId);
-    const prompt = lastPrompt();
+    await press(h, manager, 'note', result.caseId);
+    const prompt = lastPrompt(CHATS.team);
     await h.send(
-      groupText(user(1087968824, 'Group'), CHATS.shared, 'Anonymous note', {
+      groupText(user(1087968824, 'Group'), CHATS.team, 'Anonymous note', {
         replyTo: { messageId: prompt.messageId, text: prompt.text },
+        threadId: TEAM_TOPIC,
         senderChat: true,
       }),
     );
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('Please act from your own account, not as an anonymous admin.');
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('Please act from your own account, not as an anonymous admin.');
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
   });
 
   it('ignores replies to other bot messages and does not answer them', async () => {
     await namedIdea();
     const callsBefore = h.tg.calls.length;
-    await h.send(groupText(reviewer, CHATS.shared, 'chatting', { replyTo: { messageId: 1, text: 'UZ-AAAA | Idea' } }));
+    await h.send(groupText(manager, CHATS.team, 'chatting', { replyTo: { messageId: 1, text: 'UZ-AAAA | Idea' }, threadId: TEAM_TOPIC }));
     expect(h.tg.calls.length).toBe(callsBefore);
+  });
+
+  it('refuses a reviewer once removed from the config', async () => {
+    const result = await namedPerson();
+    h.routing.sensitiveReviewers = [secGen.id, chair.id];
+    await press(h, deputy, 'seen', result.caseId);
+    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
   });
 });
 
@@ -275,18 +394,17 @@ describe('push to named submitters only', () => {
     const result = await anonymousIdea();
     const toAnon = () => h.tg.messagesTo(anon.id).length;
     const before = toAnon();
+    const callsBefore = h.tg.calls.length;
 
-    await press('seen', result.caseId);
-    await press('prog', result.caseId);
-    await press('reply', result.caseId);
-    await answerPrompt('Thanks, fixed most links.');
-    await press('impl', result.caseId);
-    await answerPrompt('All links fixed.');
+    await press(h, manager, 'seen', result.caseId);
+    await press(h, manager, 'prog', result.caseId);
+    await act(h, manager, 'reply', result.caseId, 'Thanks, fixed most links.');
+    await act(h, manager, 'impl', result.caseId, 'All links fixed.');
 
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('IMPLEMENTED');
     expect(toAnon()).toBe(before);
     const sentToAnyPrivateChat = h.tg.calls
-      .slice(-12)
+      .slice(callsBefore)
       .filter((c) => c.method === 'sendMessage' && (c.payload.chat_id as number) > 0);
     expect(sentToAnyPrivateChat).toEqual([]);
 
@@ -300,20 +418,40 @@ describe('push to named submitters only', () => {
 });
 
 describe('/case', () => {
-  it('reposts the card for a case routed to this chat', async () => {
+  it('reposts a team card in the team topic and points the copy at it', async () => {
     const result = await namedIdea();
-    await h.send(groupText(reviewer, CHATS.shared, `/case ${result.reference.toLowerCase()}`, { threadId: 12 }));
-    const reposted = h.tg.messagesTo(CHATS.shared).at(-1)!;
+    await h.send(groupText(manager, CHATS.team, `/case ${result.reference.toLowerCase()}`, { threadId: TEAM_TOPIC }));
+    const reposted = teamMessages(h).at(-1)!;
     expect(String(reposted.payload.text)).toContain(result.reference);
-    expect(reposted.payload.message_thread_id).toBe(12);
-    const record = (await h.store.findCaseById(result.caseId))!;
-    expect(record.card?.messageId).toBeGreaterThan(1000);
+    expect(reposted.payload.message_thread_id).toBe(TEAM_TOPIC);
+    const [copy] = await h.store.listCards(result.caseId);
+    expect(copy!.messageId).toBe(reposted.messageId);
   });
 
-  it('refuses a case routed to another chat', async () => {
+  it('reposts a DM card in the reviewer\'s own chat only', async () => {
+    const result = await namedPerson();
+    await h.send(privateText(deputy, `/case ${result.reference}`));
+    const reposted = h.tg.messagesTo(deputy.id).at(-1)!;
+    expect(String(reposted.payload.text)).toContain(result.reference);
+    const copy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === deputy.id)!;
+    expect(copy.messageId).toBe(reposted.messageId);
+
+    await h.send(groupText(deputy, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    expect(String(teamMessages(h).at(-1)!.payload.text)).not.toContain('board member');
+  });
+
+  it('gives one answer to everyone who may not see the case', async () => {
     const result = await namedIdea();
-    await h.send(groupText(reviewer, CHATS.sensitive, `/case ${result.reference}`));
-    expect(h.tg.lastTextTo(CHATS.sensitive)).toBe('No case with that reference is routed to this chat.');
+    const person = await namedPerson();
+    await h.send(groupText(manager, CHATS.other, `/case ${result.reference}`));
+    expect(h.tg.lastTextTo(CHATS.other)).toBe('No case with that reference is available here.');
+    await h.send(groupText(outsider, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    await h.send(privateText(manager, `/case ${person.reference}`));
+    expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
+    await h.send(groupText(manager, CHATS.team, '/case UZ-ZZZZ', { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
   });
 
   it('does not reveal an anonymous case before its batch', async () => {
@@ -324,13 +462,18 @@ describe('/case', () => {
       body: 'Pending case.',
       solution: 'Wait.',
     });
-    await h.send(groupText(reviewer, CHATS.shared, `/case ${result.reference}`));
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('No case with that reference is routed to this chat.');
+    await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
   });
+});
 
-  it('refuses a non-member', async () => {
-    const result = await namedIdea();
-    await h.send(groupText(outsider, CHATS.shared, `/case ${result.reference}`));
-    expect(h.tg.lastTextTo(CHATS.shared)).toBe('You are not authorized to act on this case.');
+describe('prompts in private chats', () => {
+  it('does not treat a member\'s reply to another bot message as a reviewer answer', async () => {
+    await namedPerson();
+    const before = h.tg.calls.length;
+    await h.send(privateReply(alice, 'thanks', { messageId: 1, text: 'Your case UZ-AAAA was sent.' }));
+    const calls = h.tg.calls.slice(before);
+    expect(calls.every((c) => c.payload.chat_id !== CHATS.team)).toBe(true);
+    expect(calls.some((c) => typeof c.payload.text === 'string' && c.payload.text.includes('not authorized'))).toBe(false);
   });
 });

@@ -42,6 +42,7 @@ export const labels = {
   type: 'Type',
   to: 'To',
   sentAs: 'Sent as',
+  seenBy: 'Seen by',
   sent: 'Sent',
   status: 'Status',
   history: 'History',
@@ -51,9 +52,16 @@ export const labels = {
   anonymousSuffix: '(anonymous)',
 };
 
+/** Who sees a case on each route, as stated to members. */
+export const audience = {
+  team: 'the UzSU Germany leadership team',
+  sensitive: 'only the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
+  global: 'only the UzSU Global Chairperson',
+};
+
 export const routeLabel = {
-  sensitive: 'Sensitive cases team',
-  global: 'UzSU Global',
+  sensitive: 'Secretary-General, Deputy Secretary-General and UzSU Global Chairperson',
+  global: 'UzSU Global Chairperson',
 };
 
 export const buttons = {
@@ -64,7 +72,7 @@ export const buttons = {
   typeFeedback: 'Feedback',
   typePerson: 'A situation involving someone',
   typeCompliance: 'Compliance concern',
-  routeSensitive: 'UzSU Germany sensitive cases team',
+  routeSensitive: 'Send to the designated reviewers',
   routeGlobal: 'Send to UzSU Global instead',
   anonymous: 'Anonymous',
   named: 'With my name',
@@ -91,10 +99,13 @@ export const member = {
     'This bot sends your feedback, ideas and concerns to the UzSU Germany team, with your name or anonymously.\n' +
     'Each case gets a private key so you can follow it and read the team’s replies.',
   chooseType: 'What would you like to send?',
-  chooseDepartment: 'Which department is it for?',
+  chooseDepartment: `Which department is it about? Ideas and feedback are read by ${audience.team}.`,
   chooseRegion: 'Which region?',
   chooseRoute:
-    'Cases like this go to the UzSU Germany sensitive cases team. If the case involves that team itself, send it to UzSU Global instead.',
+    `Cases like this go ${audience.sensitive}, each by private message. Nothing of them appears in the team chat.\n\n` +
+    `If the case involves the Secretary-General or the Deputy Secretary-General, send it to UzSU Global instead: then it goes ${audience.global}.`,
+  myId: (id: number) =>
+    `Your Telegram id is ${id}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
   chooseIdentity: 'Send it with your name, or anonymously?',
   anonymityNotice:
     'Anonymous case: what this means\n\n' +
@@ -157,9 +168,9 @@ export const member = {
     'Privacy notice\n\n' +
     'Named cases: the bot stores your Telegram id, chat id, username and display name with the time you sent the case, so the team can see who wrote and the bot can send you updates.\n\n' +
     'Anonymous cases: the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives anonymous cases in an hourly batch. Your writing style and small details can still identify you.\n\n' +
-    'Who reads what: ideas and feedback go to the executive of the chosen department. Cases about a situation involving someone and compliance concerns go to the sensitive cases team, or to UzSU Global if you choose that.\n\n' +
+    `Who reads what: ideas and feedback go to ${audience.team}, in its team chat. Cases about a situation involving someone and compliance concerns go ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "Send to UzSU Global instead", the case goes ${audience.global}.\n\n` +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
-    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in the team chats, such as the case cards, prompts and notices the bot posted and the team’s own messages, are generally not removed by the bot; the chat admins clear them.\n\n' +
+    'Retention: closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards, prompts and notices in the team chat and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n' +
     `Deletion requests and questions: ${contact}`,
 };
 
@@ -196,6 +207,14 @@ export const reviewer = {
     `${PROMPT_MARKER} the internal note for ${reference}. The submitter never sees it.`,
   /** Puts the presser's name in front of a prompt. */
   addressed: (name: string, prompt: string) => `${name}, ${prompt}`,
+  /** A prompt on its own, in a reviewer's private chat. */
+  capitalized: (prompt: string) => prompt.charAt(0).toUpperCase() + prompt.slice(1),
+  relayStatus: (name: string, reference: string, status: CaseStatus) =>
+    `${name} set ${reference} to ${statusLabel[status]}.`,
+  relayReply: (name: string, reference: string, text: string) =>
+    `${name} posted a public reply on ${reference}:\n\n${text}`,
+  relayNote: (name: string, reference: string, text: string) =>
+    `${name} added an internal note on ${reference}:\n\n${text}`,
   promptSent: 'Reply to the bot message in the chat.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
   textRequired: 'Please reply with text.',
@@ -206,7 +225,7 @@ export const reviewer = {
     `${reference} is now ${statusLabel[status]}.`,
   anonymousSender: 'Please act from your own account, not as an anonymous admin.',
   caseUsage: 'Usage: /case UZ-XXXX',
-  caseNotHere: 'No case with that reference is routed to this chat.',
+  caseNotHere: 'No case with that reference is available here.',
   additionNamed: (reference: string, when: string, text: string) =>
     `Added detail on ${reference} (${when}):\n\n${text}`,
   additionAnonymous: (reference: string, date: string, text: string) =>

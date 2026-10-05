@@ -1,17 +1,18 @@
 {
+  "team": { "chatId": -1000000000001, "topicId": 2 },
   "departments": [
     {
       "key": "OPERATIONS",
       "label": "Operations and Events",
-      "chatId": -1000000000001,
       "regions": ["Bayern", "Hamburg-SH", "Hessen", "Berlin", "Other"]
     },
-    { "key": "INFOCOM", "label": "InfoCom (content and social media)", "chatId": -1000000000002 },
-    { "key": "FINANCE", "label": "Finance and Cooperation", "chatId": -1000000000003 },
-    { "key": "IT", "label": "IT (website, apps, Verify)", "chatId": -1000000000004, "topicId": 2 },
-    { "key": "GENERAL", "label": "Office and leadership", "chatId": -1000000000005 }
+    { "key": "INFOCOM", "label": "InfoCom (content and social media)" },
+    { "key": "FINANCE", "label": "Finance and Cooperation" },
+    { "key": "IT", "label": "IT (website, apps, Verify)" },
+    { "key": "GENERAL", "label": "Office and leadership" }
   ],
-  "sensitive": { "chatId": -1000000000008 },
-  "global": { "chatId": -1000000000009 },
+  "managers": [100000001, 100000002, 100000003],
+  "sensitiveReviewers": [200000001, 200000002, 200000003],
+  "globalReviewers": [200000003],
   "privacyContact": "Telegram @placeholder_privacy_contact or privacy@example.org"
 }

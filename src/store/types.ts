@@ -1,5 +1,6 @@
 import type {
-  CardLocation,
+  CardCopy,
+  NewCardCopy,
   CaseEventKind,
   CaseEventRecord,
   CaseRecord,
@@ -86,7 +87,22 @@ export interface CaseStore {
    */
   settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome>;
 
-  setCard(caseId: string, card: CardLocation): Promise<void>;
+  /**
+   * Releases a pending case to reviewers and creates its card copies, in
+   * one transaction. False (and nothing created) when it was released already.
+   */
+  releaseCase(caseId: string, copies: NewCardCopy[]): Promise<boolean>;
+  listCards(caseId: string): Promise<CardCopy[]>;
+  /** Adds copies to a released case (for example a reviewer added to config). */
+  addCards(caseId: string, copies: NewCardCopy[]): Promise<void>;
+  removeCard(copyId: string): Promise<void>;
+  /** Records delivery only if the copy is still pending; true when it was. */
+  markCardDelivered(copyId: string, messageId: number): Promise<boolean>;
+  /** Points a delivered copy at a reposted message. */
+  setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void>;
+  listCaseIdsWithPendingCards(): Promise<string[]>;
+  /** Pending reviewer DM copies, and the number of reviewers they belong to. */
+  countPendingDmCards(): Promise<{ cards: number; reviewers: number }>;
 
   listPendingCaseIds(): Promise<string[]>;
   markCaseDelivered(caseId: string): Promise<void>;

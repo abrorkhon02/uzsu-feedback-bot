@@ -33,18 +33,11 @@ export interface ApiCall {
   messageId?: number;
 }
 
-export type MemberStatus = 'creator' | 'administrator' | 'member' | 'restricted' | 'left' | 'kicked';
-
 export class TelegramStub {
   readonly calls: ApiCall[] = [];
   origin: number | null = null;
   private nextMessageId = 1000;
-  private readonly members = new Map<string, { status: MemberStatus; isMember?: boolean }>();
-  private readonly failures: { method: string; code: number; description: string }[] = [];
-
-  setMember(chatId: number, userId: number, status: MemberStatus, isMember?: boolean): void {
-    this.members.set(`${chatId}:${userId}`, { status, ...(isMember === undefined ? {} : { isMember }) });
-  }
+  private readonly failures: { method: string; code: number; description: string; chatId?: number }[] = [];
 
   private gate: { chatId: number; started: () => void; released: Promise<void> } | null = null;
 
@@ -61,9 +54,9 @@ export class TelegramStub {
     return { started: startedPromise, release };
   }
 
-  /** The next call of `method` fails with a Bot API error. */
-  failNext(method: string, code: number, description: string): void {
-    this.failures.push({ method, code, description });
+  /** The next call of `method` (to `chatId`, when given) fails with a Bot API error. */
+  failNext(method: string, code: number, description: string, chatId?: number): void {
+    this.failures.push({ method, code, description, ...(chatId === undefined ? {} : { chatId }) });
   }
 
   readonly transformer: Transformer = async (_prev, method, payload) => {
@@ -76,7 +69,9 @@ export class TelegramStub {
     }
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
     this.calls.push(call);
-    const failureIndex = this.failures.findIndex((f) => f.method === method);
+    const failureIndex = this.failures.findIndex(
+      (f) => f.method === method && (f.chatId === undefined || f.chatId === plain.chat_id),
+    );
     if (failureIndex >= 0) {
       call.failed = true;
       const [failure] = this.failures.splice(failureIndex, 1);
@@ -105,14 +100,6 @@ export class TelegramStub {
         };
       case 'editMessageText':
         return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
-      case 'getChatMember': {
-        const entry = this.members.get(`${chatId}:${payload.user_id as number}`) ?? { status: 'left' };
-        const user = { id: payload.user_id, is_bot: false, first_name: 'Member' };
-        if (entry.status === 'restricted') {
-          return { status: 'restricted', user, is_member: entry.isMember ?? true, until_date: 0 };
-        }
-        return { status: entry.status, user };
-      }
       default:
         return true;
     }
@@ -168,6 +155,29 @@ export function privateText(from: User, text: string): Update {
       ...commandEntities(text),
     },
   };
+}
+
+/** A private-chat message that replies to a bot message (a forced-reply answer). */
+export function privateReply(from: User, text: string | null, replyTo: { messageId: number; text: string }): Update {
+  return {
+    update_id: updateId++,
+    message: {
+      message_id: messageId++,
+      date: 0,
+      chat: { id: from.id, type: 'private', first_name: from.first_name },
+      from,
+      ...(text === null
+        ? { sticker: { file_id: 'f', file_unique_id: 'u', type: 'regular', width: 1, height: 1, is_animated: false, is_video: false } }
+        : { text }),
+      reply_to_message: {
+        message_id: replyTo.messageId,
+        date: 0,
+        chat: { id: from.id, type: 'private', first_name: from.first_name },
+        from: BOT_INFO,
+        text: replyTo.text,
+      },
+    },
+  } as unknown as Update;
 }
 
 export function privateMedia(from: User, kind: 'photo' | 'sticker' | 'voice' | 'document'): Update {

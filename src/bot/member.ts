@@ -1,12 +1,6 @@
 import { Composer, InlineKeyboard, session } from 'grammy';
-import {
-  departmentRouteKey,
-  findDepartment,
-  GLOBAL_ROUTE,
-  SENSITIVE_ROUTE,
-  type RoutingConfig,
-} from '../config';
-import { buttons, caseKindLabel, labels, MAX_MEMBER_TEXT, member, routeLabel, statusLabel, typeLabel } from '../copy';
+import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { audience, buttons, caseKindLabel, labels, MAX_MEMBER_TEXT, member, routeLabel, statusLabel, typeLabel } from '../copy';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
 import { isOpen } from '../domain/status';
 import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/types';
@@ -189,6 +183,13 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     lines.push(`${labels.type}: ${caseKindLabel(draft.type, draft.sentiment)}`);
     lines.push(`${labels.to}: ${draftRouteDescription(routing, draft)}`);
     lines.push(`${labels.sentAs}: ${draft.anonymous ? labels.anonymous : labels.withYourName}`);
+    const seenBy =
+      draft.routeKey === SENSITIVE_ROUTE
+        ? audience.sensitive
+        : draft.routeKey === GLOBAL_ROUTE
+          ? audience.global
+          : audience.team;
+    lines.push(`${labels.seenBy}: ${seenBy}`);
     lines.push('', draft.body);
     if (draft.solution) lines.push('', `${labels.proposedSolution}:`, draft.solution);
     const keyboard = new InlineKeyboard().text(buttons.send, 'm:send').text(buttons.cancel, 'm:cancel');
@@ -292,6 +293,12 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await ctx.reply(member.start, { reply_markup: mainMenu() });
   });
 
+  // The member's own Telegram id, for a manager to hand to the admin. It is
+  // neither stored nor logged.
+  priv.command('myid', async (ctx) => {
+    await ctx.reply(member.myId(ctx.from.id));
+  });
+
   priv.command('privacy', async (ctx) => {
     await ctx.reply(member.privacy(routing.privacyContact));
   });
@@ -364,7 +371,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         return;
       }
       draft.department = dept.key;
-      draft.routeKey = departmentRouteKey(dept.key);
+      draft.routeKey = TEAM_ROUTE;
       if (dept.regions) {
         ctx.session.step = 'choose_region';
         const keyboard = new InlineKeyboard();

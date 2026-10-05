@@ -13,19 +13,45 @@ later.
 
 | Type | Member prompt | Routed to |
 |---|---|---|
-| `IDEA` | Problem, then proposed solution (two prompts) | Chosen department |
-| `FEEDBACK` | Positive or negative, then the message | Chosen department |
-| `PERSON` | Feedback or a conflict involving someone. Framed as describing a situation, not reporting a person | Sensitive group |
-| `COMPLIANCE` | Money, data protection, safety, conflicts of interest, statute or election rules, misuse of the UzSU name | Sensitive group |
+| `IDEA` | Problem, then proposed solution (two prompts) | Team topic, with the chosen department on the card |
+| `FEEDBACK` | Positive or negative, then the message | Team topic, with the chosen department (and region) on the card |
+| `PERSON` | Feedback or a conflict involving someone. Framed as describing a situation, not reporting a person | Sensitive reviewers, each by private message |
+| `COMPLIANCE` | Money, data protection, safety, conflicts of interest, statute or election rules, misuse of the UzSU name | Sensitive reviewers, each by private message |
 
-`PERSON` and `COMPLIANCE` also offer "Send to UzSU Global instead", routed to
-the global chat, for cases that involve the sensitive group itself.
+`PERSON` and `COMPLIANCE` also offer "Send to UzSU Global instead", routed
+only to the global reviewers by private message, for cases that involve the
+Secretary-General or the Deputy Secretary-General.
 
-Membership, decided 2026-10-03:
+## Routing and who sees what
 
-- Sensitive group: the UzSU Germany Secretary-General and the UzSU Global
-  Chairperson.
-- Global chat: the UzSU Global Chairperson only.
+Three routes, stored on each case as its route key:
+
+| Route key | Types | Where the card goes | Who may act |
+|---|---|---|---|
+| `team` | `IDEA`, `FEEDBACK` | One card in the leadership team chat, in its "Internal Feedback" forum topic | `managers` |
+| `sensitive` | `PERSON`, `COMPLIANCE` | One card in the private chat of each `sensitiveReviewers` member | `sensitiveReviewers` |
+| `global` | `PERSON`, `COMPLIANCE` ("Send to UzSU Global instead") | One card in the private chat of each `globalReviewers` member | `globalReviewers` |
+
+Membership, as set by the routing redesign:
+
+- `sensitiveReviewers`: the UzSU Germany Secretary-General, the Deputy
+  Secretary-General and the UzSU Global Chairperson.
+- `globalReviewers`: the UzSU Global Chairperson only.
+- `managers`: the UzSU Germany leadership team members who review ideas and
+  feedback.
+
+Nothing of a `sensitive` or `global` case reaches the team chat: no card, no
+notice, no reference. The database enforces this: a case's copies must match
+its route, and a `PERSON` or `COMPLIANCE` case can never hold a team-chat
+copy. The department and region of an idea or feedback case are case fields
+shown on its card; they do not select a chat.
+
+What the member is told, in the preview and in `/privacy`:
+
+- ideas and feedback: seen by the UzSU Germany leadership team;
+- `PERSON` and `COMPLIANCE`: seen only by the Secretary-General, the Deputy
+  Secretary-General and the UzSU Global Chairperson;
+- "Send to UzSU Global instead": seen only by the UzSU Global Chairperson.
 
 ## Departments
 
@@ -40,17 +66,21 @@ department is reviewed by its executive; names stay out of the repo.
 | `IT` | IT (website, apps, Verify) | IT Executive | none |
 | `GENERAL` | Office and leadership | Secretary-General | none |
 
-Departments, regions, and each route's Telegram chat id and optional forum
-topic id live in `config/routing.json`, validated at boot. Changing them is a
-config edit and a restart.
+Departments and regions, the team chat id and forum topic id, and the three
+reviewer lists (Telegram user ids) live in `config/routing.json`, validated
+at boot. Each list must be non-empty; one person may sit on several lists
+(the Chairperson is on both `sensitiveReviewers` and `globalReviewers`).
+Changing any of it is a config edit and a restart.
 
 ## Member flow
 
 1. `/start` explains the bot in two lines and offers "New case", "Check a case"
    and "Privacy".
-2. New case: type, then department (and region for Operations), then
+2. New case: type, then department (and region for Operations) for ideas
+   and feedback, or the reviewer choice for `PERSON` and `COMPLIANCE`; then
    anonymous or named. The anonymous choice shows the anonymity notice.
-3. Message text (two prompts for `IDEA`), a preview, then Send or Cancel.
+3. Message text (two prompts for `IDEA`), a preview that states who will see
+   the case, then Send or Cancel.
 4. On send the member receives:
    - a public case reference, for example `UZ-7KQ2`, which reviewers also see;
    - a private access key, for example `K7QF-2M9X-H4TR-8WPD`, shown once and
@@ -59,6 +89,9 @@ config edit and a restart.
    member can add detail or withdraw the case from there.
 6. Text only in v1. Photos, files, voice and stickers are refused with a short
    explanation, because they can carry identifying metadata.
+7. `/myid`, in a private chat only, replies with the sender's own Telegram
+   id, so a future reviewer can give it to the bot administrator. The id is
+   neither stored nor logged.
 
 The member flow is English only. All member-facing copy lives in one module so
 translation later is a copy change.
@@ -88,18 +121,36 @@ translation later is a copy change.
 
 ## Reviewer flow
 
-- Each route is a private Telegram group (a forum topic per department is
-  supported). The bot is an admin there.
-- A case card is posted per case with buttons: Seen, In progress,
-  Implemented, Declined, Reply, Note. Text-requiring actions ask for the text
-  with a forced reply in the group. The card is edited to show the current
-  status.
-- Authorization: membership of the route's chat. A button press counts only
-  when it comes from the chat the card belongs to and the presser is a current
-  member of it (checked with `getChatMember`). Group admins control who
-  reviews.
-- `/case <reference>` in a reviewer chat reposts the card for a case routed to
-  that chat.
+- A card is posted per case with buttons: Seen, In progress, Implemented,
+  Declined, Reply, Note. A `team` case has one card in the team topic. A
+  `sensitive` or `global` case has its own copy of the card in each
+  reviewer's private chat with the bot.
+- Text-requiring actions ask for the text with a forced reply where the card
+  lives: in the team topic addressed to the presser (selective), or in the
+  reviewer's private chat.
+- Every copy is edited to show the current status. When one reviewer acts on
+  a private-chat card, the other reviewers' copies are edited too and each of
+  them also receives a short reply under their copy naming who did what (a
+  status change, a public reply with its text, or an internal note with its
+  text), since an edit alone does not notify them.
+- Authorization is by allowlist and by place, never by group membership:
+  - a `team` card only from the team topic, by a user in `managers`;
+  - a `sensitive` card only from the reviewer's own private chat with the
+    bot, by a user in `sensitiveReviewers`;
+  - a `global` card only from the reviewer's own private chat, by a user in
+    `globalReviewers`.
+  A press from anyone else, or from anywhere else, gets a short "not
+  authorized" answer and changes nothing. The same rule applies to
+  forced-reply answers and `/case`. Replies sent as an anonymous group admin
+  are refused.
+- `/case <reference>` reposts the card where the sender may act on it (the
+  team topic, or the sender's private chat). Anyone else gets one uniform
+  answer that reveals nothing about the case.
+- A reviewer must have started the bot (`/start`) before it can send them a
+  private message. A private-chat card that fails to send is recorded per
+  reviewer and retried by the hourly batch; a card delivered late also
+  carries the details the submitter added before. At startup the bot logs
+  only the number of failing reviewer copies and reviewers, never their ids.
 - Every reviewer action is written to the case event log with the reviewer's
   Telegram id, for accountability inside the team.
 
@@ -146,13 +197,14 @@ submission. Reviewers see name, username and timestamp on the card.
 
 - Cases in `IMPLEMENTED`, `DECLINED` or `WITHDRAWN` are deleted 12 months after
   closing, with their events. A daily job enforces it.
-- Before deleting a case, the job makes a best-effort attempt to delete the
-  case's current card in the reviewer chat. Telegram lets a bot delete a
-  message only within 48 hours of sending it, even as an admin, so for a
-  year-old card the attempt normally fails.
-- Cards and every other copy in the reviewer groups (forced-reply prompts,
-  notices and the reviewers' own messages) are cleared by the group admins,
-  by hand or with the group's auto-delete timer. `/privacy` says so.
+- Before deleting a case, the job makes a best-effort attempt to delete every
+  current copy of its card, in the team topic and in reviewers' private
+  chats. Telegram lets a bot delete a message only within 48 hours of sending
+  it, so for a year-old card the attempt normally fails.
+- Cards and every other message in the team chat and in reviewers' private
+  chats (forced-reply prompts, notices and the reviewers' own messages) are
+  cleared by the team chat admins and by the reviewers, by hand or with
+  Telegram's auto-delete timer. `/privacy` says so.
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
   cases, who reads which type, retention, and a contact for deletion requests.
 

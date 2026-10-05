@@ -47,6 +47,7 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
   await prisma.$connect();
+  await app.reportPendingDms();
   await app.bot.start({
     allowed_updates: ['message', 'callback_query'],
     onStart: () => logger.info('bot started'),

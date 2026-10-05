@@ -36,6 +36,8 @@ export interface App {
   rateLimiter: DailyRateLimiter;
   sessions: PurgingMemoryStorage<SessionData>;
   runBatch: () => ReturnType<Delivery['runBatch']>;
+  /** Logs the number of failing reviewer DMs (counts only). */
+  reportPendingDms: () => Promise<void>;
   runRetention: () => Promise<number>;
   /** Drops expired sessions and expired /status contexts. */
   purgeSessions: () => number;
@@ -54,6 +56,17 @@ export function createApp(options: AppOptions): App {
   // Errors are logged by name and code only; the update is never logged.
   bot.catch((error) => logError(options.logger, error.error, 'update_failed'));
 
+  // Reviewer handlers run first: a reviewer's answer to a forced-reply prompt
+  // in a private chat must not reach the member flow.
+  bot.use(
+    reviewerComposer({
+      routing: options.routing,
+      cases,
+      delivery,
+      logger: options.logger,
+      now,
+    }),
+  );
   bot.use(
     memberComposer({
       routing: options.routing,
@@ -64,15 +77,6 @@ export function createApp(options: AppOptions): App {
       sessions,
       now,
       sleep: options.sleep ?? realSleep,
-    }),
-  );
-  bot.use(
-    reviewerComposer({
-      routing: options.routing,
-      cases,
-      delivery,
-      logger: options.logger,
-      now,
     }),
   );
   // Any other button press, for example an old card button in a wrong chat.
@@ -87,7 +91,8 @@ export function createApp(options: AppOptions): App {
     rateLimiter,
     sessions,
     runBatch: () => delivery.runBatch(),
-    runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCard(record)),
+    reportPendingDms: () => delivery.reportPendingDms(),
+    runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: () => sessions.purge(),
   };
 }

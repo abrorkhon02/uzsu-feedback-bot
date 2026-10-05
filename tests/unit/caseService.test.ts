@@ -12,7 +12,7 @@ const draft: CaseDraftInput = {
   sentiment: null,
   body: 'Problem',
   solution: 'Solution',
-  routeKey: 'dept:IT',
+  routeKey: 'team',
 };
 
 describe('CaseService', () => {

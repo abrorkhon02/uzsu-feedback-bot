@@ -12,31 +12,52 @@ import { PrismaCaseStore } from '../../src/store/prismaStore';
 import type { CaseStore } from '../../src/store/types';
 import type { CaseType, Sentiment } from '../../src/domain/types';
 import { MemoryCaseStore } from './memoryStore';
-import { BOT_INFO, TelegramStub, TEST_TOKEN, privateCallback, privateText } from './telegram';
+import {
+  BOT_INFO,
+  TelegramStub,
+  TEST_TOKEN,
+  groupCallback,
+  groupText,
+  privateCallback,
+  privateReply,
+  privateText,
+  user,
+} from './telegram';
 
 export const CHATS = {
-  operations: -1001000000001,
-  infocom: -1001000000002,
-  shared: -1001000000003, // FINANCE, IT and GENERAL share one forum group.
-  sensitive: -1001000000009,
-  global: -1001000000010,
+  /** The leadership group holding the "Internal Feedback" topic. */
+  team: -1001000000001,
+  /** Some other group the bot is in. */
+  other: -1001000000099,
 };
+export const TEAM_TOPIC = 7;
+
+export const PEOPLE = {
+  manager: user(6660001, 'Rita', 'rita_manager'),
+  manager2: user(6660003, 'Max', 'max_manager'),
+  secGen: user(7770001, 'Sara', 'sara_secgen'),
+  deputy: user(7770002, 'Dilnoza', 'dilnoza_deputy'),
+  chair: user(7770003, 'Chingiz', 'chingiz_chair'),
+  outsider: user(6660002, 'Otto', 'otto_outsider'),
+};
+export const SENSITIVE = [PEOPLE.secGen, PEOPLE.deputy, PEOPLE.chair];
 
 export const ROUTING: RoutingConfig = parseRouting({
+  team: { chatId: CHATS.team, topicId: TEAM_TOPIC },
   departments: [
     {
       key: 'OPERATIONS',
       label: 'Operations and Events',
-      chatId: CHATS.operations,
       regions: ['Bayern', 'Hamburg-SH', 'Hessen', 'Berlin', 'Other'],
     },
-    { key: 'INFOCOM', label: 'InfoCom (content and social media)', chatId: CHATS.infocom },
-    { key: 'FINANCE', label: 'Finance and Cooperation', chatId: CHATS.shared, topicId: 11 },
-    { key: 'IT', label: 'IT (website, apps, Verify)', chatId: CHATS.shared, topicId: 12 },
-    { key: 'GENERAL', label: 'Office and leadership', chatId: CHATS.shared, topicId: 13 },
+    { key: 'INFOCOM', label: 'InfoCom (content and social media)' },
+    { key: 'FINANCE', label: 'Finance and Cooperation' },
+    { key: 'IT', label: 'IT (website, apps, Verify)' },
+    { key: 'GENERAL', label: 'Office and leadership' },
   ],
-  sensitive: { chatId: CHATS.sensitive },
-  global: { chatId: CHATS.global },
+  managers: [PEOPLE.manager.id, PEOPLE.manager2.id],
+  sensitiveReviewers: SENSITIVE.map((u) => u.id),
+  globalReviewers: [PEOPLE.chair.id],
   privacyContact: 'privacy@example.org',
 });
 
@@ -55,7 +76,7 @@ export function testPrisma(): PrismaClient {
 
 /** Empties every table. Only ever pointed at the throwaway test database. */
 export async function truncateAll(prisma: PrismaClient): Promise<void> {
-  await prisma.$executeRawUnsafe('TRUNCATE TABLE "case_events", "cases", "submitters" CASCADE');
+  await prisma.$executeRawUnsafe('TRUNCATE TABLE "case_cards", "case_events", "cases", "submitters" CASCADE');
 }
 
 async function makeStore(): Promise<CaseStore> {
@@ -180,4 +201,43 @@ export async function submitCase(
   const record = await h.store.findCaseByReference(reference);
   if (!record) throw new Error('case not stored');
   return { reference, key, caseId: record.id };
+}
+
+/** A reviewer action button pressed where the card lives. */
+export async function press(h: Harness, who: User, action: string, caseId: string): Promise<void> {
+  const record = await h.store.findCaseById(caseId);
+  if (record?.routeKey === 'team') {
+    await h.send(groupCallback(who, CHATS.team, `r:${action}:${caseId}`, TEAM_TOPIC));
+  } else {
+    await h.send(privateCallback(who, `r:${action}:${caseId}`));
+  }
+}
+
+/** Answers the last forced-reply prompt the bot sent to `who` (or in the team topic). */
+export async function answerPrompt(h: Harness, who: User, text: string | null, inTeam: boolean): Promise<void> {
+  const chatId = inTeam ? CHATS.team : who.id;
+  const prompt = h.tg.messagesTo(chatId).at(-1)!;
+  const replyTo = { messageId: prompt.messageId!, text: String(prompt.payload.text) };
+  if (inTeam) await h.send(groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC }));
+  else await h.send(privateReply(who, text, replyTo));
+}
+
+/** Presses a text action (impl, decl, reply, note) and answers its prompt. */
+export async function act(h: Harness, who: User, action: string, caseId: string, text: string): Promise<void> {
+  const record = await h.store.findCaseById(caseId);
+  await press(h, who, action, caseId);
+  await answerPrompt(h, who, text, record?.routeKey === 'team');
+}
+
+/** Messages the bot sent to the team chat (delivered, any topic). */
+export function teamMessages(h: Harness) {
+  return h.tg.messagesTo(CHATS.team);
+}
+
+/** Card messages (with action buttons) delivered to a chat. */
+export function cardsTo(h: Harness, chatId: number) {
+  return h.tg.messagesTo(chatId).filter((c) => {
+    const markup = c.payload.reply_markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined;
+    return markup?.inline_keyboard?.flat().some((b) => b.callback_data?.startsWith('r:')) ?? false;
+  });
 }

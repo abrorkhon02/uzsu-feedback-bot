@@ -73,7 +73,8 @@ update payloads, which contain identities.
 ### Routing config
 
 `config/routing.json` is not in the repository. Create it on the server from
-`config/routing.example.json` with the real chat ids (section 5), then
+`config/routing.example.json` with the real team chat id, topic id and
+reviewer ids (section 5), then
 `chmod 600 config/routing.json`. The bot validates it at boot and refuses to
 start on any error.
 
@@ -183,32 +184,62 @@ gunzip -c ~/backups/uzsu_feedback-YYYY-MM-DD.sql.gz | psql --dbname=uzsu_feedbac
 
 ## 5. Telegram setup
 
-### Reviewer groups
+### Team chat and topic
 
-Each route is a private group: one per department (or one forum group with a
-topic per department), one for the sensitive team (`PERSON` and `COMPLIANCE`),
-and one for UzSU Global. The sensitive and global chats must be separate from
-every department chat; the config validation enforces this.
+Ideas and feedback of every department go to one place: the "Internal
+Feedback" forum topic of the UzSU Germany leadership team chat.
 
-For each group:
+1. In the leadership team group, enable Topics and create a topic named
+   "Internal Feedback".
+2. Add the bot as a member, then promote it to admin. It needs no special
+   admin rights; admin status lets it read the replies to its prompts.
+3. Put the group's chat id into `team.chatId` and the topic id into
+   `team.topicId` (see "Finding chat and topic ids" below).
 
-1. Add the bot as a member, then promote it to admin. It needs no special
-   admin rights; admin status lets it read the replies to its prompts and
-   check membership with `getChatMember`.
-2. For a forum group, enable Topics and create one topic per department.
-3. Remember that membership of the group is the authorization: anyone in the
-   group can act on its cases. Group admins control who reviews.
+Being in the group does not authorize anyone: only the Telegram ids in
+`managers` may act on cards in the topic, and only from that topic.
 
-Old messages in the reviewer groups are the group admins' job. When the
-retention job deletes a case, it also tries to delete the case's current
-card, but Telegram lets a bot delete a message only within 48 hours of
-sending it, admin rights or not. For a case closed 12 months earlier the
-attempt therefore normally fails (it is logged as `card_delete_failed`),
-and the card stays. Earlier cards, forced-reply prompts, notices and the
-reviewers' own messages are never deleted by the bot. Group admins clear
-old cards and other copies by hand, or set the group's auto-delete timer
-(Telegram's "Auto-delete messages" setting) so messages disappear on their
-own after the chosen period.
+`PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
+message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
+Global instead", in `globalReviewers`).
+
+### Reviewer ids
+
+`managers`, `sensitiveReviewers` and `globalReviewers` are lists of Telegram
+user ids. To collect them, each reviewer:
+
+1. opens a private chat with the bot and sends `/start` (the bot cannot
+   message anyone who has not started it);
+2. sends `/myid`; the bot replies with that person's id and stores and logs
+   nothing;
+3. sends the id to the bot administrator.
+
+`sensitiveReviewers` holds three ids: the Secretary-General, the Deputy
+Secretary-General and the UzSU Global Chairperson. `globalReviewers` holds
+the Chairperson's id. The same id may appear in several lists.
+
+If a private-chat card cannot be delivered (most often because the reviewer
+has not started the bot, or blocked it), the bot keeps it pending and retries
+it in the hourly batch. At startup it logs the count:
+
+```text
+{"level":30,...,"pendingDmCards":2,"reviewersWithPendingDms":1,"msg":"pending reviewer DMs"}
+```
+
+The log never names the reviewers. A non-zero count after a restart means
+some reviewer has to open the bot and press Start.
+
+### Old messages
+
+Old messages in the team chat and in reviewers' private chats are cleared by
+the team chat admins and by the reviewers. When the retention job deletes a
+case, it also tries to delete every current copy of its card, but Telegram
+lets a bot delete a message only within 48 hours of sending it. For a case
+closed 12 months earlier the attempt therefore normally fails (it is logged
+as `card_delete_failed`), and the copies stay. Earlier cards, forced-reply
+prompts, notices and the reviewers' own messages are never deleted by the
+bot. Clear them by hand, or set Telegram's "Auto-delete messages" timer on
+the team chat and on each reviewer's private chat with the bot.
 
 Reviewers act from their own accounts. Replies sent as an anonymous group
 admin are refused.
@@ -218,16 +249,16 @@ admin are refused.
 The bot never logs chat ids, so find them in one of these ways.
 
 From a message link (private supergroups): in the desktop or web client,
-choose "Copy Message Link" on a message in the group or topic. A link
+choose "Copy Message Link" on a message in the topic. A link
 `https://t.me/c/1234567890/12/345` means chat id `-1001234567890`, topic id
-`12` (message `345`). A link without the middle number has no topic.
+`12` (message `345`).
 
 From the Bot API, with the bot stopped (`pm2 stop uzsu-feedback-bot`), since
 polling and `getUpdates` cannot run at the same time:
 
 ```sh
 read -rs BOT_TOKEN            # paste the token; it stays out of shell history
-# Send a message in the group (or topic) that mentions the bot, then:
+# Send a message in the topic that mentions the bot, then:
 curl -s "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates" \
   | jq '.result[].message | {chat: .chat.id, title: .chat.title, topic: .message_thread_id}'
 unset BOT_TOKEN
@@ -236,25 +267,37 @@ pm2 start uzsu-feedback-bot
 
 Put the ids into `config/routing.json` and restart the bot.
 
-## 6. Changing departments, regions or routes
+## 6. Changing managers, reviewers, departments or the team chat
 
-Edit `config/routing.json` and run `pm2 restart uzsu-feedback-bot`. Cases
-store a route key (`dept:IT`, `sensitive`, `global`), so moving a department
-to a new chat moves its open cases too:
+Edit `config/routing.json` and run `pm2 restart uzsu-feedback-bot`.
 
-- Old cards in the previous chat stop accepting actions, because only the
-  chat that currently owns the route may act.
-- The bot sends nothing more to the previous chat. The next time something
-  happens on a case (a status change, an added detail, a withdrawal), the bot
-  posts a fresh card to the new chat, records its location, and sends the
-  update there.
-- Reviewers in the new chat can call up any case at once with
-  `/case UZ-XXXX`.
-- The old chat keeps its existing messages; its admins remove them if the
-  chat should no longer hold the cases.
+Managers and reviewers:
 
-Do not remove a department key while it has open cases: their route would no
-longer resolve, and they could not be delivered or acted on.
+- Authorization reads the current lists, so a removed id can no longer act
+  on any card, including copies already in that person's private chat.
+- A reviewer removed from `sensitiveReviewers` or `globalReviewers` gets no
+  further updates; the copies already in their private chat stay there until
+  they delete them.
+- A reviewer added to a list receives a full copy of an open case of that
+  route, with the details the submitter added, the next time something
+  happens on the case (a status change, a reply, an added detail), or at once
+  when they send `/case UZ-XXXX` in their private chat with the bot. They
+  must `/start` the bot first.
+- Every list must stay non-empty; the config validation enforces it.
+
+Team chat or topic:
+
+- Cases store a route key (`team`, `sensitive`, `global`), not a chat, so
+  moving the team chat or topic moves the open idea and feedback cases too.
+- Cards in the previous chat or topic stop accepting actions, and the bot
+  sends nothing more there. The next time something happens on a case, the
+  bot posts a fresh card in the new topic and sends the update there.
+- Managers can call up any case at once with `/case UZ-XXXX` in the new
+  topic.
+
+Departments and regions are labels on the case. Adding or renaming one
+changes what members can choose; a removed department's open cases keep
+working and show the stored key on their card.
 
 ## 7. Local development and tests
 

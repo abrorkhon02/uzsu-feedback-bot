@@ -3,8 +3,14 @@ import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
 import {
   CHATS,
+  PEOPLE,
+  TEAM_TOPIC,
+  act,
+  cardsTo,
   createHarness,
+  press,
   submitCase,
+  teamMessages,
   testPrisma,
   usingPrisma,
   type Harness,
@@ -14,15 +20,14 @@ import { groupCallback, groupText, privateCallback, privateText, user } from '..
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
-const reviewer = user(6660001, 'Rita', 'rita_reviewer');
-const NEW_IT_CHAT = -1001000000020;
+const reviewer = PEOPLE.manager;
+const { secGen, deputy, chair } = PEOPLE;
+const NEW_TEAM_CHAT = -1001000000020;
+const NEW_TEAM_TOPIC = 9;
 
 let h: Harness;
 beforeEach(async () => {
   h = await createHarness();
-  for (const chat of [CHATS.shared, CHATS.sensitive, CHATS.operations, NEW_IT_CHAT]) {
-    h.tg.setMember(chat, reviewer.id, 'member');
-  }
 });
 afterAll(async () => {
   if (usingPrisma()) await testPrisma().$disconnect();
@@ -42,16 +47,7 @@ function caseIdsInSessions(): string[] {
     .filter((id): id is string => typeof id === 'string');
 }
 
-function lastPromptTo(chatId: number): { messageId: number; text: string } {
-  const call = h.tg.messagesTo(chatId).at(-1)!;
-  return { messageId: call.messageId!, text: String(call.payload.text) };
-}
-
-async function pressAndAnswer(chatId: number, action: string, caseId: string, text: string): Promise<void> {
-  await h.send(groupCallback(reviewer, chatId, `r:${action}:${caseId}`));
-  const prompt = lastPromptTo(chatId);
-  await h.send(groupText(reviewer, chatId, text, { replyTo: prompt }));
-}
+const person = { type: 'PERSON' as const, route: 'sensitive' as const, body: 'Sensitive text.' };
 
 describe('item 1: the /status context does not linger in memory', () => {
   it('is cleared by /cancel', async () => {
@@ -186,14 +182,14 @@ describe('item 3: withdrawal at batch time', () => {
       await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', reviewer.id, 'Out of scope');
       return original(eventId, closedOn);
     };
-    const groupBefore = h.tg.messagesTo(CHATS.shared).length;
+    const groupBefore = teamMessages(h).length;
     const batch = await h.app.runBatch();
     expect(batch).toMatchObject({ withdrawals: 0, superseded: 1 });
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
     const withdrawal = (await h.store.listEvents(result.caseId)).find((e) => e.kind === 'WITHDRAWN')!;
     expect(withdrawal).toMatchObject({ superseded: true, deliveryPending: false });
     expect(withdrawal.seq).not.toBeNull();
-    expect(h.tg.messagesTo(CHATS.shared)).toHaveLength(groupBefore);
+    expect(teamMessages(h)).toHaveLength(groupBefore);
     // The member sees what happened.
     await h.send(privateText(anon, `/status ${result.key}`));
     expect(h.tg.lastTextTo(anon.id)).toContain('you asked to withdraw the case, but it had already been closed.');
@@ -262,7 +258,7 @@ describe('item 6: durable pushes to named submitters', () => {
   it('keeps a failed status push pending and the batch retries it', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    await h.send(groupCallback(reviewer, CHATS.shared, `r:seen:${result.caseId}`));
+    await press(h, reviewer, 'seen', result.caseId);
     const pushTexts = () => h.tg.textsTo(alice.id).filter((t) => t.startsWith('Update on your case'));
     expect(pushTexts()).toEqual([]);
     const [event] = await h.store.listEvents(result.caseId);
@@ -295,70 +291,109 @@ describe('item 6: durable pushes to named submitters', () => {
   });
 });
 
-describe('item 7: a department moved to another chat', () => {
-  function moveItDepartment(): void {
-    const it = h.routing.departments.find((d) => d.key === 'IT')!;
-    it.chatId = NEW_IT_CHAT;
-    delete it.topicId;
+describe('item 7: the team topic moved, reviewers changed', () => {
+  function moveTeamTopic(): void {
+    h.routing.team = { chatId: NEW_TEAM_CHAT, topicId: NEW_TEAM_TOPIC };
   }
 
-  it('posts a fresh card in the new chat for a named addition and stops using the old one', async () => {
+  it('posts a fresh card in the new topic for a named addition and stops using the old one', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    const oldCount = h.tg.messagesTo(CHATS.shared).length;
-    moveItDepartment();
+    const oldCount = teamMessages(h).length;
+    moveTeamTopic();
 
     await h.send(privateText(alice, `/status ${result.key}`));
     await h.send(privateCallback(alice, 'm:detail'));
     await h.send(privateText(alice, 'Detail after the move.'));
 
-    expect(h.tg.messagesTo(CHATS.shared)).toHaveLength(oldCount);
-    const posted = h.tg.textsTo(NEW_IT_CHAT);
-    expect(posted[0]).toContain(`${result.reference} | Idea`);
-    expect(posted[1]).toContain('Detail after the move.');
-    expect((await h.store.findCaseById(result.caseId))!.card?.chatId).toBe(NEW_IT_CHAT);
+    expect(teamMessages(h)).toHaveLength(oldCount);
+    const posted = h.tg.messagesTo(NEW_TEAM_CHAT);
+    expect(String(posted[0]!.payload.text)).toContain(`${result.reference} | Idea`);
+    expect(posted[0]!.payload.message_thread_id).toBe(NEW_TEAM_TOPIC);
+    expect(String(posted[1]!.payload.text)).toContain('Detail after the move.');
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies.map((c) => [c.chatId, c.threadId, c.messageId])).toEqual([
+      [NEW_TEAM_CHAT, NEW_TEAM_TOPIC, posted[0]!.messageId],
+    ]);
 
-    // The old card no longer accepts actions; the new chat does.
-    await h.send(groupCallback(reviewer, CHATS.shared, `r:seen:${result.caseId}`));
+    // The old card no longer accepts actions; the new topic does.
+    await h.send(groupCallback(reviewer, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC));
     expect(h.tg.calls.at(-1)!.payload.text).toBe('You are not authorized to act on this case.');
-    await h.send(groupCallback(reviewer, NEW_IT_CHAT, `r:seen:${result.caseId}`));
+    await h.send(groupCallback(reviewer, NEW_TEAM_CHAT, `r:seen:${result.caseId}`, NEW_TEAM_TOPIC));
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     const edits = h.tg.calls.filter((c) => c.method === 'editMessageText');
-    expect(edits.at(-1)!.payload.chat_id).toBe(NEW_IT_CHAT);
+    expect(edits.at(-1)!.payload.chat_id).toBe(NEW_TEAM_CHAT);
   });
 
-  it('delivers an anonymous addition from the batch to the new chat', async () => {
+  it('delivers an anonymous addition from the batch to the new topic', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
     await h.app.runBatch();
-    moveItDepartment();
+    moveTeamTopic();
     await h.send(privateText(anon, `/status ${result.key}`));
     await h.send(privateCallback(anon, 'm:detail'));
     await h.send(privateText(anon, 'Anonymous detail after the move.'));
-    const oldCount = h.tg.messagesTo(CHATS.shared).length;
+    const oldCount = teamMessages(h).length;
     await h.app.runBatch();
-    expect(h.tg.messagesTo(CHATS.shared)).toHaveLength(oldCount);
-    expect(h.tg.lastTextTo(NEW_IT_CHAT)).toContain('Anonymous detail after the move.');
+    expect(teamMessages(h)).toHaveLength(oldCount);
+    expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Anonymous detail after the move.');
   });
 
   it('reposts instead of editing when a status change follows the move', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    moveItDepartment();
+    moveTeamTopic();
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', reviewer.id, null);
-    await h.app.delivery.refreshCard(result.caseId);
+    await h.app.delivery.refreshCards(result.caseId);
     expect(h.tg.calls.filter((c) => c.method === 'editMessageText')).toEqual([]);
-    expect(h.tg.lastTextTo(NEW_IT_CHAT)).toContain('Status: Seen');
+    expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Status: Seen');
+  });
+
+  it('gives a newly added sensitive reviewer a complete copy, and stops updating a removed one', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    await h.send(privateText(alice, `/status ${result.key}`));
+    await h.send(privateCallback(alice, 'm:detail'));
+    await h.send(privateText(alice, 'Detail before the change.'));
+    const newcomer = user(7770009, 'Nodira', 'nodira_new');
+    h.routing.sensitiveReviewers = [secGen.id, chair.id, newcomer.id];
+
+    await press(h, secGen, 'seen', result.caseId);
+    const toNewcomer = h.tg.textsTo(newcomer.id);
+    expect(toNewcomer[0]).toContain(`${result.reference} | A situation involving someone`);
+    expect(toNewcomer[0]).toContain('Status: Seen');
+    expect(toNewcomer[1]).toContain('Detail before the change.');
+    const deputyCalls = h.tg.calls.filter((c) => c.payload.chat_id === deputy.id).length;
+    await press(h, chair, 'prog', result.caseId);
+    expect(h.tg.calls.filter((c) => c.payload.chat_id === deputy.id)).toHaveLength(deputyCalls);
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies.map((c) => c.chatId).sort()).toEqual([secGen.id, chair.id, newcomer.id].sort());
+    expect(teamMessages(h)).toEqual([]);
   });
 });
 
-describe('item 8: retention removes the card', () => {
+describe('item 8: retention removes every card copy', () => {
   it('deletes the stored card message before deleting the case', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    const card = (await h.store.findCaseById(result.caseId))!.card!;
-    await pressAndAnswer(CHATS.shared, 'decl', result.caseId, 'Not now.');
+    const [card] = await h.store.listCards(result.caseId);
+    await act(h, reviewer, 'decl', result.caseId, 'Not now.');
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
     expect(await h.app.runRetention()).toBe(1);
     const deletes = h.tg.calls.filter((c) => c.method === 'deleteMessage');
-    expect(deletes.map((c) => c.payload)).toEqual([{ chat_id: card.chatId, message_id: card.messageId }]);
+    expect(deletes.map((c) => c.payload)).toEqual([{ chat_id: card!.chatId, message_id: card!.messageId }]);
     expect(await h.store.findCaseById(result.caseId)).toBeNull();
+    expect(await h.store.listCards(result.caseId)).toEqual([]);
+  });
+
+  it('deletes each reviewer\'s DM copy of a sensitive case', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies).toHaveLength(3);
+    await act(h, deputy, 'decl', result.caseId, 'Resolved.');
+    h.now.value = new Date('2027-10-03T12:00:00.000Z');
+    expect(await h.app.runRetention()).toBe(1);
+    const deletes = h.tg.calls.filter((c) => c.method === 'deleteMessage').map((c) => c.payload);
+    expect(deletes.sort((a, b) => Number(a.chat_id) - Number(b.chat_id))).toEqual(
+      copies
+        .map((c) => ({ chat_id: c.chatId, message_id: c.messageId }))
+        .sort((a, b) => a.chat_id - b.chat_id),
+    );
   });
 
   it('still deletes the case when the card cannot be removed, logging name and code only', async () => {
@@ -371,9 +406,70 @@ describe('item 8: retention removes the card', () => {
     expect(h.logs.join('')).not.toContain(String(alice.id));
   });
 
-  it('states in /privacy that other copies are cleared by the chat admins', async () => {
+  it('states in /privacy that other messages are cleared by the chat admins and reviewers', async () => {
     await h.send(privateText(alice, '/privacy'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('are generally not removed by the bot; the chat admins clear them');
+    expect(h.tg.lastTextTo(alice.id)).toContain('are generally not removed by the bot; the team chat admins and the reviewers clear them');
+  });
+});
+
+describe('round 4: reviewer DM delivery failures', () => {
+  it('keeps a failed DM copy pending, retries it in the hourly batch, and sends it once', async () => {
+    h.tg.failNext('sendMessage', 403, `Forbidden: bot can't initiate conversation with a user ${deputy.id}`, deputy.id);
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    expect(cardsTo(h, secGen.id)).toHaveLength(1);
+    expect(cardsTo(h, chair.id)).toHaveLength(1);
+    expect(cardsTo(h, deputy.id)).toEqual([]);
+    const pending = (await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending);
+    expect(pending.map((c) => [c.chatId, c.messageId])).toEqual([[deputy.id, null]]);
+    expect(await h.store.countPendingDmCards()).toEqual({ cards: 1, reviewers: 1 });
+    const logs = h.logs.join('');
+    expect(logs).toContain('dm_card_failed');
+    expect(logs).not.toContain(String(deputy.id));
+
+    // A failing retry stays pending.
+    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', deputy.id);
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0 });
+    expect(cardsTo(h, deputy.id)).toEqual([]);
+
+    // The deputy starts the bot; the next batch delivers the copy.
+    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(cardsTo(h, deputy.id)).toHaveLength(1);
+    expect(String(cardsTo(h, deputy.id)[0]!.payload.text)).toContain(result.reference);
+    expect(await h.store.countPendingDmCards()).toEqual({ cards: 0, reviewers: 0 });
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0 });
+    expect(cardsTo(h, deputy.id)).toHaveLength(1);
+    expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('sends a copy once when the batch retry overlaps an immediate refresh', async () => {
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id);
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    expect(cardsTo(h, chair.id)).toEqual([]);
+    const gate = h.tg.gateNextSend(chair.id);
+    const refresh = press(h, secGen, 'seen', result.caseId);
+    await gate.started;
+    const batch = h.app.runBatch();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    gate.release();
+    await Promise.all([refresh, batch]);
+    expect(cardsTo(h, chair.id)).toHaveLength(1);
+  });
+
+  it('logs only the count of failing reviewer DMs at startup', async () => {
+    // Deputy and chair fail on the sensitive case; the chair fails again on the global one.
+    h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
+    h.tg.failNext('sendMessage', 403, 'Forbidden', chair.id);
+    h.tg.failNext('sendMessage', 403, 'Forbidden', chair.id);
+    await submitCase(h, alice, { ...person, anonymous: false });
+    await submitCase(h, alice, { ...person, route: 'global', anonymous: false });
+    expect(await h.store.countPendingDmCards()).toEqual({ cards: 3, reviewers: 2 });
+
+    const before = h.logs.length;
+    await h.app.reportPendingDms();
+    const line = h.logs.slice(before).join('');
+    expect(line).toContain('"pendingDmCards":3');
+    expect(line).toContain('"reviewersWithPendingDms":2');
+    for (const id of [secGen.id, deputy.id, chair.id, alice.id]) expect(line).not.toContain(String(id));
   });
 });
 
@@ -384,10 +480,10 @@ describe('round 3: push order and single dispatch', () => {
   it('drops a failed "Seen" push once "In progress" exists, so only the current status arrives', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    await h.send(groupCallback(reviewer, CHATS.shared, `r:seen:${result.caseId}`));
+    await press(h, reviewer, 'seen', result.caseId);
     expect(pushesTo(alice.id)).toEqual([]);
 
-    await h.send(groupCallback(reviewer, CHATS.shared, `r:prog:${result.caseId}`));
+    await press(h, reviewer, 'prog', result.caseId);
     expect(pushesTo(alice.id)).toEqual([
       `Update on your case ${result.reference}: the status is now In progress.\n\nUzSU Germany team`,
     ]);
@@ -420,15 +516,16 @@ describe('round 3: push order and single dispatch', () => {
 
   it('sends exactly once when an immediate send overlaps a batch retry', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    await h.send(groupCallback(reviewer, CHATS.shared, `r:reply:${result.caseId}`));
-    const prompt = h.tg.messagesTo(CHATS.shared).at(-1)!;
+    await press(h, reviewer, 'reply', result.caseId);
+    const prompt = teamMessages(h).at(-1)!;
 
     // The immediate push of the reply is held in flight, with its pending
     // flag still set, while the hourly batch runs.
     const gate = h.tg.gateNextSend(alice.id);
     const immediate = h.send(
-      groupText(reviewer, CHATS.shared, 'One reply only.', {
+      groupText(reviewer, CHATS.team, 'One reply only.', {
         replyTo: { messageId: prompt.messageId!, text: String(prompt.payload.text) },
+        threadId: TEAM_TOPIC,
       }),
     );
     await gate.started;

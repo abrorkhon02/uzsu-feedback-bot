@@ -1,7 +1,8 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { dbToIsoDate, isoDateToDb } from '../domain/dates';
 import type {
-  CardLocation,
+  CardCopy,
+  NewCardCopy,
   CaseEventRecord,
   CaseRecord,
   CaseStatus,
@@ -19,12 +20,31 @@ const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
 type CaseRow = Prisma.CaseGetPayload<{ include: { submitter: true } }>;
 type EventRow = Prisma.CaseEventGetPayload<object>;
+type CardRow = Prisma.CaseCardGetPayload<object>;
+
+function toCard(row: CardRow): CardCopy {
+  return {
+    id: row.id,
+    caseId: row.caseId,
+    kind: row.kind,
+    chatId: Number(row.chatId),
+    threadId: row.threadId,
+    messageId: row.messageId,
+    deliveryPending: row.deliveryPending,
+  };
+}
+
+function cardCreateData(caseId: string, copy: NewCardCopy) {
+  return {
+    id: copy.id,
+    caseId,
+    kind: copy.kind,
+    chatId: BigInt(copy.chatId),
+    threadId: copy.threadId,
+  };
+}
 
 function toCase(row: CaseRow): CaseRecord {
-  const card: CardLocation | null =
-    row.cardChatId !== null && row.cardMessageId !== null
-      ? { chatId: Number(row.cardChatId), threadId: row.cardThreadId, messageId: row.cardMessageId }
-      : null;
   return {
     id: row.id,
     reference: row.reference,
@@ -41,7 +61,6 @@ function toCase(row: CaseRow): CaseRecord {
     submittedAt: row.submittedAt,
     closedOn: row.closedOn ? dbToIsoDate(row.closedOn) : null,
     deliveryPending: row.deliveryPending,
-    card,
     submitter: row.submitter
       ? {
           telegramUserId: Number(row.submitter.telegramUserId),
@@ -288,15 +307,65 @@ export class PrismaCaseStore implements CaseStore {
     });
   }
 
-  async setCard(caseId: string, card: CardLocation): Promise<void> {
-    await this.prisma.case.update({
-      where: { id: caseId },
-      data: {
-        cardChatId: BigInt(card.chatId),
-        cardThreadId: card.threadId,
-        cardMessageId: card.messageId,
-      },
+  async releaseCase(caseId: string, copies: NewCardCopy[]): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const released = await tx.case.updateMany({
+        where: { id: caseId, deliveryPending: true },
+        data: { deliveryPending: false },
+      });
+      if (released.count !== 1) return false;
+      await tx.caseCard.createMany({ data: copies.map((c) => cardCreateData(caseId, c)) });
+      return true;
     });
+  }
+
+  async listCards(caseId: string): Promise<CardCopy[]> {
+    const rows = await this.prisma.caseCard.findMany({ where: { caseId }, orderBy: { id: 'asc' } });
+    return rows.map(toCard);
+  }
+
+  async addCards(caseId: string, copies: NewCardCopy[]): Promise<void> {
+    if (copies.length === 0) return;
+    await this.prisma.caseCard.createMany({
+      data: copies.map((c) => cardCreateData(caseId, c)),
+      skipDuplicates: true,
+    });
+  }
+
+  async removeCard(copyId: string): Promise<void> {
+    await this.prisma.caseCard.deleteMany({ where: { id: copyId } });
+  }
+
+  async markCardDelivered(copyId: string, messageId: number): Promise<boolean> {
+    const updated = await this.prisma.caseCard.updateMany({
+      where: { id: copyId, deliveryPending: true },
+      data: { deliveryPending: false, messageId },
+    });
+    return updated.count === 1;
+  }
+
+  async setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void> {
+    await this.prisma.caseCard.updateMany({
+      where: { id: copyId },
+      data: { deliveryPending: false, messageId, threadId },
+    });
+  }
+
+  async listCaseIdsWithPendingCards(): Promise<string[]> {
+    const rows = await this.prisma.caseCard.findMany({
+      where: { deliveryPending: true },
+      distinct: ['caseId'],
+      select: { caseId: true },
+    });
+    return rows.map((r) => r.caseId);
+  }
+
+  async countPendingDmCards(): Promise<{ cards: number; reviewers: number }> {
+    const rows = await this.prisma.caseCard.findMany({
+      where: { deliveryPending: true, kind: 'DM_CARD' },
+      select: { chatId: true },
+    });
+    return { cards: rows.length, reviewers: new Set(rows.map((r) => r.chatId)).size };
   }
 
   async listPendingCaseIds(): Promise<string[]> {

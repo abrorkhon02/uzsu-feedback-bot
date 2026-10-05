@@ -34,10 +34,27 @@ export interface SubmitterIdentity {
   displayName: string;
 }
 
-export interface CardLocation {
+/** TEAM_CARD: the card in the team topic. DM_CARD: one reviewer's copy. */
+export type CardKind = 'TEAM_CARD' | 'DM_CARD';
+
+/** One Telegram copy of a case card. */
+export interface CardCopy {
+  id: string;
+  caseId: string;
+  kind: CardKind;
+  /** Team chat id, or for DM_CARD the reviewer's private chat id. */
   chatId: number;
   threadId: number | null;
-  messageId: number;
+  /** Null while delivery is pending. */
+  messageId: number | null;
+  deliveryPending: boolean;
+}
+
+export interface NewCardCopy {
+  id: string;
+  kind: CardKind;
+  chatId: number;
+  threadId: number | null;
 }
 
 export interface CaseRecord {
@@ -56,8 +73,8 @@ export interface CaseRecord {
   /** Full submission time. Always null for anonymous cases. */
   submittedAt: Date | null;
   closedOn: IsoDate | null;
+  /** Not yet released to reviewers (an anonymous case until its batch). */
   deliveryPending: boolean;
-  card: CardLocation | null;
   /** Always null for anonymous cases. */
   submitter: SubmitterIdentity | null;
 }

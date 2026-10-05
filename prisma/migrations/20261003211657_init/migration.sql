@@ -13,6 +13,9 @@ CREATE TYPE "Sentiment" AS ENUM ('POSITIVE', 'NEGATIVE');
 -- CreateEnum
 CREATE TYPE "CaseEventKind" AS ENUM ('STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE', 'SUBMITTER_ADDITION', 'WITHDRAWN');
 
+-- CreateEnum
+CREATE TYPE "CardKind" AS ENUM ('TEAM_CARD', 'DM_CARD');
+
 -- CreateTable
 CREATE TABLE "cases" (
     "id" UUID NOT NULL,
@@ -26,15 +29,12 @@ CREATE TABLE "cases" (
     "status" "CaseStatus" NOT NULL DEFAULT 'RECEIVED',
     "body" TEXT NOT NULL,
     "solution" TEXT,
-    "route_key" VARCHAR(64) NOT NULL,
+    "route_key" VARCHAR(16) NOT NULL,
     "submitted_on" DATE NOT NULL,
     "submitted_at" TIMESTAMPTZ(3),
     "closed_on" DATE,
     "delivery_pending" BOOLEAN NOT NULL DEFAULT false,
     "event_seq" INTEGER NOT NULL DEFAULT 0,
-    "card_chat_id" BIGINT,
-    "card_thread_id" INTEGER,
-    "card_message_id" INTEGER,
     "submitter_id" UUID,
 
     CONSTRAINT "cases_pkey" PRIMARY KEY ("id")
@@ -71,6 +71,19 @@ CREATE TABLE "case_events" (
     CONSTRAINT "case_events_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "case_cards" (
+    "id" UUID NOT NULL,
+    "case_id" UUID NOT NULL,
+    "kind" "CardKind" NOT NULL,
+    "chat_id" BIGINT NOT NULL,
+    "thread_id" INTEGER,
+    "message_id" INTEGER,
+    "delivery_pending" BOOLEAN NOT NULL DEFAULT true,
+
+    CONSTRAINT "case_cards_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "cases_reference_key" ON "cases"("reference");
 
@@ -98,11 +111,20 @@ CREATE UNIQUE INDEX "case_events_case_id_seq_key" ON "case_events"("case_id", "s
 -- CreateIndex
 CREATE UNIQUE INDEX "case_events_case_id_pending_order_key" ON "case_events"("case_id", "pending_order");
 
+-- CreateIndex
+CREATE INDEX "case_cards_delivery_pending_idx" ON "case_cards"("delivery_pending");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "case_cards_case_id_kind_chat_id_key" ON "case_cards"("case_id", "kind", "chat_id");
+
 -- AddForeignKey
 ALTER TABLE "cases" ADD CONSTRAINT "cases_submitter_id_fkey" FOREIGN KEY ("submitter_id") REFERENCES "submitters"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "case_events" ADD CONSTRAINT "case_events_case_id_fkey" FOREIGN KEY ("case_id") REFERENCES "cases"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "case_cards" ADD CONSTRAINT "case_cards_case_id_fkey" FOREIGN KEY ("case_id") REFERENCES "cases"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- Anonymity and ordering constraints (hand-written; Prisma does not model
 -- CHECK constraints or triggers but preserves them).
@@ -175,3 +197,59 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER "case_events_anonymous_date_only"
     BEFORE INSERT OR UPDATE ON "case_events"
     FOR EACH ROW EXECUTE FUNCTION "case_events_anonymous_date_only"();
+
+-- Routing and card-copy rules (hand-written).
+
+-- IDEA and FEEDBACK go to the team topic with a department; PERSON and
+-- COMPLIANCE go to the sensitive or global reviewers, with no department.
+ALTER TABLE "cases" ADD CONSTRAINT "cases_route_matches_type" CHECK (
+    ("route_key" = 'team' AND "type" IN ('IDEA', 'FEEDBACK') AND "department" IS NOT NULL)
+    OR ("route_key" IN ('sensitive', 'global') AND "type" IN ('PERSON', 'COMPLIANCE')
+        AND "department" IS NULL AND "region" IS NULL)
+);
+
+-- A copy is pending until delivered; a delivered copy has its message id.
+ALTER TABLE "case_cards" ADD CONSTRAINT "case_cards_pending_matches_message" CHECK (
+    ("delivery_pending" AND "message_id" IS NULL)
+    OR (NOT "delivery_pending" AND "message_id" IS NOT NULL)
+);
+
+-- DM copies go to a private chat (positive id, no topic); the team copy goes
+-- to a group (negative id).
+ALTER TABLE "case_cards" ADD CONSTRAINT "case_cards_chat_matches_kind" CHECK (
+    ("kind" = 'DM_CARD' AND "chat_id" > 0 AND "thread_id" IS NULL)
+    OR ("kind" = 'TEAM_CARD' AND "chat_id" < 0)
+);
+
+-- Only the copies the route calls for, and only after the case has been
+-- released to reviewers (an anonymous case at its hourly batch):
+--   team route:              TEAM_CARD
+--   sensitive or global route: DM_CARD only; nothing reaches the team chat
+CREATE FUNCTION "case_cards_match_route"() RETURNS trigger AS $$
+DECLARE
+    case_route VARCHAR;
+    case_pending BOOLEAN;
+BEGIN
+    SELECT "route_key", "delivery_pending" INTO case_route, case_pending
+    FROM "cases" WHERE "id" = NEW."case_id";
+    IF case_route IS NULL THEN
+        RETURN NEW; -- The foreign key reports a missing case.
+    END IF;
+    IF case_pending THEN
+        RAISE EXCEPTION 'a case gets copies only once released to reviewers'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT (
+        (NEW."kind" = 'TEAM_CARD' AND case_route = 'team')
+        OR (NEW."kind" = 'DM_CARD' AND case_route IN ('sensitive', 'global'))
+    ) THEN
+        RAISE EXCEPTION 'card copy kind not allowed for this route'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "case_cards_match_route"
+    BEFORE INSERT OR UPDATE ON "case_cards"
+    FOR EACH ROW EXECUTE FUNCTION "case_cards_match_route"();

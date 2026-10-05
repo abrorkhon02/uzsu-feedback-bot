@@ -1,7 +1,20 @@
 import type { PrismaClient } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { CHATS, createHarness, submitCase, testPrisma, type Harness } from '../helpers/harness';
-import { groupCallback, groupText, privateCallback, privateMedia, privateText, user } from '../helpers/telegram';
+import {
+  CHATS,
+  PEOPLE,
+  SENSITIVE,
+  TEAM_TOPIC,
+  act,
+  cardsTo,
+  createHarness,
+  press,
+  submitCase,
+  teamMessages,
+  testPrisma,
+  type Harness,
+} from '../helpers/harness';
+import { groupText, privateCallback, privateMedia, privateText, user } from '../helpers/telegram';
 
 // The anonymity guarantee, tested end to end against PostgreSQL: after
 // anonymous submissions and every submitter action on them, no column of
@@ -9,6 +22,8 @@ import { groupCallback, groupText, privateCallback, privateMedia, privateText, u
 // name or last name, and no time of day is stored for the cases or the
 // submitter's events. The bot never sends anything to the sender's chat
 // except direct answers to the sender's own messages and button presses.
+// An anonymous case about a person reaches only the sensitive reviewers'
+// private chats, and nothing of it reaches the team chat.
 
 const PROBE_ID = 987654321987;
 const PROBE_USERNAME = 'zq_probe_anon_user';
@@ -17,7 +32,8 @@ const PROBE_LAST_NAME = 'Quaxwellington';
 const probe = user(PROBE_ID, PROBE_FIRST_NAME, PROBE_USERNAME, PROBE_LAST_NAME);
 const NEEDLES = [String(PROBE_ID), PROBE_USERNAME, PROBE_FIRST_NAME, PROBE_LAST_NAME];
 
-const reviewer = user(6660001, 'Rita', 'rita_reviewer');
+const reviewer = PEOPLE.manager;
+const { deputy, chair } = PEOPLE;
 const nora = user(5550077, 'Nora', 'nora_named');
 
 interface Column {
@@ -73,9 +89,6 @@ let prisma: PrismaClient;
 beforeEach(async () => {
   h = await createHarness();
   prisma = testPrisma();
-  for (const chat of [CHATS.operations, CHATS.infocom, CHATS.sensitive, CHATS.global]) {
-    h.tg.setMember(chat, reviewer.id, 'member');
-  }
 });
 
 afterAll(async () => {
@@ -87,12 +100,9 @@ function unpromptedCallsToProbe() {
   return h.tg.calls.filter((c) => c.payload.chat_id === PROBE_ID && c.origin !== PROBE_ID);
 }
 
-async function reviewerPrompt(chatId: number, action: string, caseId: string, text: string): Promise<void> {
-  await h.send(groupCallback(reviewer, chatId, `r:${action}:${caseId}`));
-  const prompt = h.tg.messagesTo(chatId).at(-1)!;
-  await h.send(
-    groupText(reviewer, chatId, text, { replyTo: { messageId: prompt.messageId!, text: String(prompt.payload.text) } }),
-  );
+/** Every API call aimed at the team chat that mentions a case reference. */
+function teamCallsMentioning(reference: string) {
+  return h.tg.calls.filter((c) => c.payload.chat_id === CHATS.team && JSON.stringify(c.payload).includes(reference));
 }
 
 async function withdraw(key: string): Promise<void> {
@@ -152,6 +162,13 @@ describe('anonymity guarantee', () => {
       anonymous: true,
       body: 'The newsletter arrived twice.',
     });
+    // Case D: an anonymous case about a person, for the sensitive reviewers only.
+    const caseD = await submitCase(h, probe, {
+      type: 'PERSON',
+      route: 'sensitive',
+      anonymous: true,
+      body: 'A volunteer was treated unfairly at the last event.',
+    });
     // A named control case from another member.
     const caseN = await submitCase(h, nora, {
       type: 'COMPLIANCE',
@@ -172,29 +189,54 @@ describe('anonymity guarantee', () => {
     h.tg.failNext('sendMessage', 400, `Bad Request: chat ${PROBE_ID} (${PROBE_USERNAME} ${PROBE_LAST_NAME}) not found`);
     await h.send(privateMedia(probe, 'photo'));
 
-    // First batch: A and C are posted, B is never posted.
+    // /myid answers the probe but is neither stored nor logged.
+    await h.send(privateText(probe, '/myid'));
+    expect(h.tg.lastTextTo(PROBE_ID)).toContain(`Your Telegram id is ${PROBE_ID}.`);
+
+    // Nothing anonymous reaches anyone before the batch.
+    expect(teamMessages(h)).toEqual([]);
+    for (const r of SENSITIVE) expect(cardsTo(h, r.id).filter((c) => String(c.payload.text).includes(caseD.reference))).toEqual([]);
+
+    // First batch: A and C go to the team topic, D to the three sensitive
+    // reviewers' private chats, B is never posted.
     const first = await h.app.runBatch();
-    expect(first).toMatchObject({ cards: 2, additions: 1 });
-    expect(h.tg.messagesTo(CHATS.sensitive)).toHaveLength(0);
+    expect(first).toMatchObject({ cards: 3, additions: 1 });
+    expect(teamMessages(h).every((c) => c.payload.message_thread_id === TEAM_TOPIC)).toBe(true);
+    expect(cardsTo(h, CHATS.team)).toHaveLength(2);
+    for (const r of SENSITIVE) {
+      const dm = cardsTo(h, r.id).filter((c) => String(c.payload.text).includes(caseD.reference));
+      expect(dm).toHaveLength(1);
+      for (const needle of NEEDLES) expect(String(dm[0]!.payload.text)).not.toContain(needle);
+    }
     expect((await h.store.findCaseById(caseB.caseId))!.status).toBe('WITHDRAWN');
 
     // Reviewer actions: Seen, a public reply and an internal note on A;
     // closure of C with a result.
-    await h.send(groupCallback(reviewer, CHATS.operations, `r:seen:${caseA.caseId}`));
-    await reviewerPrompt(CHATS.operations, 'reply', caseA.caseId, 'Thanks, we will look at the deadline.');
-    await reviewerPrompt(CHATS.operations, 'note', caseA.caseId, 'Ask the Bayern lead.');
-    await reviewerPrompt(CHATS.infocom, 'impl', caseC.caseId, 'Duplicate sending fixed.');
+    await press(h, reviewer, 'seen', caseA.caseId);
+    await act(h, reviewer, 'reply', caseA.caseId, 'Thanks, we will look at the deadline.');
+    await act(h, reviewer, 'note', caseA.caseId, 'Ask the Bayern lead.');
+    await act(h, reviewer, 'impl', caseC.caseId, 'Duplicate sending fixed.');
     expect((await h.store.findCaseById(caseC.caseId))!.status).toBe('IMPLEMENTED');
 
+    // Case D: a sensitive reviewer acts in her private chat; the probe adds
+    // detail, delivered to the reviewers' private chats at the next batch.
+    await press(h, deputy, 'seen', caseD.caseId);
+    await act(h, deputy, 'note', caseD.caseId, 'Talk to the event lead.');
+    await h.send(privateText(probe, `/status ${caseD.key}`));
+    await h.send(privateCallback(probe, 'm:detail'));
+    await h.send(privateText(probe, 'It was the second evening.'));
+
     // A failed push to the named control member, retried by the batch.
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    await h.send(groupCallback(reviewer, CHATS.global, `r:seen:${caseN.caseId}`));
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', nora.id);
+    await press(h, chair, 'seen', caseN.caseId);
     expect(await h.store.listPushPending()).toHaveLength(1);
 
     // Case A is withdrawn after delivery; the second batch applies it.
     await withdraw(caseA.key);
     const second = await h.app.runBatch();
-    expect(second).toMatchObject({ withdrawals: 1, pushes: 1 });
+    expect(second).toMatchObject({ withdrawals: 1, pushes: 1, additions: 1 });
+    for (const r of SENSITIVE) expect(h.tg.textsTo(r.id).join('\n')).toContain('It was the second evening.');
+    await act(h, deputy, 'decl', caseD.caseId, 'Resolved in a conversation.');
     expect((await h.store.findCaseById(caseA.caseId))!.status).toBe('WITHDRAWN');
     expect(h.tg.textsTo(nora.id).some((t) => t.startsWith('Update on your case'))).toBe(true);
 
@@ -213,12 +255,19 @@ describe('anonymity guarantee', () => {
     const types = new Set(columns.map((c) => c.data_type));
     for (const t of ['text', 'character varying', 'bigint']) expect(types.has(t)).toBe(true);
     expect(new Set(columns.map((c) => c.table_name))).toEqual(
-      new Set(['_prisma_migrations', 'case_events', 'cases', 'submitters']),
+      new Set(['_prisma_migrations', 'case_cards', 'case_events', 'cases', 'submitters']),
     );
     expect(hits).toEqual([]);
 
+    // The team chat never received anything of the person cases.
+    for (const ref of [caseB.reference, caseD.reference]) expect(teamCallsMentioning(ref)).toEqual([]);
+    expect(teamCallsMentioning('A volunteer was treated unfairly')).toEqual([]);
+    expect(teamCallsMentioning('It was the second evening.')).toEqual([]);
+    const dCopies = await h.store.listCards(caseD.caseId);
+    expect(dCopies.map((c) => [c.kind, c.chatId]).sort()).toEqual(SENSITIVE.map((r) => ['DM_CARD', r.id]).sort());
+
     // No time of day for the anonymous cases or the submitter's events.
-    for (const id of [caseA.caseId, caseB.caseId]) await assertNoTimeOfDay(id, columns);
+    for (const id of [caseA.caseId, caseB.caseId, caseD.caseId]) await assertNoTimeOfDay(id, columns);
     const caseCRow = await prisma.$queryRaw<{ submitted_at: Date | null; submitter_id: string | null }[]>`
       SELECT submitted_at, submitter_id FROM cases WHERE id = ${caseC.caseId}::uuid`;
     expect(caseCRow).toEqual([{ submitted_at: null, submitter_id: null }]);
@@ -241,11 +290,12 @@ describe('anonymity guarantee', () => {
       expect(Number(event.actor_reviewer_id)).toBe(reviewer.id);
     }
 
-    // Retention a year later removes the closed anonymous cases and their cards.
+    // Retention a year later removes the closed anonymous cases and every
+    // card copy: two in the team topic, three in reviewers' private chats.
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
-    expect(await h.app.runRetention()).toBe(3);
-    expect(h.tg.calls.filter((c) => c.method === 'deleteMessage')).toHaveLength(2);
-    for (const id of [caseA.caseId, caseB.caseId, caseC.caseId]) expect(await h.store.findCaseById(id)).toBeNull();
+    expect(await h.app.runRetention()).toBe(4);
+    expect(h.tg.calls.filter((c) => c.method === 'deleteMessage')).toHaveLength(5);
+    for (const id of [caseA.caseId, caseB.caseId, caseC.caseId, caseD.caseId]) expect(await h.store.findCaseById(id)).toBeNull();
     expect(await h.store.findCaseById(caseN.caseId)).not.toBeNull();
     expect((await scanDatabase(prisma)).hits).toEqual([]);
     expect(unpromptedCallsToProbe()).toEqual([]);
@@ -282,8 +332,7 @@ describe('anonymity guarantee', () => {
     const result = await h.store.listPendingCaseIds();
     expect(result).toEqual([]);
     const caseId = (await prisma.case.findFirstOrThrow()).id;
-    h.tg.setMember(CHATS.sensitive, reviewer.id, 'member');
-    await h.send(groupCallback(reviewer, CHATS.sensitive, `r:seen:${caseId}`));
+    await press(h, deputy, 'seen', caseId);
     expect(unpromptedCallsToProbe()).toHaveLength(1);
 
     // The bot still never logs identities for named cases.
@@ -301,8 +350,14 @@ describe('anonymity guarantee', () => {
       body: 'Receipts are missing for the last event.',
     });
     await h.app.runBatch();
-    await h.send(groupText(reviewer, CHATS.sensitive, `/case ${result.reference}`));
-    const groupTexts = h.tg.textsTo(CHATS.sensitive).join('\n');
-    for (const needle of NEEDLES) expect(groupTexts).not.toContain(needle);
+    await h.send(privateText(deputy, `/case ${result.reference}`));
+    await h.send(groupText(reviewer, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    for (const r of SENSITIVE) {
+      const texts = h.tg.textsTo(r.id).join('\n');
+      expect(texts).toContain(result.reference);
+      for (const needle of NEEDLES) expect(texts).not.toContain(needle);
+    }
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    expect(teamCallsMentioning('Receipts are missing')).toEqual([]);
   });
 });

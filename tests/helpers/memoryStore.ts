@@ -1,5 +1,6 @@
 import type {
-  CardLocation,
+  CardCopy,
+  NewCardCopy,
   CaseEventRecord,
   CaseRecord,
   CaseStatus,
@@ -22,6 +23,7 @@ type Row = CaseRecord & { eventSeq: number; accessKeyHash: string };
 export class MemoryCaseStore implements CaseStore {
   readonly cases = new Map<string, Row>();
   readonly events = new Map<string, CaseEventRecord>();
+  readonly cards = new Map<string, CardCopy>();
   /** Makes the next insertCase fail, to exercise error paths. */
   failNextInsert = false;
 
@@ -45,12 +47,19 @@ export class MemoryCaseStore implements CaseStore {
       if (row.accessKeyHash === data.accessKeyHash) return Promise.reject(new Error('unique access key'));
     }
     const { submitter, accessKeyHash, ...rest } = data;
+    const teamRoute = data.routeKey === 'team';
+    if (
+      teamRoute !== (data.type === 'IDEA' || data.type === 'FEEDBACK') ||
+      teamRoute !== (data.department !== null) ||
+      (!teamRoute && (!['sensitive', 'global'].includes(data.routeKey) || data.region !== null))
+    ) {
+      return Promise.reject(new Error('cases_route_matches_type'));
+    }
     const record: Row = {
       ...rest,
       accessKeyHash,
       status: 'RECEIVED',
       closedOn: null,
-      card: null,
       submitter: submitter
         ? {
             telegramUserId: submitter.telegramUserId,
@@ -175,10 +184,84 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve('superseded');
   }
 
-  setCard(caseId: string, card: CardLocation): Promise<void> {
+  private checkCard(caseId: string, copy: { kind: string; chatId: number; threadId: number | null }): void {
     const row = this.cases.get(caseId);
-    if (row) row.card = { ...card };
+    if (!row) throw new Error('case not found');
+    if (row.deliveryPending) throw new Error('a case gets copies only once released to reviewers');
+    const allowed =
+      (copy.kind === 'TEAM_CARD' && row.routeKey === 'team' && copy.chatId < 0) ||
+      (copy.kind === 'DM_CARD' && ['sensitive', 'global'].includes(row.routeKey) && copy.chatId > 0 && copy.threadId === null);
+    if (!allowed) throw new Error('card copy kind not allowed for this route');
+  }
+
+  private insertCards(caseId: string, copies: NewCardCopy[]): void {
+    for (const copy of copies) {
+      this.checkCard(caseId, copy);
+      const duplicate = [...this.cards.values()].some(
+        (c) => c.caseId === caseId && c.kind === copy.kind && c.chatId === copy.chatId,
+      );
+      if (duplicate) continue;
+      this.cards.set(copy.id, { ...copy, caseId, messageId: null, deliveryPending: true });
+    }
+  }
+
+  releaseCase(caseId: string, copies: NewCardCopy[]): Promise<boolean> {
+    const row = this.cases.get(caseId);
+    if (!row?.deliveryPending) return Promise.resolve(false);
+    row.deliveryPending = false;
+    try {
+      this.insertCards(caseId, copies);
+    } catch (error) {
+      row.deliveryPending = true;
+      return Promise.reject(error instanceof Error ? error : new Error('release failed'));
+    }
+    return Promise.resolve(true);
+  }
+
+  listCards(caseId: string): Promise<CardCopy[]> {
+    return Promise.resolve(
+      [...this.cards.values()]
+        .filter((c) => c.caseId === caseId)
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
+        .map((c) => ({ ...c })),
+    );
+  }
+
+  addCards(caseId: string, copies: NewCardCopy[]): Promise<void> {
+    try {
+      this.insertCards(caseId, copies);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error('add failed'));
+    }
+  }
+
+  removeCard(copyId: string): Promise<void> {
+    this.cards.delete(copyId);
     return Promise.resolve();
+  }
+
+  markCardDelivered(copyId: string, messageId: number): Promise<boolean> {
+    const copy = this.cards.get(copyId);
+    if (!copy?.deliveryPending) return Promise.resolve(false);
+    copy.deliveryPending = false;
+    copy.messageId = messageId;
+    return Promise.resolve(true);
+  }
+
+  setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void> {
+    const copy = this.cards.get(copyId);
+    if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false });
+    return Promise.resolve();
+  }
+
+  listCaseIdsWithPendingCards(): Promise<string[]> {
+    return Promise.resolve([...new Set([...this.cards.values()].filter((c) => c.deliveryPending).map((c) => c.caseId))]);
+  }
+
+  countPendingDmCards(): Promise<{ cards: number; reviewers: number }> {
+    const pending = [...this.cards.values()].filter((c) => c.deliveryPending && c.kind === 'DM_CARD');
+    return Promise.resolve({ cards: pending.length, reviewers: new Set(pending.map((c) => c.chatId)).size });
   }
 
   listPendingCaseIds(): Promise<string[]> {
@@ -241,6 +324,9 @@ export class MemoryCaseStore implements CaseStore {
       this.cases.delete(row.id);
       for (const event of [...this.events.values()]) {
         if (event.caseId === row.id) this.events.delete(event.id);
+      }
+      for (const card of [...this.cards.values()]) {
+        if (card.caseId === row.id) this.cards.delete(card.id);
       }
     }
     return Promise.resolve(doomed.length);

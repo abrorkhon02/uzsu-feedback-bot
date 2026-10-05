@@ -1,14 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  ConfigError,
-  chatOwnsRoute,
-  loadRouting,
-  parseEnv,
-  parseRouting,
-  resolveRoute,
-} from '../../src/config';
+import { ConfigError, allowedActors, dmRecipients, loadRouting, parseEnv, parseRouting } from '../../src/config';
 
 const examplePath = resolve(__dirname, '../../config/routing.example.json');
 
@@ -21,17 +14,25 @@ describe('routing config', () => {
     const routing = loadRouting(examplePath);
     expect(routing.departments.map((d) => d.key)).toEqual(['OPERATIONS', 'INFOCOM', 'FINANCE', 'IT', 'GENERAL']);
     expect(routing.departments[0]!.regions).toEqual(['Bayern', 'Hamburg-SH', 'Hessen', 'Berlin', 'Other']);
+    expect(routing.sensitiveReviewers).toHaveLength(3);
   });
 
-  it('resolves route keys to the current chat and topic', () => {
+  it('maps each route to its allowlist and DM recipients', () => {
     const routing = loadRouting(examplePath);
-    const it = routing.departments.find((d) => d.key === 'IT')!;
-    expect(resolveRoute(routing, 'dept:IT')).toEqual({ chatId: it.chatId, topicId: it.topicId });
-    expect(resolveRoute(routing, 'sensitive')).toEqual(routing.sensitive);
-    expect(resolveRoute(routing, 'global')).toEqual(routing.global);
-    expect(resolveRoute(routing, 'dept:UNKNOWN')).toBeUndefined();
-    expect(chatOwnsRoute(routing, 'sensitive', routing.sensitive.chatId)).toBe(true);
-    expect(chatOwnsRoute(routing, 'sensitive', it.chatId)).toBe(false);
+    expect(allowedActors(routing, 'team')).toEqual(routing.managers);
+    expect(allowedActors(routing, 'sensitive')).toEqual(routing.sensitiveReviewers);
+    expect(allowedActors(routing, 'global')).toEqual(routing.globalReviewers);
+    expect(allowedActors(routing, 'dept:IT')).toEqual([]);
+    expect(dmRecipients(routing, 'team')).toEqual([]);
+    expect(dmRecipients(routing, 'sensitive')).toEqual(routing.sensitiveReviewers);
+    expect(dmRecipients(routing, 'global')).toEqual(routing.globalReviewers);
+  });
+
+  it('allows one person in both reviewer lists', () => {
+    const config = example();
+    const chair = (config.globalReviewers as number[])[0]!;
+    expect((config.sensitiveReviewers as number[]).includes(chair)).toBe(true);
+    expect(() => parseRouting(config)).not.toThrow();
   });
 
   it('rejects a missing or malformed file without echoing content', () => {
@@ -40,36 +41,30 @@ describe('routing config', () => {
 
   it.each([
     ['unknown top-level field', (c: Record<string, unknown>) => ({ ...c, extra: true })],
-    ['positive chat id', (c: Record<string, unknown>) => ({ ...c, global: { chatId: 12345 } })],
-    ['missing sensitive route', (c: Record<string, unknown>) => ({ ...c, sensitive: undefined })],
+    ['a positive team chat id', (c: Record<string, unknown>) => ({ ...c, team: { chatId: 12345 } })],
+    ['a missing team', (c: Record<string, unknown>) => ({ ...c, team: undefined })],
+    ['a non-integer topic id', (c: Record<string, unknown>) => ({ ...c, team: { chatId: -100999, topicId: 1.5 } })],
+    ['empty managers', (c: Record<string, unknown>) => ({ ...c, managers: [] })],
+    ['empty sensitiveReviewers', (c: Record<string, unknown>) => ({ ...c, sensitiveReviewers: [] })],
+    ['empty globalReviewers', (c: Record<string, unknown>) => ({ ...c, globalReviewers: [] })],
+    ['a missing reviewer list', (c: Record<string, unknown>) => ({ ...c, globalReviewers: undefined })],
+    ['a group id as a reviewer', (c: Record<string, unknown>) => ({ ...c, sensitiveReviewers: [-100123] })],
+    ['a repeated id in one list', (c: Record<string, unknown>) => ({ ...c, managers: [1, 1] })],
+    ['a chat id on a department', (c: Record<string, unknown>) => {
+      const departments = c.departments as Record<string, unknown>[];
+      return { ...c, departments: [{ ...departments[0], chatId: -100123 }, ...departments.slice(1)] };
+    }],
     ['missing privacy contact', (c: Record<string, unknown>) => ({ ...c, privacyContact: '' })],
     ['no departments', (c: Record<string, unknown>) => ({ ...c, departments: [] })],
-    [
-      'duplicate department key',
-      (c: Record<string, unknown>) => {
-        const departments = c.departments as Record<string, unknown>[];
-        return { ...c, departments: [...departments, { ...departments[1] }] };
-      },
-    ],
-    [
-      'lower-case department key',
-      (c: Record<string, unknown>) => {
-        const departments = c.departments as Record<string, unknown>[];
-        return { ...c, departments: [{ ...departments[0], key: 'ops' }, ...departments.slice(1)] };
-      },
-    ],
-    [
-      'sensitive chat shared with a department',
-      (c: Record<string, unknown>) => {
-        const departments = c.departments as { chatId: number }[];
-        return { ...c, sensitive: { chatId: departments[0]!.chatId } };
-      },
-    ],
-    [
-      'global chat equal to sensitive chat',
-      (c: Record<string, unknown>) => ({ ...c, global: c.sensitive }),
-    ],
-    ['non-integer topic id', (c: Record<string, unknown>) => ({ ...c, global: { chatId: -100999, topicId: 1.5 } })],
+    ['duplicate department key', (c: Record<string, unknown>) => {
+      const departments = c.departments as Record<string, unknown>[];
+      return { ...c, departments: [...departments, { ...departments[1] }] };
+    }],
+    ['lower-case department key', (c: Record<string, unknown>) => {
+      const departments = c.departments as Record<string, unknown>[];
+      return { ...c, departments: [{ ...departments[0], key: 'ops' }, ...departments.slice(1)] };
+    }],
+    ['the old per-department routing', (c: Record<string, unknown>) => ({ ...c, sensitive: { chatId: -100123 } })],
   ])('rejects %s', (_label, mutate) => {
     expect(() => parseRouting(mutate(example()))).toThrow(ConfigError);
   });

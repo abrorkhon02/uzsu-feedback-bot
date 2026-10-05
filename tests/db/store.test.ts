@@ -15,7 +15,7 @@ const draft: CaseDraftInput = {
   sentiment: 'POSITIVE',
   body: 'Nice website.',
   solution: null,
-  routeKey: 'dept:IT',
+  routeKey: 'team',
 };
 
 const named = { telegramUserId: 5550001, chatId: 5550001, username: 'alice', displayName: 'Alice' };
@@ -44,8 +44,8 @@ describe('database constraints', () => {
   it('rejects an anonymous case with a submission time or a submitter', async () => {
     const insert = (submittedAt: string | null) =>
       prisma.$executeRawUnsafe(
-        `INSERT INTO cases (id, reference, access_key_hash, anonymous, type, body, route_key, submitted_on, submitted_at)
-         VALUES ($1::uuid, 'UZ-TEST', repeat('a', 64), true, 'IDEA', 'x', 'dept:IT', '2026-10-03', $2::timestamptz)`,
+        `INSERT INTO cases (id, reference, access_key_hash, anonymous, type, department, body, route_key, submitted_on, submitted_at)
+         VALUES ($1::uuid, 'UZ-TEST', repeat('a', 64), true, 'IDEA', 'IT', 'x', 'team', '2026-10-03', $2::timestamptz)`,
         newId(),
         submittedAt,
       );
@@ -68,6 +68,124 @@ describe('database constraints', () => {
     await expect(insert('2026-10-03T12:00:00Z', null)).rejects.toThrow(/time of day/);
     await expect(insert(null, 777)).rejects.toThrow(/case_events_actor_matches_kind/);
     await expect(insert(null, null)).resolves.toBe(1);
+  });
+});
+
+describe('routing and card copy constraints', () => {
+  const insertCase = (type: string, route: string, department: string | null, region: string | null = null) =>
+    prisma.$executeRawUnsafe(
+      `INSERT INTO cases (id, reference, access_key_hash, anonymous, type, department, region, body, route_key, submitted_on)
+       VALUES ($1::uuid, 'UZ-' || substr(md5(random()::text), 1, 4), md5(random()::text) || md5(random()::text), true,
+               $2::"CaseType", $3, $4, 'x', $5, '2026-10-03')`,
+      newId(),
+      type,
+      department,
+      region,
+      route,
+    );
+
+  it('ties the route to the case type', async () => {
+    await expect(insertCase('IDEA', 'team', 'IT')).resolves.toBe(1);
+    await expect(insertCase('FEEDBACK', 'team', 'OPERATIONS', 'Bayern')).resolves.toBe(1);
+    await expect(insertCase('PERSON', 'sensitive', null)).resolves.toBe(1);
+    await expect(insertCase('COMPLIANCE', 'global', null)).resolves.toBe(1);
+    await expect(insertCase('IDEA', 'team', null)).rejects.toThrow(/cases_route_matches_type/);
+    await expect(insertCase('PERSON', 'team', 'IT')).rejects.toThrow(/cases_route_matches_type/);
+    await expect(insertCase('COMPLIANCE', 'team', 'GENERAL')).rejects.toThrow(/cases_route_matches_type/);
+    await expect(insertCase('IDEA', 'sensitive', null)).rejects.toThrow(/cases_route_matches_type/);
+    await expect(insertCase('PERSON', 'sensitive', 'IT')).rejects.toThrow(/cases_route_matches_type/);
+    await expect(insertCase('PERSON', 'global', null, 'Bayern')).rejects.toThrow(/cases_route_matches_type/);
+  });
+
+  const sensitiveDraft: CaseDraftInput = { ...draft, type: 'PERSON', department: null, sentiment: null, routeKey: 'sensitive' };
+  const globalDraft: CaseDraftInput = { ...draft, type: 'COMPLIANCE', department: null, sentiment: null, routeKey: 'global' };
+
+  /** A named case released to reviewers without copies yet. */
+  async function released(input: CaseDraftInput) {
+    const { record } = await service().createCase(input, named);
+    expect(await store.releaseCase(record.id, [])).toBe(true);
+    return record;
+  }
+
+  const insertCard = (
+    caseId: string,
+    kind: 'TEAM_CARD' | 'DM_CARD',
+    chatId: number,
+    fields: { threadId?: number | null; messageId?: number | null; pending?: boolean } = {},
+  ) =>
+    prisma.$executeRawUnsafe(
+      `INSERT INTO case_cards (id, case_id, kind, chat_id, thread_id, message_id, delivery_pending)
+       VALUES ($1::uuid, $2::uuid, $3::"CardKind", $4, $5, $6, $7)`,
+      newId(),
+      caseId,
+      kind,
+      chatId,
+      fields.threadId ?? null,
+      fields.messageId ?? null,
+      fields.pending ?? true,
+    );
+
+  it('allows only the copies the route calls for: no team copy for a person or compliance case', async () => {
+    const team = await released(draft);
+    const sensitive = await released(sensitiveDraft);
+    const global = await released(globalDraft);
+    await expect(insertCard(team.id, 'TEAM_CARD', -1001, { threadId: 7 })).resolves.toBe(1);
+    await expect(insertCard(team.id, 'DM_CARD', 7770001)).rejects.toThrow(/card copy kind not allowed for this route/);
+    for (const record of [sensitive, global]) {
+      await expect(insertCard(record.id, 'DM_CARD', 7770003)).resolves.toBe(1);
+      await expect(insertCard(record.id, 'TEAM_CARD', -1001, { threadId: 7 })).rejects.toThrow(
+        /card copy kind not allowed for this route/,
+      );
+    }
+    // Moving an existing copy to the other kind is refused too.
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE case_cards SET kind = 'TEAM_CARD', chat_id = -1001 WHERE case_id = $1::uuid`,
+        sensitive.id,
+      ),
+    ).rejects.toThrow(/card copy kind not allowed for this route/);
+  });
+
+  it('gives an anonymous case no copies before its release', async () => {
+    const pending = (await service().createCase(draft, null)).record;
+    await expect(insertCard(pending.id, 'TEAM_CARD', -1001)).rejects.toThrow(/only once released/);
+    await expect(store.releaseCase(pending.id, [{ id: newId(), kind: 'TEAM_CARD', chatId: -1001, threadId: 7 }])).resolves.toBe(true);
+    await expect(store.releaseCase(pending.id, [{ id: newId(), kind: 'TEAM_CARD', chatId: -1001, threadId: 7 }])).resolves.toBe(false);
+    expect(await store.listCards(pending.id)).toHaveLength(1);
+  });
+
+  it('checks the chat type and the pending state of a copy', async () => {
+    const sensitive = await released(sensitiveDraft);
+    const team = await released(draft);
+    await expect(insertCard(sensitive.id, 'DM_CARD', -1001)).rejects.toThrow(/case_cards_chat_matches_kind/);
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001, { threadId: 3 })).rejects.toThrow(/case_cards_chat_matches_kind/);
+    await expect(insertCard(team.id, 'TEAM_CARD', 6660001)).rejects.toThrow(/case_cards_chat_matches_kind/);
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001, { pending: false })).rejects.toThrow(
+      /case_cards_pending_matches_message/,
+    );
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001, { messageId: 5 })).rejects.toThrow(
+      /case_cards_pending_matches_message/,
+    );
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001)).resolves.toBe(1);
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001)).rejects.toThrow(/case_cards_case_id_kind_chat_id_key|23505/);
+  });
+
+  it('marks a copy delivered only once and counts failing DMs without ids', async () => {
+    const sensitive = await released(sensitiveDraft);
+    await store.addCards(sensitive.id, [
+      { id: newId(), kind: 'DM_CARD', chatId: 7770001, threadId: null },
+      { id: newId(), kind: 'DM_CARD', chatId: 7770002, threadId: null },
+    ]);
+    expect(await store.countPendingDmCards()).toEqual({ cards: 2, reviewers: 2 });
+    expect(await store.listCaseIdsWithPendingCards()).toEqual([sensitive.id]);
+    const [first] = await store.listCards(sensitive.id);
+    expect(await store.markCardDelivered(first!.id, 41)).toBe(true);
+    expect(await store.markCardDelivered(first!.id, 42)).toBe(false);
+    expect((await store.listCards(sensitive.id)).find((c) => c.id === first!.id)).toMatchObject({
+      messageId: 41,
+      deliveryPending: false,
+    });
+    expect(await store.countPendingDmCards()).toEqual({ cards: 1, reviewers: 1 });
   });
 });
 
