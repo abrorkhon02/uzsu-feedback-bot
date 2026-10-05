@@ -48,6 +48,13 @@ export interface ReviewerFlow {
   purgePrompts: () => Promise<number>;
 }
 
+/** A saved prompt and answer kept until the card in their chat shows the change. */
+interface DeferredCleanup {
+  caseId: string;
+  chatId: number;
+  messageIds: number[];
+}
+
 function failureText(reason: ReviewerFailure): string {
   switch (reason) {
     case 'missing':
@@ -72,8 +79,10 @@ function failureText(reason: ReviewerFailure): string {
  * The same rule covers button presses, forced-reply answers and /case.
  *
  * The chats stay clean: a prompt and the reviewer's answer are deleted once
- * the answer is captured (when the bot may delete them), an expired prompt
- * is deleted, and the card itself confirms what happened. Short hints
+ * the answer is saved and the card in that chat shows it (when the bot may
+ * delete them), an expired prompt is deleted, and the card itself confirms
+ * what happened. If Telegram refuses the card edit, the prompt and the
+ * answer stay until the hourly batch brings the card up to date. Short hints
  * delete themselves after HINT_TTL_MS.
  */
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
@@ -85,6 +94,9 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   // Forced-reply prompts awaiting text, keyed by "<chatId>:<messageId>".
   // Held in memory only; after a restart the button is pressed again.
   const prompts = new Map<string, PendingPrompt>();
+  // Prompts and answers whose card edit Telegram refused. They stay in the
+  // chat until the batch brings that card up to date (memory only).
+  const deferred: DeferredCleanup[] = [];
 
   /** Deletes a message, silently: the bot may lack the right or the 48-hour window. */
   async function quietDelete(chatId: number, messageId: number): Promise<void> {
@@ -94,6 +106,15 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       // Without delete rights the message stays; nothing else changes.
     }
   }
+
+  delivery.onCardRefreshed((caseId, chatId) => {
+    for (let i = deferred.length - 1; i >= 0; i -= 1) {
+      const item = deferred[i]!;
+      if (item.caseId !== caseId || item.chatId !== chatId) continue;
+      deferred.splice(i, 1);
+      for (const messageId of item.messageIds) void quietDelete(item.chatId, messageId);
+    }
+  });
 
   async function purgePrompts(): Promise<number> {
     const t = now();
@@ -140,15 +161,15 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     caseId: string,
     target: ReviewerTargetStatus,
     text: string | null,
-  ): Promise<{ ok: true } | { ok: false; message: string }> {
+  ): Promise<{ ok: true; cardCurrent: boolean } | { ok: false; message: string }> {
     const result = await cases.reviewerSetStatus(caseId, target, actor(ctx), text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
     // Every copy shows the new status; other reviewers' DM copies also get
     // a short notice, since an edit alone does not notify them.
-    await delivery.refreshCards(caseId);
+    const refresh = await delivery.refreshCards(caseId);
     await delivery.postEvent(caseId, result.event.id, { excludeChatId: ctx.chat!.id });
     await delivery.dispatchPushes(result.record.id);
-    return { ok: true };
+    return { ok: true, cardCurrent: !refresh.failedChatIds.includes(ctx.chat!.id) };
   }
 
   composer.callbackQuery(CALLBACK, async (ctx) => {
@@ -163,7 +184,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     if (action === 'seen' || action === 'prog') {
       const outcome = await applyStatus(ctx, caseId, REVIEWER_ACTIONS[action], null);
       await ctx.answerCallbackQuery({
-        text: outcome.ok ? reviewer.statusSet(REVIEWER_ACTIONS[action]) : outcome.message,
+        text: !outcome.ok
+          ? outcome.message
+          : outcome.cardCurrent
+            ? reviewer.statusSet(REVIEWER_ACTIONS[action])
+            : reviewer.cardBehind,
       });
       return;
     }
@@ -273,9 +298,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
 
     let failure: string | null = null;
+    let cardCurrent = true;
     if (prompt.action === 'impl' || prompt.action === 'decl') {
       const outcome = await applyStatus(ctx, record.id, REVIEWER_ACTIONS[prompt.action], text);
       if (!outcome.ok) failure = outcome.message;
+      else cardCurrent = outcome.cardCurrent;
     } else {
       const kind = prompt.action === 'reply' ? 'PUBLIC_REPLY' : 'INTERNAL_NOTE';
       const result = await cases.reviewerReply(record.id, actor(ctx), text, kind);
@@ -283,18 +310,28 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         failure = reviewer.caseMissing;
       } else {
         // The card records the reply or note; other reviewers get a notice.
-        await delivery.refreshCards(record.id);
+        const refresh = await delivery.refreshCards(record.id);
+        cardCurrent = !refresh.failedChatIds.includes(ctx.chat.id);
         await delivery.postEvent(record.id, result.event.id, { excludeChatId: ctx.chat.id });
         if (kind === 'PUBLIC_REPLY') await delivery.dispatchPushes(result.record.id);
       }
     }
-    // The prompt and the answer are done with; the card is the record.
+    // The answer is saved (or refused), so the prompt no longer accepts one.
     prompts.delete(key);
-    await quietDelete(prompt.chatId, prompt.messageId);
     if (failure) {
+      await quietDelete(prompt.chatId, prompt.messageId);
       await hint(ctx, failure);
       return;
     }
+    if (!cardCurrent) {
+      // The card does not show the answer yet: the prompt and the answer stay
+      // as the visible record until the batch updates the card.
+      deferred.push({ caseId: record.id, chatId: ctx.chat.id, messageIds: [prompt.messageId, ctx.message.message_id] });
+      await hint(ctx, reviewer.cardBehind);
+      return;
+    }
+    // The card is the record; the prompt and the answer are done with.
+    await quietDelete(prompt.chatId, prompt.messageId);
     await quietDelete(ctx.chat.id, ctx.message.message_id);
   });
 

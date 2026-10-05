@@ -21,8 +21,7 @@ import { groupText, plainText, privateCallback, privateText, user } from '../hel
 const alice = user(5550001, 'Alice', 'alice_member');
 const { manager, outsider } = PEOPLE;
 const MENU = ['📝 New case', '🔍 Check a case', '🔒 Privacy'];
-const TEAM_HINT =
-  'Visible to the UzSU Germany leadership team. For something about a specific person, choose Working with someone instead.';
+const TEAM_HINT = 'Seen by the leadership team. About a specific person? Go Back and choose Working with someone.';
 
 let h: Harness;
 beforeEach(async () => {
@@ -52,11 +51,11 @@ describe('round 7: the builder edits one message', () => {
     await h.send(privateText(alice, '/start'));
     const builder = h.tg.messagesTo(alice.id)[0]!.messageId!;
     await tap(h, alice, 'm:type:IDEA');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Step 2 of 6\nWhich department is it about?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Step 2 of 6\nWhich part of UzSU Germany is it about?');
     await tap(h, alice, 'm:dept:IT');
     expect(h.tg.lastShownTo(alice.id)).toContain('Step 3 of 6');
     await tap(h, alice, 'm:id:named');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Step 4 of 6\nDescribe the problem your idea solves.');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Step 4 of 6\nWhat problem did you notice?');
 
     // No new message so far: every step edited the /start message.
     expect(h.tg.messagesTo(alice.id)).toHaveLength(1);
@@ -91,11 +90,11 @@ describe('round 7: the builder edits one message', () => {
     await tap(h, alice, 'm:type:FEEDBACK');
     await tap(h, alice, 'm:dept:OPERATIONS');
     await tap(h, alice, 'm:region:3');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Send it with your name, or anonymously?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('How do you want to send it?');
     await tap(h, alice, 'm:back');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Which region?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Which region? Choose Other if it is about all of Germany or online.');
     await tap(h, alice, 'm:back');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Which department is it about?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Which part of UzSU Germany is it about?');
     await tap(h, alice, 'm:back');
     expect(h.tg.lastShownTo(alice.id)).toContain('What would you like to send?');
     // The first step has neither Back nor Cancel.
@@ -114,7 +113,7 @@ describe('round 7: the builder edits one message', () => {
     await h.send(privateText(alice, 'First version.'));
     expect(h.tg.lastShownTo(alice.id)).toContain('Please check your case before sending');
     await tap(h, alice, 'm:back');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Write your feedback.');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Tell us what happened and what you think.');
     await h.send(privateText(alice, 'Second version.'));
     const preview = h.tg.lastShownTo(alice.id);
     expect(preview).toContain('Second version.');
@@ -175,7 +174,7 @@ describe('round 7: the menu and the hint', () => {
       await h.send(privateText(alice, '/new'));
       await tap(h, alice, `m:type:${type}`);
       const shown = h.tg.lastShownTo(alice.id);
-      expect(shown).toContain('Cases like this go only to');
+      expect(shown).toContain('Who should receive it?');
       expect(shown).not.toContain(TEAM_HINT);
     }
   });
@@ -226,7 +225,7 @@ describe('round 7: no dead ends from old buttons', () => {
     expect(lastToast()).toBe('That step expired, starting fresh');
     expect(h.tg.shown.get(`${alice.id}:${first}`)!.buttons).toEqual([]);
     // The draft is untouched and the current step is shown again, as the only one with buttons.
-    expect(h.tg.lastShownTo(alice.id)).toContain('Now describe your proposed solution.');
+    expect(h.tg.lastShownTo(alice.id)).toContain('How would you fix it?');
     expect(buttonMessages()).toHaveLength(1);
     await h.send(privateText(alice, 'Solution.'));
     await tap(h, alice, 'm:send');
@@ -239,7 +238,7 @@ describe('round 7: no dead ends from old buttons', () => {
     const builder = await tap(h, alice, 'm:type:IDEA');
     await h.send(privateCallback(alice, 'm:something-else', builder));
     expect(lastToast()).toBe('That step expired, starting fresh');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Which department is it about?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Which part of UzSU Germany is it about?');
     expect(buttonMessages()).toHaveLength(1);
   });
 
@@ -255,7 +254,7 @@ describe('round 7: no dead ends from old buttons', () => {
     expect(lastToast()).toBe('That step expired, starting fresh');
     const edit = h.tg.callsOf('editMessageText').at(-1)!;
     expect(edit.payload.message_id).toBe(4343);
-    expect(plainText(String(edit.payload.text))).toContain('Which department is it about?');
+    expect(plainText(String(edit.payload.text))).toContain('Which part of UzSU Germany is it about?');
     await tap(h, alice, 'm:dept:IT');
     await tap(h, alice, 'm:id:named');
     await h.send(privateText(alice, 'Problem after restart.'));
@@ -269,9 +268,9 @@ describe('round 7: no dead ends from old buttons', () => {
     await tap(h, alice, 'm:type:PERSON');
     await h.send(privateCallback(alice, 'm:cancel', 4444));
     expect(lastToast()).toBe('Nothing to cancel');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Cases like this go only to');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Who should receive it?');
     await tap(h, alice, 'm:route:sensitive');
-    expect(h.tg.lastShownTo(alice.id)).toContain('Send it with your name, or anonymously?');
+    expect(h.tg.lastShownTo(alice.id)).toContain('How do you want to send it?');
   });
 
   it('asks for the key again when the status view expired before Yes, withdraw', async () => {
@@ -319,7 +318,7 @@ describe('addendum: access keys', () => {
     await tap(h, alice, 'm:dept:IT');
     await tap(h, alice, 'm:id:named');
     await h.send(privateText(alice, result.key));
-    expect(h.tg.lastShownTo(alice.id)).toContain('Now describe your proposed solution.');
+    expect(h.tg.lastShownTo(alice.id)).toContain('How would you fix it?');
     expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith(`Case ${result.reference}`))).toEqual([]);
   });
 
@@ -497,5 +496,247 @@ describe('addendum: reviewer chats stay clean', () => {
     const before = h.tg.calls.length;
     await h.send(groupText(outsider, CHATS.team, 'Me too', { replyTo, threadId: TEAM_TOPIC }));
     expect(h.tg.calls.length).toBe(before);
+  });
+});
+
+describe('round 8: choice copy', () => {
+  function rows(): string[][] {
+    const shown = h.tg.lastShownTo(alice.id);
+    expect(shown).not.toBe('');
+    const last = [...h.tg.calls]
+      .reverse()
+      .find((c) => (c.method === 'sendMessage' || c.method === 'editMessageText') && c.payload.chat_id === alice.id)!;
+    const markup = last.payload.reply_markup as { inline_keyboard: { text: string }[][] };
+    return markup.inline_keyboard.map((row) => row.map((b) => b.text));
+  }
+
+  it('describes each department, one button per row, with the hint', async () => {
+    await h.send(privateText(alice, '/start'));
+    await tap(h, alice, 'm:type:IDEA');
+    const shown = h.tg.lastShownTo(alice.id);
+    expect(shown).toContain(
+      'Which part of UzSU Germany is it about?\n\n' +
+        '🎉 Events and regions: events, meetups and the regional teams.\n' +
+        '📣 Content and social media: posts, videos, announcements, our channels.\n' +
+        '💶 Finance and partners: membership fees, sponsors, partner discounts.\n' +
+        '💻 IT and apps: website, Verify, the member card, this bot.\n' +
+        '🏛 Leadership and general: organisation, decisions, anything else, or if you are not sure.\n\n' +
+        TEAM_HINT,
+    );
+    expect(rows()).toEqual([
+      ['🎉 Events and regions'],
+      ['📣 Content and social media'],
+      ['💶 Finance and partners'],
+      ['💻 IT and apps'],
+      ['🏛 Leadership and general'],
+      ['« Back', 'Cancel'],
+    ]);
+  });
+
+  it('shows the route, identity and sentiment choices with their buttons', async () => {
+    await h.send(privateText(alice, '/start'));
+    await tap(h, alice, 'm:type:PERSON');
+    expect(h.tg.lastShownTo(alice.id)).toContain(
+      'Who should receive it?\n\n' +
+        '🔒 Confidential team: the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.\n' +
+        '🌐 UzSU Global only: only the UzSU Global Chairperson. Choose this if it involves the Secretary-General or the Deputy Secretary-General.',
+    );
+    expect(rows().slice(0, 2)).toEqual([['🔒 Confidential team'], ['🌐 UzSU Global only']]);
+    await tap(h, alice, 'm:route:global');
+    expect(h.tg.lastShownTo(alice.id)).toContain(
+      'How do you want to send it?\n\n' +
+        '👤 With your name: the team sees who you are and your updates arrive here automatically.\n' +
+        '🕶 Anonymously: the team never learns who you are. You check updates yourself with your private key.',
+    );
+    expect(rows()[0]).toEqual(['👤 With my name', '🕶 Anonymously']);
+    await tap(h, alice, 'm:id:named');
+    expect(h.tg.lastShownTo(alice.id)).toContain(
+      'Describe the situation: what happened, when, and how it affects you or the team. Stick to facts.',
+    );
+
+    await h.send(privateText(alice, '/new'));
+    await tap(h, alice, 'm:type:FEEDBACK');
+    await tap(h, alice, 'm:dept:OPERATIONS');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Which region? Choose Other if it is about all of Germany or online.');
+    await tap(h, alice, 'm:region:2');
+    await tap(h, alice, 'm:id:named');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Is it mostly positive or negative?');
+    expect(rows()[0]).toEqual(['👍 Positive', '👎 Negative']);
+    await tap(h, alice, 'm:sent:NEGATIVE');
+    expect(h.tg.lastShownTo(alice.id)).toContain('Tell us what happened and what you think.');
+  });
+
+  it('asks the two Idea questions', async () => {
+    await h.send(privateText(alice, '/start'));
+    await tap(h, alice, 'm:type:IDEA');
+    await tap(h, alice, 'm:dept:IT');
+    await tap(h, alice, 'm:id:named');
+    expect(h.tg.lastShownTo(alice.id)).toContain('What problem did you notice?');
+    await h.send(privateText(alice, 'Problem.'));
+    expect(h.tg.lastShownTo(alice.id)).toContain('How would you fix it?');
+  });
+
+  it('uses the member department names in the preview and /status, and the config labels on the card', async () => {
+    const result = await submitCase(h, alice, {
+      type: 'FEEDBACK',
+      department: 'OPERATIONS',
+      region: 'Hessen',
+      sentiment: 'POSITIVE',
+      anonymous: false,
+      body: 'Great meetup.',
+    });
+    const preview = h.tg.textsTo(alice.id).find((t) => t.includes('Please check your case'))!;
+    expect(preview).toContain('To: Events and regions, Hessen');
+    await h.send(privateText(alice, `/status ${result.key}`));
+    expect(h.tg.lastTextTo(alice.id)).toContain('To: Events and regions, Hessen');
+    const card = plainText(String(teamMessages(h)[0]!.payload.text));
+    expect(card).toContain('Department: Operations and Events\nRegion: Hessen');
+  });
+});
+
+describe('round 8: a refused card edit is retried and keeps the prompt', () => {
+  function teamCard(): string {
+    const last = h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team).at(-1)!;
+    return plainText(String(last.payload.text));
+  }
+
+  it('keeps the prompt and the answer, marks the copy, and the batch updates the card and cleans up', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    await press(h, manager, 'note', result.caseId);
+    const prompt = teamMessages(h).at(-1)!.messageId!;
+    h.tg.failNext('editMessageText', 502, 'Bad Gateway', CHATS.team);
+    const answer = await answerPrompt(h, manager, 'Saved while Telegram was down.', true);
+
+    // Saved, but the card does not show it: nothing is deleted and the copy is marked.
+    expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['Saved while Telegram was down.']);
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('Saved. The card will update shortly.');
+    const hint = teamMessages(h).at(-1)!.messageId!;
+    expect(h.tg.callsOf('deleteMessage')).toEqual([]);
+    expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([true]);
+    expect(h.logs.join('')).toContain('card_edit_failed');
+
+    const batch = await h.app.runBatch();
+    expect(batch).toMatchObject({ refreshes: 1, failures: 0 });
+    expect(teamCard()).toContain('3 Oct, Rita: Saved while Telegram was down.');
+    expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([false]);
+    // The card shows the note now, so the prompt and the answer go.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([prompt, answer]);
+    h.tg.runScheduled();
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([prompt, answer, hint]);
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+  });
+
+  it('answers a status button with a short toast when the card edit is refused', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    h.tg.failNext('editMessageText', 429, 'Too Many Requests: retry after 5', CHATS.team);
+    await press(h, manager, 'seen', result.caseId);
+    expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('Saved. The card will update shortly.');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect(teamCard()).toContain('Status: Seen');
+  });
+
+  it('retries each DM copy on its own and keeps the acting reviewer\'s prompt only if their copy failed', async () => {
+    const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Text.' });
+    h.tg.failNext('editMessageText', 502, 'Bad Gateway', PEOPLE.chair.id);
+    await act(h, PEOPLE.secGen, 'note', result.caseId, 'Note by Sara.');
+    // Sara's own copy was updated, so her prompt and answer are gone.
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.chat_id)).toEqual([PEOPLE.secGen.id, PEOPLE.secGen.id]);
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies.filter((c) => c.refreshPending).map((c) => c.chatId)).toEqual([PEOPLE.chair.id]);
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect((await h.store.listCards(result.caseId)).every((c) => !c.refreshPending)).toBe(true);
+  });
+
+  it('gives up on a card message that no longer exists, and cleans up as usual', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    await press(h, manager, 'note', result.caseId);
+    h.tg.failNext('editMessageText', 400, 'Bad Request: message to edit not found', CHATS.team);
+    await answerPrompt(h, manager, 'Note.', true);
+    expect(h.logs.join('')).toContain('card_edit_gave_up');
+    expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
+    expect(h.tg.callsOf('deleteMessage')).toHaveLength(2);
+  });
+});
+
+describe('round 8: a builder button from an earlier flow never acts on a later one', () => {
+  it('ignores a delayed Cancel from the previous draft on a reused builder message', async () => {
+    await h.send(privateText(alice, '/start'));
+    const first = h.tg.messagesTo(alice.id)[0]!.messageId!;
+    const oldType = h.tg.messageWithButton(alice.id, 'm:type:IDEA')!.buttons.find((b) => b.startsWith('m:type:FEEDBACK'))!;
+    await tap(h, alice, 'm:type:IDEA');
+    const oldCancel = h.tg.messageWithButton(alice.id, 'm:cancel')!.buttons.find((b) => b.startsWith('m:cancel'))!;
+    await h.send(privateText(alice, '/new'));
+
+    // A delayed type press from the first message starts a new draft on it.
+    await h.send(privateCallback(alice, oldType, first));
+    expect(h.tg.lastShownTo(alice.id)).toContain('Which part of UzSU Germany is it about?');
+    expect(h.tg.messageWithButton(alice.id, 'm:dept:IT')!.messageId).toBe(first);
+
+    // The first draft's Cancel arrives late, on the same message: it must not cancel this draft.
+    await h.send(privateCallback(alice, oldCancel, first));
+    expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('That step expired, starting fresh');
+    expect(h.tg.shown.get(`${alice.id}:${first}`)!.buttons.length).toBeGreaterThan(0);
+    expect(h.app.sessions.values()[0]!.draft).toEqual({ type: 'FEEDBACK' });
+
+    // The current draft goes on to the end.
+    await tap(h, alice, 'm:dept:IT');
+    await tap(h, alice, 'm:id:named');
+    await tap(h, alice, 'm:sent:POSITIVE');
+    await h.send(privateText(alice, 'Still here.'));
+    await tap(h, alice, 'm:send');
+    expect(h.tg.lastTextTo(alice.id)).toContain('was sent');
+  });
+
+  it('ignores a delayed step button from the previous draft too', async () => {
+    await h.send(privateText(alice, '/start'));
+    const first = h.tg.messagesTo(alice.id)[0]!.messageId!;
+    const oldType = h.tg.messageWithButton(alice.id, 'm:type:IDEA')!.buttons[0]!;
+    await tap(h, alice, 'm:type:IDEA');
+    const oldDept = h.tg.messageWithButton(alice.id, 'm:dept:FINANCE')!.buttons.find((b) => b.startsWith('m:dept:FINANCE'))!;
+    await h.send(privateText(alice, '/new'));
+    await h.send(privateCallback(alice, oldType, first));
+    await h.send(privateCallback(alice, oldDept, first));
+    expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('That step expired, starting fresh');
+    expect(h.app.sessions.values()[0]!.draft).toEqual({ type: 'IDEA' });
+  });
+});
+
+describe('round 8: an added detail updates the card', () => {
+  it('shows the detail as the last action, and retries a refused edit in the batch', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    await act(h, manager, 'note', result.caseId, 'A note.');
+    const teamEdits = () => h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team);
+    expect(plainText(String(teamEdits().at(-1)!.payload.text))).toContain('Last action: Internal note by Rita');
+
+    await h.send(privateText(alice, `/status ${result.key}`));
+    await tap(h, alice, 'm:detail');
+    await h.send(privateText(alice, 'First detail.'));
+    expect(plainText(String(teamEdits().at(-1)!.payload.text))).toContain('Last action: Detail added by the submitter');
+
+    await h.send(privateText(alice, `/status ${result.key}`));
+    await tap(h, alice, 'm:detail');
+    h.tg.failNext('editMessageText', 502, 'Bad Gateway', CHATS.team);
+    const before = teamEdits().length;
+    await h.send(privateText(alice, 'Second detail.'));
+    expect(teamEdits()).toHaveLength(before);
+    expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(true);
+    // The detail itself still reached the topic.
+    expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Second detail.'))).toBe(true);
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
+  });
+
+  it('updates the card for an anonymous detail too', async () => {
+    const anonMember = user(5550002, 'Hidden', 'hidden_member');
+    const result = await submitCase(h, anonMember, { ...idea, anonymous: true });
+    await h.send(privateText(anonMember, `/status ${result.key}`));
+    await tap(h, anonMember, 'm:detail');
+    await h.send(privateText(anonMember, 'Anonymous detail.'));
+    const edit = h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team).at(-1)!;
+    const card = plainText(String(edit.payload.text));
+    expect(card).toContain('Last action: Detail added by the submitter');
+    for (const value of ['Hidden', 'hidden_member', String(anonMember.id)]) expect(card).not.toContain(value);
   });
 });

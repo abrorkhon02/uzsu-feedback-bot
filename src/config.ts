@@ -37,7 +37,7 @@ const departmentSchema = z
  * - IDEA and FEEDBACK cases of every department go to one forum topic of
  *   the team group (`team`), where `managers` may act on them.
  * - PERSON and COMPLIANCE cases go by private message to each of
- *   `sensitiveReviewers`, or with "Send to UzSU Global instead" to each of
+ *   `sensitiveReviewers`, or with "UzSU Global only" to each of
  *   `globalReviewers`. Nothing about them reaches the team chat.
  * An id may appear in both reviewer lists: one person can hold both roles.
  */

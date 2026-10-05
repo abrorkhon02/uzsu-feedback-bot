@@ -15,6 +15,7 @@ import { MemoryCaseStore } from './memoryStore';
 import {
   BOT_INFO,
   TelegramStub,
+  buttonFor,
   TEST_TOKEN,
   groupCallback,
   groupText,
@@ -140,6 +141,8 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
     }
     // Every message the bot sent must parse as Telegram HTML.
     expect(tg.htmlErrors).toEqual([]);
+    // And no inline keyboard may carry an empty row.
+    expect(tg.markupErrors).toEqual([]);
   };
   return { app, tg, store, logs, logger, routing, now, send };
 }
@@ -169,7 +172,7 @@ export interface Submitted {
 export async function tap(h: Harness, who: User, data: string): Promise<number> {
   const message = h.tg.messageWithButton(who.id, data);
   if (!message) throw new Error(`no button ${data} on screen`);
-  await h.send(privateCallback(who, data, message.messageId));
+  await h.send(privateCallback(who, buttonFor(message, data)!, message.messageId));
   return message.messageId;
 }
 

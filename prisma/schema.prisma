@@ -140,10 +140,14 @@ model CaseCard {
   threadId        Int?             @map("thread_id")
   messageId       Int?             @map("message_id")
   deliveryPending Boolean          @default(true) @map("delivery_pending")
+  // Set while the delivered card does not yet show the current state of the
+  // case, because Telegram refused the edit; the hourly batch retries it.
+  refreshPending  Boolean          @default(false) @map("refresh_pending")
   notices         CaseCardNotice[]
 
   @@unique([caseId, kind, chatId])
   @@index([deliveryPending])
+  @@index([refreshPending])
   @@map("case_cards")
 }
 

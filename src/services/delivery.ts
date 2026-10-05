@@ -45,12 +45,31 @@ export interface BatchResult {
   additions: number;
   withdrawals: number;
   pushes: number;
+  /** Card copies brought up to date on retry, after a refused edit. */
+  refreshes: number;
   failures: number;
 }
 
 function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
 }
+
+/** The card message is gone or can never be edited again; retrying cannot help. */
+function isGone(error: unknown): boolean {
+  return (
+    error instanceof GrammyError &&
+    error.error_code === 400 &&
+    /message to edit not found|message can't be edited/i.test(error.description)
+  );
+}
+
+/** Chats whose copy of a case does not show the current state yet. */
+export interface RefreshResult {
+  failedChatIds: number[];
+}
+
+/** Told when a copy in `chatId` shows the current state of a case again. */
+export type CardRefreshedListener = (caseId: string, chatId: number) => void;
 
 /**
  * Everything the bot sends about a case: the card copies (the team card, or
@@ -62,6 +81,7 @@ function isNotModified(error: unknown): boolean {
  */
 export class Delivery {
   private readonly lock = new KeyedLock();
+  private readonly refreshedListeners: CardRefreshedListener[] = [];
 
   constructor(
     private readonly api: Api,
@@ -70,6 +90,11 @@ export class Delivery {
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
   ) {}
+
+  /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
+  onCardRefreshed(listener: CardRefreshedListener): void {
+    this.refreshedListeners.push(listener);
+  }
 
   routeDescription(record: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
     if (record.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitive;
@@ -267,40 +292,78 @@ export class Delivery {
   }
 
   /**
-   * Sends the pending copies and pending notices of a released case.
-   * Returns how many of each were sent.
+   * Edits the given delivered copies to the current state. A copy's
+   * refresh flag is cleared once Telegram accepts the edit (or the card is
+   * already current, or its message is gone for good); otherwise it stays
+   * set for the hourly batch. Must run under the case's card lock. Returns
+   * the chats whose copy is still behind, and how many copies were edited.
    */
-  syncCards(caseId: string): Promise<{ cards: number; notices: number }> {
-    return this.withCards(
-      caseId,
-      async (record) => {
-        const events = await this.cases.listEvents(caseId);
-        return this.settleCopies(record, await this.reconcile(record), events);
-      },
-      { cards: 0, notices: 0 },
-    );
+  private async editCopies(
+    record: CaseRecord,
+    copies: CardCopy[],
+    events: CaseEventRecord[],
+  ): Promise<{ failedChatIds: number[]; edited: number }> {
+    const failedChatIds: number[] = [];
+    let edited = 0;
+    for (const copy of copies) {
+      if (copy.messageId === null) continue;
+      try {
+        await this.api.editMessageText(copy.chatId, copy.messageId, this.renderCardText(record, events), {
+          reply_markup: this.cardKeyboard(record),
+        });
+        edited += 1;
+      } catch (error) {
+        if (isGone(error)) {
+          logError(this.logger, error, 'card_edit_gave_up');
+        } else if (!isNotModified(error)) {
+          logError(this.logger, error, 'card_edit_failed');
+          failedChatIds.push(copy.chatId);
+          continue;
+        }
+      }
+      await this.cases.store.clearRefreshPending(copy.id);
+      for (const listener of this.refreshedListeners) listener(record.id, copy.chatId);
+    }
+    return { failedChatIds, edited };
   }
 
-  /** Shows the current status on every copy, sending anything pending too. */
-  refreshCards(caseId: string): Promise<void> {
+  /**
+   * Sends the pending copies and pending notices of a released case, and
+   * retries the edit of copies whose refresh was refused. Returns how many
+   * of each were sent.
+   */
+  syncCards(caseId: string): Promise<{ cards: number; notices: number; refreshes: number }> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
         const copies = await this.reconcile(record);
-        for (const copy of copies) {
-          if (copy.messageId === null) continue;
-          try {
-            await this.api.editMessageText(copy.chatId, copy.messageId, this.renderCardText(record, events), {
-              reply_markup: this.cardKeyboard(record),
-            });
-          } catch (error) {
-            if (!isNotModified(error)) logError(this.logger, error, 'card_edit_failed');
-          }
-        }
-        await this.settleCopies(record, copies, events);
+        const behind = copies.filter((c) => c.refreshPending && !c.deliveryPending);
+        const { edited } = await this.editCopies(record, behind, events);
+        return { ...(await this.settleCopies(record, copies, events)), refreshes: edited };
       },
-      undefined,
+      { cards: 0, notices: 0, refreshes: 0 },
+    );
+  }
+
+  /**
+   * Shows the current state on every copy, sending anything pending too.
+   * Every delivered copy is first marked as behind, so a refused edit is
+   * retried by the hourly batch. Returns the chats whose copy is still
+   * behind.
+   */
+  refreshCards(caseId: string): Promise<RefreshResult> {
+    return this.withCards(
+      caseId,
+      async (record) => {
+        const events = await this.cases.listEvents(caseId);
+        const copies = await this.reconcile(record);
+        await this.cases.store.markRefreshPending(caseId);
+        const { failedChatIds } = await this.editCopies(record, copies, events);
+        await this.settleCopies(record, copies, events);
+        return { failedChatIds };
+      },
+      { failedChatIds: [] },
     );
   }
 
@@ -477,6 +540,8 @@ export class Delivery {
    */
   private async deliverEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     if (event.kind === 'SUBMITTER_ADDITION' && event.text) {
+      // The card's last action changes too.
+      await this.refreshCards(record.id);
       await this.postEvent(record.id, event.id);
     } else if (event.kind === 'WITHDRAWN') {
       await this.refreshCards(record.id);
@@ -499,6 +564,7 @@ export class Delivery {
       additions: 0,
       withdrawals: 0,
       pushes: 0,
+      refreshes: 0,
       failures: 0,
     };
     const pendingCaseIds = await this.cases.store.listPendingCaseIds();
@@ -532,13 +598,14 @@ export class Delivery {
       }
     }
 
-    // Copies and notices that failed earlier, such as DMs to a reviewer who
-    // had not yet started the bot.
+    // Copies, notices and card edits that failed earlier, such as DMs to a
+    // reviewer who had not yet started the bot.
     for (const caseId of await this.cases.store.listCaseIdsWithPendingDelivery()) {
       try {
         const sent = await this.syncCards(caseId);
         result.copies += sent.cards;
         result.notices += sent.notices;
+        result.refreshes += sent.refreshes;
       } catch (error) {
         result.failures += 1;
         logError(this.logger, error, 'batch_copy_failed');
@@ -555,7 +622,7 @@ export class Delivery {
       }
     }
 
-    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0) {
+    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0 || result.refreshes > 0) {
       this.logger.info({ ...result }, 'batch retried');
     }
     return result;

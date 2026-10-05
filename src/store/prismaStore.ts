@@ -57,6 +57,7 @@ function toCard(row: CardRow): CardCopy {
     threadId: row.threadId,
     messageId: row.messageId,
     deliveryPending: row.deliveryPending,
+    refreshPending: row.refreshPending,
   };
 }
 
@@ -312,7 +313,11 @@ export class PrismaCaseStore implements CaseStore {
     notices: NewCardNotice[] = [],
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      await tx.caseCard.updateMany({ where: { id: copyId }, data: { deliveryPending: false, messageId, threadId } });
+      // A reposted card shows the current state.
+      await tx.caseCard.updateMany({
+        where: { id: copyId },
+        data: { deliveryPending: false, refreshPending: false, messageId, threadId },
+      });
       await queueNoticesIn(tx, notices, true);
     });
   }
@@ -343,9 +348,22 @@ export class PrismaCaseStore implements CaseStore {
     return row ? toCard(row) : null;
   }
 
+  async markRefreshPending(caseId: string): Promise<void> {
+    await this.prisma.caseCard.updateMany({
+      where: { caseId, deliveryPending: false, messageId: { not: null } },
+      data: { refreshPending: true },
+    });
+  }
+
+  async clearRefreshPending(copyId: string): Promise<void> {
+    await this.prisma.caseCard.updateMany({ where: { id: copyId }, data: { refreshPending: false } });
+  }
+
   async listCaseIdsWithPendingDelivery(): Promise<string[]> {
     const cards = await this.prisma.caseCard.findMany({
-      where: { OR: [{ deliveryPending: true }, { notices: { some: { deliveryPending: true } } }] },
+      where: {
+        OR: [{ deliveryPending: true }, { refreshPending: true }, { notices: { some: { deliveryPending: true } } }],
+      },
       distinct: ['caseId'],
       select: { caseId: true },
     });

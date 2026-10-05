@@ -529,7 +529,9 @@ describe('round 5: notices to card copies are durable per copy', () => {
   it('retries a failed detail replay to one reviewer in the batch and delivers it exactly once', async () => {
     h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
     const result = await submitCase(h, alice, { ...person, anonymous: false });
-    // The deputy's card fails again while the detail goes out to the others.
+    // The deputy's card fails again, on both attempts the detail makes (the
+    // card refresh and the notice), while the detail goes out to the others.
+    h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
     h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
     await addDetail(result.key, 'Detail for every reviewer.');
     expect(countIn(secGen.id, 'Detail for every reviewer.')).toBe(1);
@@ -592,7 +594,9 @@ describe('round 5: notices to card copies are durable per copy', () => {
 
   it('keeps later notices behind a failed one, so each copy reads in order', async () => {
     const result = await submitCase(h, alice, { ...person, anonymous: false });
-    // The relay fails, and fails again when the detail triggers a retry.
+    // The relay fails, and fails again on both retries the detail triggers
+    // (the card refresh and the notice).
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
     await press(h, secGen, 'seen', result.caseId);

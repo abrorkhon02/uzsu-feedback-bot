@@ -13,12 +13,15 @@ later.
 
 | Type | Member prompt | Routed to |
 |---|---|---|
-| `IDEA` | Problem, then proposed solution (two prompts) | Team topic, with the chosen department on the card |
-| `FEEDBACK` | Positive or negative, then the message | Team topic, with the chosen department (and region) on the card |
-| `PERSON` | Feedback or a conflict involving someone. Framed as describing a situation, not reporting a person | Sensitive reviewers, each by private message |
-| `COMPLIANCE` | Money, data protection, safety, conflicts of interest, statute or election rules, misuse of the UzSU name | Sensitive reviewers, each by private message |
+| `IDEA` | The problem noticed, then how to fix it (two prompts) | Team topic, with the chosen department on the card |
+| `FEEDBACK` | Mostly positive or negative, then what happened | Team topic, with the chosen department (and region) on the card |
+| `PERSON` ("Working with someone") | A conflict or concern involving a specific person, described as facts about the situation | Sensitive reviewers, each by private message |
+| `COMPLIANCE` | Money, data protection, safety, unfair advantages, rules or elections | Sensitive reviewers, each by private message |
 
-`PERSON` and `COMPLIANCE` also offer "Send to UzSU Global instead", routed
+The type step describes each type in one line and states who reads ideas and
+feedback and who reads confidential cases.
+
+`PERSON` and `COMPLIANCE` offer "Confidential team" or "UzSU Global only", the latter routed
 only to the global reviewers by private message, for cases that involve the
 Secretary-General or the Deputy Secretary-General.
 
@@ -30,7 +33,7 @@ Three routes, stored on each case as its route key:
 |---|---|---|---|
 | `team` | `IDEA`, `FEEDBACK` | One card in the leadership team chat, in its "Internal Feedback" forum topic | `managers` |
 | `sensitive` | `PERSON`, `COMPLIANCE` | One card in the private chat of each `sensitiveReviewers` member | `sensitiveReviewers` |
-| `global` | `PERSON`, `COMPLIANCE` ("Send to UzSU Global instead") | One card in the private chat of each `globalReviewers` member | `globalReviewers` |
+| `global` | `PERSON`, `COMPLIANCE` ("UzSU Global only") | One card in the private chat of each `globalReviewers` member | `globalReviewers` |
 
 Membership, as set by the routing redesign:
 
@@ -52,20 +55,26 @@ What the member is told, in the preview and in `/privacy`:
 - ideas and feedback: seen by the UzSU Germany leadership team;
 - `PERSON` and `COMPLIANCE`: seen only by the Secretary-General, the Deputy
   Secretary-General and the UzSU Global Chairperson;
-- "Send to UzSU Global instead": seen only by the UzSU Global Chairperson.
+- "UzSU Global only": seen only by the UzSU Global Chairperson.
 
 ## Departments
 
 Taken from the UzSU Germany structure page (last updated 2026-06-30). Each
 department is reviewed by its executive; names stay out of the repo.
 
-| Key | Label | Reviewer role | Sub-choice |
-|---|---|---|---|
-| `OPERATIONS` | Operations and Events | Operations Executive | Region: Bayern, Hamburg-SH, Hessen, Berlin, Other |
-| `INFOCOM` | InfoCom (content and social media) | InfoCom Executive | none |
-| `FINANCE` | Finance and Cooperation | Finance and Cooperation Executive | none |
-| `IT` | IT (website, apps, Verify) | IT Executive | none |
-| `GENERAL` | Office and leadership | Secretary-General | none |
+| Key | Card label (config) | Member name (copy) | Reviewer role | Sub-choice |
+|---|---|---|---|---|
+| `OPERATIONS` | Operations and Events | Events and regions | Operations Executive | Region: Bayern, Hamburg-SH, Hessen, Berlin, Other |
+| `INFOCOM` | InfoCom (content and social media) | Content and social media | InfoCom Executive | none |
+| `FINANCE` | Finance and Cooperation | Finance and partners | Finance and Cooperation Executive | none |
+| `IT` | IT (website, apps, Verify) | IT and apps | IT Executive | none |
+| `GENERAL` | Office and leadership | Leadership and general | Secretary-General | none |
+
+Members see each department by its member name with an emoji and a one-line
+description of what belongs there (`memberDepartments` in `src/copy.ts`,
+keyed by the department key), in the department step, the preview and
+`/status`. Reviewer cards show the config label. A department without a
+member entry is shown to members by its config label.
 
 Departments and regions, the team chat id and its forum topic id (both
 required: managers act only from that topic), and the three reviewer lists (Telegram user ids) live in `config/routing.json`, validated
@@ -81,7 +90,9 @@ Changing any of it is a config edit and a restart.
    the bot's next message that has no inline buttons, for example the
    confirmation; a message carries only one keyboard. The private chat's
    command menu lists /new, /status, /privacy, /myid and /cancel, so the
-   member never needs /start again.
+   member never needs /start again. Builder buttons carry a token of their
+   flow, so a delayed button from an earlier draft never acts on a later
+   one, even when the later draft reuses the same message.
 2. New case: type, then department (and region for Operations) for ideas
    and feedback, or the reviewer choice for `PERSON` and `COMPLIANCE`; then
    anonymous or named. The department step for ideas and feedback says that
@@ -200,6 +211,15 @@ translation later is a copy change.
   copy only. A copy delivered late, or reposted with `/case`, receives the
   details added before through the same path. Notice rows carry no
   timestamps.
+- A card edit is tracked per copy too. Every change to a case (a reviewer
+  action, an added detail, the withdrawal) first marks each delivered copy
+  as behind, and each copy is cleared once Telegram accepts its edit. The
+  hourly batch retries the copies still behind. While the acting reviewer's
+  own copy is behind, their prompt and answer stay in the chat and they get
+  "Saved. The card will update shortly."; both are deleted once the batch
+  updates that copy (held in memory, so a restart leaves them in place). A
+  card message that no longer exists is given up on and logged as
+  `card_edit_gave_up`.
 - A reviewer must have started the bot (`/start`) before it can send them a
   private message. At startup the bot logs only the number of failing
   reviewer copies and notices and of reviewers concerned, never their ids.

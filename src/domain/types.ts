@@ -48,6 +48,8 @@ export interface CardCopy {
   /** Null while delivery is pending. */
   messageId: number | null;
   deliveryPending: boolean;
+  /** The delivered card does not show the current state yet; the batch retries the edit. */
+  refreshPending: boolean;
 }
 
 export interface NewCardCopy {

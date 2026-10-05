@@ -103,7 +103,13 @@ export interface CaseStore {
   markNoticeDelivered(noticeId: string): Promise<boolean>;
   /** The copy shown by a Telegram message, if any. */
   findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null>;
-  /** Released cases with a pending copy or a pending notice. */
+  /**
+   * Marks every delivered copy of a case as not yet showing the current
+   * state. Cleared per copy once Telegram accepts the edit.
+   */
+  markRefreshPending(caseId: string): Promise<void>;
+  clearRefreshPending(copyId: string): Promise<void>;
+  /** Released cases with a pending copy, a pending notice or a pending card refresh. */
   listCaseIdsWithPendingDelivery(): Promise<string[]>;
   /**
    * Pending reviewer DM copies and notices, and the number of reviewers

@@ -99,18 +99,47 @@ export const menu = {
   privacy: '🔒 Privacy',
 };
 
+/**
+ * How members see the departments: an emoji, a short name and what belongs
+ * there, keyed by the department key in config/routing.json. Reviewer cards
+ * keep the config labels. A department without an entry here is shown to
+ * members by its config label.
+ */
+export const memberDepartments: Record<string, { emoji: string; name: string; description: string }> = {
+  OPERATIONS: { emoji: '🎉', name: 'Events and regions', description: 'events, meetups and the regional teams.' },
+  INFOCOM: { emoji: '📣', name: 'Content and social media', description: 'posts, videos, announcements, our channels.' },
+  FINANCE: { emoji: '💶', name: 'Finance and partners', description: 'membership fees, sponsors, partner discounts.' },
+  IT: { emoji: '💻', name: 'IT and apps', description: 'website, Verify, the member card, this bot.' },
+  GENERAL: {
+    emoji: '🏛',
+    name: 'Leadership and general',
+    description: 'organisation, decisions, anything else, or if you are not sure.',
+  },
+};
+
+/** A department as members see it: its name, its button and its line in the department step. */
+export function memberDepartment(key: string, configLabel: string): { name: string; button: string; line: string } {
+  const entry = memberDepartments[key];
+  if (!entry) return { name: configLabel, button: configLabel, line: bold(esc(configLabel)) };
+  return {
+    name: entry.name,
+    button: `${entry.emoji} ${entry.name}`,
+    line: `${entry.emoji} ${bold(entry.name)}: ${entry.description}`,
+  };
+}
+
 export const buttons = {
-  typeIdea: memberTypeLabel.IDEA,
-  typeFeedback: memberTypeLabel.FEEDBACK,
-  typePerson: memberTypeLabel.PERSON,
-  typeCompliance: memberTypeLabel.COMPLIANCE,
-  routeSensitive: 'Send to the designated reviewers',
-  routeGlobal: 'Send to UzSU Global instead',
-  anonymous: 'Anonymous',
-  named: 'With my name',
+  typeIdea: '💡 Idea',
+  typeFeedback: '💬 Feedback',
+  typePerson: '🤝 Working with someone',
+  typeCompliance: '🛡 Compliance concern',
+  routeSensitive: '🔒 Confidential team',
+  routeGlobal: '🌐 UzSU Global only',
+  anonymous: '🕶 Anonymously',
+  named: '👤 With my name',
   understood: 'I understand, continue',
-  positive: 'Positive',
-  negative: 'Negative',
+  positive: '👍 Positive',
+  negative: '👎 Negative',
   send: 'Send',
   cancel: 'Cancel',
   back: '« Back',
@@ -152,29 +181,38 @@ export const member = {
     'Send ideas, feedback and concerns to UzSU Germany, with your name or anonymously.\n' +
     'Each case gets a private key, so you can follow it and read the team’s replies.',
   step: (n: number, total: number) => `<i>Step ${n} of ${total}</i>`,
-  chooseType: 'What would you like to send?',
-  chooseDepartment: 'Which department is it about?',
-  teamHint:
-    'Visible to the UzSU Germany leadership team. For something about a specific person, choose Working with someone instead.',
-  chooseRegion: 'Which region?',
+  chooseType:
+    'What would you like to send?\n\n' +
+    `💡 ${bold('Idea')}: a problem you noticed and how you would fix it.\n` +
+    `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n` +
+    `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n` +
+    `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
+    `Ideas and feedback are read by ${audience.team}. Confidential cases go only to ${audience.sensitive}.`,
+  chooseDepartment: 'Which part of UzSU Germany is it about?',
+  teamHint: 'Seen by the leadership team. About a specific person? Go Back and choose Working with someone.',
+  chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
   chooseRoute:
-    `Cases like this go only to ${audience.sensitive}, each by private message. Nothing of them appears in the team chat.\n\n` +
-    `If the case involves the Secretary-General or the Deputy Secretary-General, choose "Send to UzSU Global instead": then it goes only to ${audience.global}.`,
+    'Who should receive it?\n\n' +
+    `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n` +
+    `🌐 ${bold('UzSU Global only')}: only ${audience.global}. Choose this if it involves the Secretary-General or the Deputy Secretary-General.`,
   myId: (id: number) =>
     `Your Telegram id is ${code(String(id))}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
-  chooseIdentity: 'Send it with your name, or anonymously?',
+  chooseIdentity:
+    'How do you want to send it?\n\n' +
+    `👤 ${bold('With your name')}: the team sees who you are and your updates arrive here automatically.\n` +
+    `🕶 ${bold('Anonymously')}: the team never learns who you are. You check updates yourself with your private key.`,
   anonymityNotice:
     `${bold('Anonymous case: what this means')}\n\n` +
     '• Your Telegram account, name, username and the time you send are not stored with the case. It is stored with the date only.\n' +
     '• The team receives your case as soon as you send it. Your writing style, small details in your text, a very small department, or the moment your message arrives can still identify you. Leave out details you do not want to share.\n' +
     '• The people who operate the server are trusted not to change the bot to record more.\n' +
     '• You will not receive messages about this case. Check it yourself with /status and the private key you get after sending.',
-  chooseSentiment: 'Is your feedback positive or negative?',
-  promptProblem: 'Describe the problem your idea solves.',
-  promptSolution: 'Now describe your proposed solution.',
-  promptFeedback: 'Write your feedback.',
+  chooseSentiment: 'Is it mostly positive or negative?',
+  promptProblem: 'What problem did you notice?',
+  promptSolution: 'How would you fix it?',
+  promptFeedback: 'Tell us what happened and what you think.',
   promptPerson:
-    'Describe the situation: what happened and what you would like to change. Describe the situation, not the person.',
+    'Describe the situation: what happened, when, and how it affects you or the team. Stick to facts.',
   promptCompliance:
     'Describe the concern: for example money, data protection, safety, a conflict of interest, statute or election rules, or misuse of the UzSU name.',
   lengthHint: `Text only, up to ${MAX_MEMBER_TEXT} characters.`,
@@ -220,7 +258,7 @@ export const member = {
     `${bold('Privacy notice')}\n\n` +
     `${bold('Named cases:')} the bot stores your Telegram id, chat id, username and display name with the time you sent the case, so the team can see who wrote and the bot can send you updates.\n\n` +
     `${bold('Anonymous cases:')} the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives an anonymous case, and anything you add to it, as soon as you send it. Your writing style, small details, a very small department or the moment a message arrives can still identify you.\n\n` +
-    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "Send to UzSU Global instead", the case goes only to ${audience.global}.\n\n` +
+    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}.\n\n` +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
     `${bold('Retention:')} closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards and notices in the team chat and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n` +
     `${bold('Deletion requests and questions:')} ${esc(contact)}`,
@@ -283,6 +321,8 @@ export const reviewer = {
   relayNote: (name: string, reference: string, text: string) =>
     `${esc(name)} added an internal note on ${code(reference)}:\n\n${esc(text)}`,
   promptSent: 'Reply to the bot’s message to continue.',
+  /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */
+  cardBehind: 'Saved. The card will update shortly.',
   saved: 'Saved. The card shows it.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
   textRequired: 'Please reply with text.',

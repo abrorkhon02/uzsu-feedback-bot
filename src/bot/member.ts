@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Composer, InlineKeyboard, Keyboard, session } from 'grammy';
 import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
 import {
@@ -7,6 +8,7 @@ import {
   labels,
   MAX_MEMBER_TEXT,
   member,
+  memberDepartment,
   memberTypeLabel,
   menu,
   seenBy,
@@ -140,6 +142,18 @@ function stepLine(step: BuilderStep, draft: Draft): string {
   return member.step(flow.indexOf(numbered) + 1, flow.length);
 }
 
+/**
+ * A new draft token. Every builder button carries the token of its flow
+ * after a "#", so a button from an earlier flow never acts on a later one,
+ * even on the same message.
+ */
+function newDraftToken(): string {
+  return randomBytes(4).toString('hex');
+}
+
+/** Callback data bound to a flow: "m:dept:IT#<token>". */
+const bound = (data: string, token: string | null) => `${data}#${token ?? ''}`;
+
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   const { routing, cases, delivery, rateLimiter, logger, sessions, now, sleep } = deps;
   const composer = new Composer<BotContext>();
@@ -176,17 +190,26 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   }
 
   /** Back and Cancel, under every step after the first. */
-  function navRow(keyboard: InlineKeyboard, step: BuilderStep, draft: Draft): InlineKeyboard {
-    keyboard.row();
-    if (backTo(step, draft)) keyboard.text(buttons.back, 'm:back');
-    return keyboard.text(buttons.cancel, 'm:cancel');
+  function navRow(keyboard: InlineKeyboard, step: BuilderStep, draft: Draft, token: string | null): InlineKeyboard {
+    // A new row, unless the choices above already ended with one.
+    if ((keyboard.inline_keyboard.at(-1)?.length ?? 0) > 0) keyboard.row();
+    if (backTo(step, draft)) keyboard.text(buttons.back, bound('m:back', token));
+    return keyboard.text(buttons.cancel, bound('m:cancel', token));
+  }
+
+  /** Where a case goes, in the names members see. */
+  function memberRoute(target: { routeKey: string; department: string | null; region: string | null }): string {
+    if (target.routeKey !== TEAM_ROUTE || !target.department) return delivery.routeDescription(target);
+    const dept = findDepartment(routing, target.department);
+    const name = memberDepartment(target.department, dept?.label ?? target.department).name;
+    return target.region ? `${name}, ${target.region}` : name;
   }
 
   function previewText(draft: Draft): string {
     const d = draft as Draft & Required<Pick<Draft, 'type' | 'routeKey' | 'anonymous' | 'body'>>;
     const lines = [member.previewTitle, ''];
     lines.push(field(labels.type, esc(caseKindLabel(d.type, d.sentiment, memberTypeLabel))));
-    lines.push(field(labels.to, esc(delivery.routeDescription({ routeKey: d.routeKey, department: d.department ?? null, region: d.region ?? null }))));
+    lines.push(field(labels.to, esc(memberRoute({ routeKey: d.routeKey, department: d.department ?? null, region: d.region ?? null }))));
     lines.push(field(labels.sentAs, d.anonymous ? labels.anonymous : labels.withYourName));
     const who = d.routeKey === SENSITIVE_ROUTE ? seenBy.sensitive : d.routeKey === GLOBAL_ROUTE ? seenBy.global : seenBy.team;
     lines.push(field(labels.seenBy, who));
@@ -196,52 +219,63 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   }
 
   /** Text and buttons of one builder step. */
-  function screen(step: BuilderStep, draft: Draft, intro = false): { text: string; keyboard: InlineKeyboard } {
+  function screen(
+    step: BuilderStep,
+    draft: Draft,
+    token: string | null,
+    intro = false,
+  ): { text: string; keyboard: InlineKeyboard } {
     const head = `${intro ? `${member.intro}\n\n` : ''}${stepLine(step, draft)}\n`;
     const keyboard = new InlineKeyboard();
+    const cb = (data: string) => bound(data, token);
+    const nav = () => navRow(keyboard, step, draft, token);
     switch (step) {
       case 'choose_type':
+        // Long labels: one button per row.
         keyboard
-          .text(buttons.typeIdea, 'm:type:IDEA')
-          .text(buttons.typeFeedback, 'm:type:FEEDBACK')
+          .text(buttons.typeIdea, cb('m:type:IDEA'))
           .row()
-          .text(buttons.typePerson, 'm:type:PERSON')
+          .text(buttons.typeFeedback, cb('m:type:FEEDBACK'))
           .row()
-          .text(buttons.typeCompliance, 'm:type:COMPLIANCE');
+          .text(buttons.typePerson, cb('m:type:PERSON'))
+          .row()
+          .text(buttons.typeCompliance, cb('m:type:COMPLIANCE'));
         return { text: `${head}${member.chooseType}`, keyboard };
-      case 'choose_department':
-        for (const dept of routing.departments) keyboard.text(dept.label, `m:dept:${dept.key}`).row();
+      case 'choose_department': {
+        const lines = routing.departments.map((dept) => {
+          const shown = memberDepartment(dept.key, dept.label);
+          keyboard.text(shown.button, cb(`m:dept:${dept.key}`)).row();
+          return shown.line;
+        });
         return {
-          text: `${head}${member.chooseDepartment}\n\n<i>${member.teamHint}</i>`,
-          keyboard: navRow(keyboard, step, draft),
+          text: `${head}${member.chooseDepartment}\n\n${lines.join('\n')}\n\n<i>${member.teamHint}</i>`,
+          keyboard: nav(),
         };
+      }
       case 'choose_region': {
         const regions = (draft.department && findDepartment(routing, draft.department)?.regions) || [];
-        regions.forEach((region, index) => keyboard.text(region, `m:region:${index}`).row());
-        return { text: `${head}${member.chooseRegion}`, keyboard: navRow(keyboard, step, draft) };
+        regions.forEach((region, index) => keyboard.text(region, cb(`m:region:${index}`)).row());
+        return { text: `${head}${member.chooseRegion}`, keyboard: nav() };
       }
       case 'choose_route':
-        keyboard.text(buttons.routeSensitive, 'm:route:sensitive').row().text(buttons.routeGlobal, 'm:route:global');
-        return { text: `${head}${member.chooseRoute}`, keyboard: navRow(keyboard, step, draft) };
+        keyboard.text(buttons.routeSensitive, cb('m:route:sensitive')).row().text(buttons.routeGlobal, cb('m:route:global'));
+        return { text: `${head}${member.chooseRoute}`, keyboard: nav() };
       case 'choose_identity':
-        keyboard.text(buttons.named, 'm:id:named').text(buttons.anonymous, 'm:id:anon');
-        return { text: `${head}${member.chooseIdentity}`, keyboard: navRow(keyboard, step, draft) };
+        keyboard.text(buttons.named, cb('m:id:named')).text(buttons.anonymous, cb('m:id:anon'));
+        return { text: `${head}${member.chooseIdentity}`, keyboard: nav() };
       case 'confirm_anonymous':
-        keyboard.text(buttons.understood, 'm:anonok').row().text(buttons.named, 'm:id:named');
-        return { text: `${head}${member.anonymityNotice}`, keyboard: navRow(keyboard, step, draft) };
+        keyboard.text(buttons.understood, cb('m:anonok')).row().text(buttons.named, cb('m:id:named'));
+        return { text: `${head}${member.anonymityNotice}`, keyboard: nav() };
       case 'choose_sentiment':
-        keyboard.text(buttons.positive, 'm:sent:POSITIVE').text(buttons.negative, 'm:sent:NEGATIVE');
-        return { text: `${head}${member.chooseSentiment}`, keyboard: navRow(keyboard, step, draft) };
+        keyboard.text(buttons.positive, cb('m:sent:POSITIVE')).text(buttons.negative, cb('m:sent:NEGATIVE'));
+        return { text: `${head}${member.chooseSentiment}`, keyboard: nav() };
       case 'enter_body':
-        return {
-          text: `${head}${bodyPrompt(draft.type ?? 'IDEA')}\n\n${member.lengthHint}`,
-          keyboard: navRow(keyboard, step, draft),
-        };
+        return { text: `${head}${bodyPrompt(draft.type ?? 'IDEA')}\n\n${member.lengthHint}`, keyboard: nav() };
       case 'enter_solution':
-        return { text: `${head}${member.promptSolution}\n\n${member.lengthHint}`, keyboard: navRow(keyboard, step, draft) };
+        return { text: `${head}${member.promptSolution}\n\n${member.lengthHint}`, keyboard: nav() };
       case 'preview':
-        keyboard.text(buttons.send, 'm:send');
-        return { text: `${head}${previewText(draft)}`, keyboard: navRow(keyboard, step, draft) };
+        keyboard.text(buttons.send, cb('m:send'));
+        return { text: `${head}${previewText(draft)}`, keyboard: nav() };
     }
   }
 
@@ -266,11 +300,12 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     ctx.session.draft = {};
     ctx.session.status = null;
     ctx.session.builderId = null;
+    ctx.session.draftToken = null;
     await stripButtons(ctx, builderId);
     await stripButtons(ctx, viewId);
   }
 
-  /** The message id of the tapped button's message, when it is the current builder. */
+  /** Whether the tapped message is the current builder. */
   function onBuilder(ctx: BotContext): boolean {
     const id = ctx.callbackQuery?.message?.message_id;
     return id !== undefined && id === ctx.session.builderId;
@@ -283,7 +318,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
    */
   async function showStep(ctx: BotContext, step: BuilderStep, options: { edit: boolean; intro?: boolean }): Promise<void> {
     ctx.session.step = step;
-    const { text, keyboard } = screen(step, ctx.session.draft, options.intro);
+    const { text, keyboard } = screen(step, ctx.session.draft, ctx.session.draftToken, options.intro);
     if (options.edit && ctx.callbackQuery?.message) {
       try {
         await ctx.editMessageText(text, { reply_markup: keyboard });
@@ -312,6 +347,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       return;
     }
     ctx.session.draft = {};
+    ctx.session.draftToken = newDraftToken();
     await showStep(ctx, 'choose_type', { edit: false, intro });
   }
 
@@ -399,7 +435,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     const year = currentYear();
     const lines = [member.statusHeader(record.reference), ''];
     lines.push(field(labels.type, esc(caseKindLabel(record.type, record.sentiment, memberTypeLabel))));
-    lines.push(field(labels.to, esc(delivery.routeDescription(record))));
+    lines.push(field(labels.to, esc(memberRoute(record))));
     lines.push(field(labels.sent, `${readableDate(record.submittedOn)}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`));
     lines.push(field(labels.status, bold(statusLabel[record.status])));
     lines.push('', esc(record.body));
@@ -452,8 +488,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   async function stale(ctx: BotContext): Promise<void> {
     await ctx.answerCallbackQuery({ text: toast.staleStep });
     const tapped = ctx.callbackQuery?.message?.message_id;
-    if (tapped !== ctx.session.builderId) await stripButtons(ctx, tapped);
     const step = ctx.session.step;
+    // On the builder itself (a double tap, or a button from an earlier flow
+    // on the same message) the builder already shows the current step.
+    if (tapped === ctx.session.builderId && isBuilderStep(step)) return;
+    await stripButtons(ctx, tapped);
     if (ctx.session.builderId && isBuilderStep(step)) {
       // A case is in progress: show where it stands, as the newest message.
       await showStep(ctx, step, { edit: false });
@@ -490,7 +529,9 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   priv.hears(menu.checkCase, (ctx) => askKey(ctx));
 
   priv.callbackQuery(/^m:/, async (ctx) => {
-    const data = ctx.callbackQuery.data;
+    const [data = '', token] = ctx.callbackQuery.data.split('#');
+    // A builder button counts only on the builder and only for its own flow.
+    const current = onBuilder(ctx) && token !== undefined && token === ctx.session.draftToken;
     const step = ctx.session.step;
     const draft = ctx.session.draft;
     const tapped = ctx.callbackQuery.message?.message_id;
@@ -520,7 +561,10 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     // A type button starts a new draft at that type, on the tapped message.
     const typeMatch = /^m:type:(IDEA|FEEDBACK|PERSON|COMPLIANCE)$/.exec(data);
     if (typeMatch) {
-      const fresh = !(onBuilder(ctx) && step === 'choose_type');
+      // A type button of an earlier flow on the current builder is stale; on
+      // any other message it starts a new draft there.
+      if (onBuilder(ctx) && !current) return stale(ctx);
+      const fresh = !(current && step === 'choose_type');
       await ctx.answerCallbackQuery(fresh ? { text: toast.staleStep } : undefined);
       if (!ctx.from || rateLimiter.remaining(ctx.from.id) === 0) {
         await stripButtons(ctx, tapped);
@@ -531,6 +575,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         const old = ctx.session.builderId;
         if (old !== tapped) await stripButtons(ctx, old);
         ctx.session.status = null;
+        ctx.session.draftToken = newDraftToken();
       }
       const type = typeMatch[1] as CaseType;
       ctx.session.draft = { type };
@@ -538,9 +583,12 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     }
 
     if (data === 'm:cancel') {
-      if (!onBuilder(ctx)) {
+      // A Cancel of an earlier flow on the current builder message.
+      if (onBuilder(ctx) && !current) return stale(ctx);
+      if (!current) {
         await ctx.answerCallbackQuery({ text: toast.nothingToCancel });
-        await stripButtons(ctx, tapped);
+        // The builder of the current flow keeps its buttons.
+        if (!onBuilder(ctx)) await stripButtons(ctx, tapped);
         return;
       }
       await ctx.answerCallbackQuery();
@@ -551,7 +599,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     }
 
     // Everything else belongs to one step of the current flow.
-    if (!onBuilder(ctx) && !['m:detail', 'm:withdraw'].includes(data)) return stale(ctx);
+    if (!current && !['m:detail', 'm:withdraw'].includes(data)) return stale(ctx);
 
     if (data === 'm:back' && isBuilderStep(step)) {
       const previous = backTo(step, draft);
@@ -624,15 +672,18 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       ctx.session.builderId = null;
       await stripButtons(ctx, old);
       const keyboard = new InlineKeyboard();
+      ctx.session.draftToken = newDraftToken();
       if (data === 'm:detail') {
         ctx.session.step = 'enter_addition';
-        keyboard.text(buttons.cancel, 'm:cancel');
+        keyboard.text(buttons.cancel, bound('m:cancel', ctx.session.draftToken));
         const sent = await ctx.reply(`${member.promptAddition}\n\n${member.lengthHint}`, { reply_markup: keyboard });
         ctx.session.builderId = sent.message_id;
         return;
       }
       ctx.session.step = 'confirm_withdraw';
-      keyboard.text(buttons.confirmWithdraw, 'm:withdraw:yes').text(buttons.keepCase, 'm:withdraw:no');
+      keyboard
+        .text(buttons.confirmWithdraw, bound('m:withdraw:yes', ctx.session.draftToken))
+        .text(buttons.keepCase, bound('m:withdraw:no', ctx.session.draftToken));
       const sent = await ctx.reply(member.confirmWithdraw, { reply_markup: keyboard });
       ctx.session.builderId = sent.message_id;
       return;

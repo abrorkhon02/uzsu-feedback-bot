@@ -52,6 +52,12 @@ export interface SessionData {
    * only on this message; any other is stale.
    */
   builderId: number | null;
+  /**
+   * Token of the current flow, carried by every builder button after a "#".
+   * A button with another token belongs to an earlier flow and is stale,
+   * even when the flow reused the same message.
+   */
+  draftToken: string | null;
 }
 
 export type BotContext = Context & SessionFlavor<SessionData>;
@@ -64,7 +70,7 @@ export const STATUS_CONTEXT_TTL_MS = 10 * 60 * 1000;
 export const SESSION_PURGE_INTERVAL_MS = 60 * 1000;
 
 export function initialSession(): SessionData {
-  return { step: 'idle', draft: {}, status: null, builderId: null };
+  return { step: 'idle', draft: {}, status: null, builderId: null, draftToken: null };
 }
 
 /** Clears an expired status context, and its step, in place. */

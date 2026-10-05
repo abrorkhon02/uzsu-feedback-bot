@@ -120,6 +120,12 @@ npx prisma migrate deploy     # applies prisma/migrations; never migrate dev her
 `npm ci` keeps the dev dependencies, because the build needs TypeScript and
 `migrate deploy` needs the Prisma CLI.
 
+Migrations are additive after the first deployment: the init migration is
+never edited once applied, and each later schema change is its own folder
+under `prisma/migrations`. `20261005120000_card_refresh_pending` adds the
+`case_cards.refresh_pending` flag (default false) behind the card-edit retry;
+`migrate deploy` applies it before the restart.
+
 ## 3. Start and update with PM2
 
 First start:
@@ -261,8 +267,9 @@ reviewers' other messages are never deleted by the bot. Clear them by hand,
 or set Telegram's "Auto-delete messages" timer on the team chat and on each
 reviewer's private chat with the bot.
 
-Forced-reply prompts are the exception. Once a reviewer's answer is saved,
-the bot deletes its prompt and the answer, and a prompt left unanswered for
+Forced-reply prompts are the exception. Once a reviewer's answer is saved
+and the card in that chat shows it, the bot deletes its prompt and the
+answer, and a prompt left unanswered for
 24 hours is deleted on the next one-minute purge. Short hints ("Please reply
 with text.", "Use the buttons under the case to reply or add a note.") are
 deleted after 30 seconds. In a private chat the bot may always do this; in
@@ -271,6 +278,13 @@ Without it, or after the 48-hour window, the delete fails silently and the
 message stays. Prompts are held in memory: after a restart the bot can no
 longer delete prompts it sent before, and a reviewer presses the card button
 again.
+
+If Telegram refuses a card edit (for example a rate limit or a network
+error), the copy is marked and the hourly batch edits it again
+(`card_edit_failed` in the log, `refreshes` in the "batch retried" line).
+While the acting reviewer's own copy is behind, their prompt and answer stay
+in the chat with the hint "Saved. The card will update shortly.", and are
+deleted once the batch has updated that copy.
 
 Reviewers act from their own accounts. Replies sent as an anonymous group
 admin are refused.
@@ -329,7 +343,10 @@ Team chat or topic:
 
 Departments and regions are labels on the case. Adding or renaming one
 changes what members can choose; a removed department's open cases keep
-working and show the stored key on their card.
+working and show the stored key on their card. Members see the names and
+descriptions from `memberDepartments` in `src/copy.ts`, keyed by the
+department key; a new key without an entry there is shown to members by its
+config label until one is added.
 
 ## 7. Local development and tests
 

@@ -95,13 +95,23 @@ describe('member flow', () => {
     const text = plainText(String(call.payload.text));
     const [intro, rest] = text.split('\n\n');
     expect(intro!.split('\n')).toHaveLength(2);
-    expect(rest).toBe('Step 1 of 6\nWhat would you like to send?');
+    expect(text.split('\n\n').slice(1).join('\n\n')).toBe(
+      'Step 1 of 6\nWhat would you like to send?\n\n' +
+        '💡 Idea: a problem you noticed and how you would fix it.\n' +
+        '💬 Feedback: what went well or badly, for example an event, a process or a team.\n' +
+        '🤝 Working with someone: a conflict or concern involving a specific person. Confidential.\n' +
+        '🛡 Compliance concern: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n' +
+        'Ideas and feedback are read by the UzSU Germany leadership team. Confidential cases go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
+    );
+    expect(rest).toContain('Step 1 of 6');
+    expect(String(call.payload.text)).toContain('💡 <b>Idea</b>: a problem');
+    // One type button per row.
     const markup = call.payload.reply_markup as { inline_keyboard: { text: string }[][] };
-    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual([
-      'Idea',
-      'Feedback',
-      'Working with someone',
-      'Compliance concern',
+    expect(markup.inline_keyboard.map((row) => row.map((b) => b.text))).toEqual([
+      ['💡 Idea'],
+      ['💬 Feedback'],
+      ['🤝 Working with someone'],
+      ['🛡 Compliance concern'],
     ]);
   });
 

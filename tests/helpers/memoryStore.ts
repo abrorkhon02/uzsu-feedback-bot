@@ -160,7 +160,7 @@ export class MemoryCaseStore implements CaseStore {
         (c) => c.caseId === caseId && c.kind === copy.kind && c.chatId === copy.chatId,
       );
       if (duplicate) continue;
-      this.cards.set(copy.id, { ...copy, caseId, messageId: null, deliveryPending: true });
+      this.cards.set(copy.id, { ...copy, caseId, messageId: null, deliveryPending: true, refreshPending: false });
     }
   }
 
@@ -218,7 +218,7 @@ export class MemoryCaseStore implements CaseStore {
 
   setCardMessage(copyId: string, messageId: number, threadId: number | null, notices: NewCardNotice[] = []): Promise<void> {
     const copy = this.cards.get(copyId);
-    if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false });
+    if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false, refreshPending: false });
     return this.queueNotices(notices, { rearm: true });
   }
 
@@ -270,9 +270,25 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve(copy ? { ...copy } : null);
   }
 
+  markRefreshPending(caseId: string): Promise<void> {
+    for (const copy of this.cards.values()) {
+      if (copy.caseId === caseId && !copy.deliveryPending && copy.messageId !== null) copy.refreshPending = true;
+    }
+    return Promise.resolve();
+  }
+
+  clearRefreshPending(copyId: string): Promise<void> {
+    const copy = this.cards.get(copyId);
+    if (copy) copy.refreshPending = false;
+    return Promise.resolve();
+  }
+
   listCaseIdsWithPendingDelivery(): Promise<string[]> {
     const pendingCards = [...this.cards.values()].filter(
-      (c) => c.deliveryPending || [...this.notices.values()].some((n) => n.cardId === c.id && n.deliveryPending),
+      (c) =>
+        c.deliveryPending ||
+        c.refreshPending ||
+        [...this.notices.values()].some((n) => n.cardId === c.id && n.deliveryPending),
     );
     return Promise.resolve([...new Set(pendingCards.map((c) => c.caseId))]);
   }

@@ -83,6 +83,11 @@ export interface ShownMessage {
   deleted: boolean;
 }
 
+/** The full callback data of the button `data` on a message, token included. */
+export function buttonFor(message: ShownMessage, data: string): string | undefined {
+  return message.buttons.find((b) => b === data || b.startsWith(`${data}#`));
+}
+
 function inlineData(markup: unknown): string[] {
   const rows = (markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard;
   return rows ? rows.flat().map((b) => b.callback_data ?? '') : [];
@@ -101,6 +106,8 @@ export class TelegramStub {
   readonly shown = new Map<string, ShownMessage>();
   /** Texts rejected by the HTML check; tests expect this to stay empty. */
   readonly htmlErrors: string[] = [];
+  /** Inline keyboards with an empty row; tests expect this to stay empty. */
+  readonly markupErrors: string[] = [];
   /** Jobs the app scheduled for later (hint deletion); run with runScheduled(). */
   readonly scheduled: { job: () => void; ms: number }[] = [];
   /** Bot profile state behind getMy* and setMy*. */
@@ -156,6 +163,8 @@ export class TelegramStub {
     }
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
     this.calls.push(call);
+    const rows = (plain.reply_markup as { inline_keyboard?: unknown[][] } | undefined)?.inline_keyboard;
+    if (rows?.some((row) => row.length === 0)) this.markupErrors.push(`${method}: empty keyboard row`);
     if ((method === 'sendMessage' || method === 'editMessageText') && typeof plain.text === 'string') {
       const text = plain.text;
       const problem = plain.parse_mode === 'HTML' ? htmlProblem(text) : null;
@@ -226,11 +235,15 @@ export class TelegramStub {
     for (const { job } of this.scheduled.splice(0)) job();
   }
 
-  /** The newest message in a chat that currently carries the button, or undefined. */
+  /**
+   * The newest message in a chat that currently carries the button, or
+   * undefined. A button bound to a flow ("m:dept:IT#<token>") matches its
+   * data without the token.
+   */
   messageWithButton(chatId: number, data: string): ShownMessage | undefined {
     let found: ShownMessage | undefined;
     for (const m of this.shown.values()) {
-      if (m.chatId === chatId && !m.deleted && m.buttons.includes(data)) {
+      if (m.chatId === chatId && !m.deleted && buttonFor(m, data) !== undefined) {
         if (!found || m.messageId > found.messageId) found = m;
       }
     }
