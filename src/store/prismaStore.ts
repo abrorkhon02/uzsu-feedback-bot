@@ -2,7 +2,9 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { dbToIsoDate, isoDateToDb } from '../domain/dates';
 import type {
   CardCopy,
+  CardNotice,
   NewCardCopy,
+  NewCardNotice,
   CaseEventRecord,
   CaseRecord,
   CaseStatus,
@@ -21,6 +23,32 @@ const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 type CaseRow = Prisma.CaseGetPayload<{ include: { submitter: true } }>;
 type EventRow = Prisma.CaseEventGetPayload<object>;
 type CardRow = Prisma.CaseCardGetPayload<object>;
+type NoticeRow = Prisma.CaseCardNoticeGetPayload<object>;
+
+async function queueNoticesIn(tx: Prisma.TransactionClient, notices: NewCardNotice[], rearm: boolean): Promise<void> {
+  if (notices.length === 0) return;
+  await tx.caseCardNotice.createMany({
+    data: notices.map((n) => ({ id: n.id, cardId: n.cardId, eventId: n.eventId, actorName: n.actorName })),
+    skipDuplicates: true,
+  });
+  if (!rearm) return;
+  for (const n of notices) {
+    await tx.caseCardNotice.updateMany({
+      where: { cardId: n.cardId, eventId: n.eventId, deliveryPending: false },
+      data: { deliveryPending: true },
+    });
+  }
+}
+
+function toNotice(row: NoticeRow): CardNotice {
+  return {
+    id: row.id,
+    cardId: row.cardId,
+    eventId: row.eventId,
+    actorName: row.actorName,
+    deliveryPending: row.deliveryPending,
+  };
+}
 
 function toCard(row: CardRow): CardCopy {
   return {
@@ -336,36 +364,71 @@ export class PrismaCaseStore implements CaseStore {
     await this.prisma.caseCard.deleteMany({ where: { id: copyId } });
   }
 
-  async markCardDelivered(copyId: string, messageId: number): Promise<boolean> {
-    const updated = await this.prisma.caseCard.updateMany({
-      where: { id: copyId, deliveryPending: true },
-      data: { deliveryPending: false, messageId },
+  async markCardDelivered(copyId: string, messageId: number, notices: NewCardNotice[] = []): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.caseCard.updateMany({
+        where: { id: copyId, deliveryPending: true },
+        data: { deliveryPending: false, messageId },
+      });
+      if (updated.count !== 1) return false;
+      await queueNoticesIn(tx, notices, false);
+      return true;
+    });
+  }
+
+  async setCardMessage(
+    copyId: string,
+    messageId: number,
+    threadId: number | null,
+    notices: NewCardNotice[] = [],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.caseCard.updateMany({ where: { id: copyId }, data: { deliveryPending: false, messageId, threadId } });
+      await queueNoticesIn(tx, notices, true);
+    });
+  }
+
+  async queueNotices(notices: NewCardNotice[], options: { rearm?: boolean } = {}): Promise<void> {
+    if (notices.length === 0) return;
+    await this.prisma.$transaction((tx) => queueNoticesIn(tx, notices, options.rearm ?? false));
+  }
+
+  async listPendingNotices(cardId: string): Promise<CardNotice[]> {
+    const rows = await this.prisma.caseCardNotice.findMany({
+      where: { cardId, deliveryPending: true },
+      orderBy: { event: { seq: 'asc' } },
+    });
+    return rows.map(toNotice);
+  }
+
+  async markNoticeDelivered(noticeId: string): Promise<boolean> {
+    const updated = await this.prisma.caseCardNotice.updateMany({
+      where: { id: noticeId, deliveryPending: true },
+      data: { deliveryPending: false },
     });
     return updated.count === 1;
   }
 
-  async setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void> {
-    await this.prisma.caseCard.updateMany({
-      where: { id: copyId },
-      data: { deliveryPending: false, messageId, threadId },
-    });
-  }
-
-  async listCaseIdsWithPendingCards(): Promise<string[]> {
-    const rows = await this.prisma.caseCard.findMany({
-      where: { deliveryPending: true },
+  async listCaseIdsWithPendingDelivery(): Promise<string[]> {
+    const cards = await this.prisma.caseCard.findMany({
+      where: { OR: [{ deliveryPending: true }, { notices: { some: { deliveryPending: true } } }] },
       distinct: ['caseId'],
       select: { caseId: true },
     });
-    return rows.map((r) => r.caseId);
+    return cards.map((r) => r.caseId);
   }
 
-  async countPendingDmCards(): Promise<{ cards: number; reviewers: number }> {
-    const rows = await this.prisma.caseCard.findMany({
-      where: { deliveryPending: true, kind: 'DM_CARD' },
+  async countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }> {
+    const cards = await this.prisma.caseCard.findMany({
+      where: { kind: 'DM_CARD', deliveryPending: true },
       select: { chatId: true },
     });
-    return { cards: rows.length, reviewers: new Set(rows.map((r) => r.chatId)).size };
+    const notices = await this.prisma.caseCardNotice.findMany({
+      where: { deliveryPending: true, card: { kind: 'DM_CARD' } },
+      select: { card: { select: { chatId: true } } },
+    });
+    const reviewers = new Set([...cards.map((r) => r.chatId), ...notices.map((n) => n.card.chatId)]);
+    return { cards: cards.length, notices: notices.length, reviewers: reviewers.size };
   }
 
   async listPendingCaseIds(): Promise<string[]> {

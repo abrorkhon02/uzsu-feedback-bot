@@ -233,9 +233,21 @@ describe('anonymity guarantee', () => {
 
     // Case A is withdrawn after delivery; the second batch applies it.
     await withdraw(caseA.key);
+    // The detail fails twice for the chair in this batch (delivery and
+    // retry pass) and stays pending for that copy only.
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
     const second = await h.app.runBatch();
     expect(second).toMatchObject({ withdrawals: 1, pushes: 1, additions: 1 });
-    for (const r of SENSITIVE) expect(h.tg.textsTo(r.id).join('\n')).toContain('It was the second evening.');
+    expect(h.tg.textsTo(chair.id).join('\n')).not.toContain('It was the second evening.');
+    const pendingNotices = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM case_card_notices WHERE delivery_pending`;
+    expect(pendingNotices[0]!.n).toBe(1);
+    expect((await scanDatabase(prisma)).hits).toEqual([]);
+    expect(await h.app.runBatch()).toMatchObject({ notices: 1, additions: 0 });
+    for (const r of SENSITIVE) {
+      expect(h.tg.textsTo(r.id).filter((t) => t.includes('It was the second evening.'))).toHaveLength(1);
+    }
     await act(h, deputy, 'decl', caseD.caseId, 'Resolved in a conversation.');
     expect((await h.store.findCaseById(caseA.caseId))!.status).toBe('WITHDRAWN');
     expect(h.tg.textsTo(nora.id).some((t) => t.startsWith('Update on your case'))).toBe(true);
@@ -255,9 +267,12 @@ describe('anonymity guarantee', () => {
     const types = new Set(columns.map((c) => c.data_type));
     for (const t of ['text', 'character varying', 'bigint']) expect(types.has(t)).toBe(true);
     expect(new Set(columns.map((c) => c.table_name))).toEqual(
-      new Set(['_prisma_migrations', 'case_cards', 'case_events', 'cases', 'submitters']),
+      new Set(['_prisma_migrations', 'case_card_notices', 'case_cards', 'case_events', 'cases', 'submitters']),
     );
     expect(hits).toEqual([]);
+    // The scan covered real notice rows: details and relays owed to copies.
+    const noticeRows = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM case_card_notices`;
+    expect(noticeRows[0]!.n).toBeGreaterThan(0);
 
     // The team chat never received anything of the person cases.
     for (const ref of [caseB.reference, caseD.reference]) expect(teamCallsMentioning(ref)).toEqual([]);

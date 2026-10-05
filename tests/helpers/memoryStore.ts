@@ -1,6 +1,8 @@
 import type {
   CardCopy,
+  CardNotice,
   NewCardCopy,
+  NewCardNotice,
   CaseEventRecord,
   CaseRecord,
   CaseStatus,
@@ -24,6 +26,7 @@ export class MemoryCaseStore implements CaseStore {
   readonly cases = new Map<string, Row>();
   readonly events = new Map<string, CaseEventRecord>();
   readonly cards = new Map<string, CardCopy>();
+  readonly notices = new Map<string, CardNotice>();
   /** Makes the next insertCase fail, to exercise error paths. */
   failNextInsert = false;
 
@@ -238,30 +241,95 @@ export class MemoryCaseStore implements CaseStore {
 
   removeCard(copyId: string): Promise<void> {
     this.cards.delete(copyId);
+    for (const notice of [...this.notices.values()]) if (notice.cardId === copyId) this.notices.delete(notice.id);
     return Promise.resolve();
   }
 
-  markCardDelivered(copyId: string, messageId: number): Promise<boolean> {
+  markCardDelivered(copyId: string, messageId: number, notices: NewCardNotice[] = []): Promise<boolean> {
     const copy = this.cards.get(copyId);
     if (!copy?.deliveryPending) return Promise.resolve(false);
     copy.deliveryPending = false;
     copy.messageId = messageId;
-    return Promise.resolve(true);
+    return this.queueNotices(notices).then(
+      () => true,
+      (error: unknown) => {
+        copy.deliveryPending = true;
+        copy.messageId = null;
+        throw error;
+      },
+    );
   }
 
-  setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void> {
+  setCardMessage(copyId: string, messageId: number, threadId: number | null, notices: NewCardNotice[] = []): Promise<void> {
     const copy = this.cards.get(copyId);
     if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false });
+    return this.queueNotices(notices, { rearm: true });
+  }
+
+  /** Mirrors the case_card_notices_match trigger. */
+  private checkNotice(notice: NewCardNotice): void {
+    const card = this.cards.get(notice.cardId);
+    const event = this.events.get(notice.eventId);
+    if (!card || !event) throw new Error('notice references a missing row');
+    if (card.caseId !== event.caseId) throw new Error("a notice event belongs to the copy's case");
+    if (card.messageId === null) throw new Error('a notice needs a delivered card copy');
+    if (event.seq === null) throw new Error('a notice needs an event released to reviewers');
+    const reviewerKind = ['STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE'].includes(event.kind);
+    if (reviewerKind !== (notice.actorName !== null)) throw new Error('a notice names the actor only for reviewer actions');
+  }
+
+  queueNotices(notices: NewCardNotice[], options: { rearm?: boolean } = {}): Promise<void> {
+    try {
+      for (const notice of notices) this.checkNotice(notice);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error('queue failed'));
+    }
+    for (const notice of notices) {
+      const existing = [...this.notices.values()].find((n) => n.cardId === notice.cardId && n.eventId === notice.eventId);
+      if (existing) {
+        if (options.rearm) existing.deliveryPending = true;
+        continue;
+      }
+      this.notices.set(notice.id, { ...notice, deliveryPending: true });
+    }
     return Promise.resolve();
   }
 
-  listCaseIdsWithPendingCards(): Promise<string[]> {
-    return Promise.resolve([...new Set([...this.cards.values()].filter((c) => c.deliveryPending).map((c) => c.caseId))]);
+  listPendingNotices(cardId: string): Promise<CardNotice[]> {
+    const seq = (n: CardNotice) => this.events.get(n.eventId)?.seq ?? 0;
+    return Promise.resolve(
+      [...this.notices.values()]
+        .filter((n) => n.cardId === cardId && n.deliveryPending)
+        .sort((a, b) => seq(a) - seq(b))
+        .map((n) => ({ ...n })),
+    );
   }
 
-  countPendingDmCards(): Promise<{ cards: number; reviewers: number }> {
-    const pending = [...this.cards.values()].filter((c) => c.deliveryPending && c.kind === 'DM_CARD');
-    return Promise.resolve({ cards: pending.length, reviewers: new Set(pending.map((c) => c.chatId)).size });
+  markNoticeDelivered(noticeId: string): Promise<boolean> {
+    const notice = this.notices.get(noticeId);
+    if (!notice?.deliveryPending) return Promise.resolve(false);
+    notice.deliveryPending = false;
+    return Promise.resolve(true);
+  }
+
+  listCaseIdsWithPendingDelivery(): Promise<string[]> {
+    const pendingCards = [...this.cards.values()].filter(
+      (c) => c.deliveryPending || [...this.notices.values()].some((n) => n.cardId === c.id && n.deliveryPending),
+    );
+    return Promise.resolve([...new Set(pendingCards.map((c) => c.caseId))]);
+  }
+
+  countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }> {
+    const dm = [...this.cards.values()].filter((c) => c.kind === 'DM_CARD');
+    const cards = dm.filter((c) => c.deliveryPending);
+    const notices = [...this.notices.values()].filter(
+      (n) => n.deliveryPending && dm.some((c) => c.id === n.cardId),
+    );
+    const reviewers = new Set([
+      ...cards.map((c) => c.chatId),
+      ...notices.map((n) => this.cards.get(n.cardId)!.chatId),
+    ]);
+    return Promise.resolve({ cards: cards.length, notices: notices.length, reviewers: reviewers.size });
   }
 
   listPendingCaseIds(): Promise<string[]> {
@@ -326,7 +394,7 @@ export class MemoryCaseStore implements CaseStore {
         if (event.caseId === row.id) this.events.delete(event.id);
       }
       for (const card of [...this.cards.values()]) {
-        if (card.caseId === row.id) this.cards.delete(card.id);
+        if (card.caseId === row.id) void this.removeCard(card.id);
       }
     }
     return Promise.resolve(doomed.length);

@@ -84,6 +84,17 @@ CREATE TABLE "case_cards" (
     CONSTRAINT "case_cards_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "case_card_notices" (
+    "id" UUID NOT NULL,
+    "card_id" UUID NOT NULL,
+    "event_id" UUID NOT NULL,
+    "actor_name" VARCHAR(64),
+    "delivery_pending" BOOLEAN NOT NULL DEFAULT true,
+
+    CONSTRAINT "case_card_notices_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "cases_reference_key" ON "cases"("reference");
 
@@ -117,6 +128,12 @@ CREATE INDEX "case_cards_delivery_pending_idx" ON "case_cards"("delivery_pending
 -- CreateIndex
 CREATE UNIQUE INDEX "case_cards_case_id_kind_chat_id_key" ON "case_cards"("case_id", "kind", "chat_id");
 
+-- CreateIndex
+CREATE INDEX "case_card_notices_delivery_pending_idx" ON "case_card_notices"("delivery_pending");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "case_card_notices_card_id_event_id_key" ON "case_card_notices"("card_id", "event_id");
+
 -- AddForeignKey
 ALTER TABLE "cases" ADD CONSTRAINT "cases_submitter_id_fkey" FOREIGN KEY ("submitter_id") REFERENCES "submitters"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
@@ -125,6 +142,12 @@ ALTER TABLE "case_events" ADD CONSTRAINT "case_events_case_id_fkey" FOREIGN KEY 
 
 -- AddForeignKey
 ALTER TABLE "case_cards" ADD CONSTRAINT "case_cards_case_id_fkey" FOREIGN KEY ("case_id") REFERENCES "cases"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "case_card_notices" ADD CONSTRAINT "case_card_notices_card_id_fkey" FOREIGN KEY ("card_id") REFERENCES "case_cards"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "case_card_notices" ADD CONSTRAINT "case_card_notices_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "case_events"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- Anonymity and ordering constraints (hand-written; Prisma does not model
 -- CHECK constraints or triggers but preserves them).
@@ -253,3 +276,66 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER "case_cards_match_route"
     BEFORE INSERT OR UPDATE ON "case_cards"
     FOR EACH ROW EXECUTE FUNCTION "case_cards_match_route"();
+
+-- A case keeps its type and route for life, and a released case never
+-- returns to pending. Together with the checks on case_cards this keeps a
+-- PERSON or COMPLIANCE case from ever holding a team-chat copy, even through
+-- an update of the case row itself.
+CREATE FUNCTION "cases_route_is_fixed"() RETURNS trigger AS $$
+BEGIN
+    IF NEW."route_key" IS DISTINCT FROM OLD."route_key" OR NEW."type" IS DISTINCT FROM OLD."type" THEN
+        RAISE EXCEPTION 'a case keeps its type and route'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW."delivery_pending" AND NOT OLD."delivery_pending" THEN
+        RAISE EXCEPTION 'a released case cannot return to pending'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "cases_route_is_fixed"
+    BEFORE UPDATE ON "cases"
+    FOR EACH ROW EXECUTE FUNCTION "cases_route_is_fixed"();
+
+-- A notice belongs to a delivered copy of the same case and to an event
+-- already released to reviewers (it has a seq; an anonymous submitter action
+-- gets one only at the hourly batch). Notices about a reviewer action carry
+-- that reviewer's first name; notices about the submitter carry none.
+CREATE FUNCTION "case_card_notices_match"() RETURNS trigger AS $$
+DECLARE
+    card_case UUID;
+    card_message INTEGER;
+    event_case UUID;
+    event_seq INTEGER;
+    event_kind "CaseEventKind";
+BEGIN
+    SELECT "case_id", "message_id" INTO card_case, card_message FROM "case_cards" WHERE "id" = NEW."card_id";
+    SELECT "case_id", "seq", "kind" INTO event_case, event_seq, event_kind FROM "case_events" WHERE "id" = NEW."event_id";
+    IF card_case IS NULL OR event_case IS NULL THEN
+        RETURN NEW; -- The foreign keys report a missing row.
+    END IF;
+    IF card_case <> event_case THEN
+        RAISE EXCEPTION 'a notice event belongs to the copy''s case'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF card_message IS NULL THEN
+        RAISE EXCEPTION 'a notice needs a delivered card copy'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF event_seq IS NULL THEN
+        RAISE EXCEPTION 'a notice needs an event released to reviewers'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (event_kind IN ('STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE')) <> (NEW."actor_name" IS NOT NULL) THEN
+        RAISE EXCEPTION 'a notice names the actor only for reviewer actions'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "case_card_notices_match"
+    BEFORE INSERT OR UPDATE ON "case_card_notices"
+    FOR EACH ROW EXECUTE FUNCTION "case_card_notices_match"();

@@ -46,7 +46,8 @@ export const routingSchema = z
     team: z
       .object({
         chatId: z.number().int().refine((n) => n < 0, 'chatId must be a group chat id (negative number)'),
-        topicId: z.number().int().positive().optional(),
+        // The "Internal Feedback" forum topic. Required: managers act only from it.
+        topicId: z.number().int().positive(),
       })
       .strict(),
     departments: z.array(departmentSchema).min(1).max(20),

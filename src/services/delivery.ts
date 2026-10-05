@@ -5,7 +5,7 @@ import { buttons, caseKindLabel, push, reviewer, routeLabel, statusLabel } from 
 import { berlinDateTime } from '../domain/dates';
 import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
 import { newId } from '../domain/keys';
-import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy } from '../domain/types';
+import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from './caseService';
@@ -42,6 +42,8 @@ export interface BatchResult {
   cards: number;
   /** Card copies delivered on retry (for example a reviewer's DM). */
   copies: number;
+  /** Notices to card copies delivered on retry. */
+  notices: number;
   additions: number;
   withdrawals: number;
   superseded: number;
@@ -147,7 +149,7 @@ export class Delivery {
   /** Where copies of a released case belong under the current config. */
   private desiredCopies(record: CaseRecord): Omit<NewCardCopy, 'id'>[] {
     if (record.routeKey === TEAM_ROUTE) {
-      return [{ kind: 'TEAM_CARD', chatId: this.routing.team.chatId, threadId: this.routing.team.topicId ?? null }];
+      return [{ kind: 'TEAM_CARD', chatId: this.routing.team.chatId, threadId: this.routing.team.topicId }];
     }
     return dmRecipients(this.routing, record.routeKey).map((chatId) => ({ kind: 'DM_CARD', chatId, threadId: null }));
   }
@@ -199,31 +201,96 @@ export class Delivery {
         );
   }
 
-  /**
-   * Sends every pending copy. A copy delivered late (a reviewer who had not
-   * started the bot yet) also receives the details the submitter added
-   * before, so every copy ends up complete. Failures stay pending for the
-   * hourly batch. Must run under the case's card lock.
-   */
-  private async deliverPending(record: CaseRecord, copies: CardCopy[], events: CaseEventRecord[]): Promise<number> {
-    let delivered = 0;
-    for (const copy of copies) {
-      if (!copy.deliveryPending) continue;
-      try {
-        const sent = await this.sendCard(record, events, copy.chatId, copy.threadId);
-        if (!(await this.cases.store.markCardDelivered(copy.id, sent.message_id))) continue;
-        delivered += 1;
-        const live: CardCopy = { ...copy, messageId: sent.message_id, deliveryPending: false };
-        for (const event of events) {
-          if (event.kind === 'SUBMITTER_ADDITION' && !event.deliveryPending && event.text) {
-            await this.replyTo(live, this.additionText(record, event));
-          }
-        }
-      } catch (error) {
-        logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_card_failed' : 'team_card_failed');
-      }
+  /** The text of a notice about `event`, sent as a reply to a card copy. */
+  private noticeText(record: CaseRecord, event: CaseEventRecord, actorName: string | null): string | null {
+    const name = actorName ?? reviewer.fallbackName;
+    switch (event.kind) {
+      case 'SUBMITTER_ADDITION':
+        return event.text ? this.additionText(record, event) : null;
+      case 'WITHDRAWN':
+        return reviewer.withdrawnNotice(record.reference);
+      case 'STATUS_CHANGE':
+        return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus) : null;
+      case 'PUBLIC_REPLY':
+        return reviewer.relayReply(name, record.reference, event.text ?? '');
+      case 'INTERNAL_NOTE':
+        return reviewer.relayNote(name, record.reference, event.text ?? '');
     }
-    return delivered;
+  }
+
+  /**
+   * Notices for every detail the submitter added that has been released to
+   * reviewers (it has a seq; an anonymous one only after its batch). A copy
+   * delivered late or reposted receives these, so every copy is complete.
+   */
+  private additionNotices(copy: CardCopy, events: CaseEventRecord[]): NewCardNotice[] {
+    return events
+      .filter((e) => e.kind === 'SUBMITTER_ADDITION' && e.seq !== null && e.text)
+      .map((e) => ({ id: newId(), cardId: copy.id, eventId: e.id, actorName: null }));
+  }
+
+  /**
+   * Sends a pending copy's card. Delivery and the notices for the details
+   * added before are recorded in one transaction. Throws when Telegram
+   * refuses; returns null when the copy was delivered meanwhile.
+   */
+  private async sendPendingCopy(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<CardCopy | null> {
+    const sent = await this.sendCard(record, events, copy.chatId, copy.threadId);
+    const live: CardCopy = { ...copy, messageId: sent.message_id, deliveryPending: false };
+    const delivered = await this.cases.store.markCardDelivered(copy.id, sent.message_id, this.additionNotices(live, events));
+    return delivered ? live : null;
+  }
+
+  /**
+   * Sends a delivered copy's pending notices in event order. Each is cleared
+   * only after Telegram accepted it; on a failure the rest wait for the
+   * hourly batch, which keeps them in order. Returns the number sent.
+   */
+  private async drainNotices(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<number> {
+    let sent = 0;
+    for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
+      const event = events.find((e) => e.id === notice.eventId);
+      const text = event ? this.noticeText(record, event, notice.actorName) : null;
+      if (text !== null) {
+        try {
+          await this.replyTo(copy, text);
+        } catch (error) {
+          logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_notice_failed' : 'team_notice_failed');
+          break;
+        }
+      }
+      if ((await this.cases.store.markNoticeDelivered(notice.id)) && text !== null) sent += 1;
+    }
+    return sent;
+  }
+
+  /**
+   * Sends every pending copy and every pending notice of the given copies.
+   * Failures stay pending for the hourly batch. Must run under the case's
+   * card lock.
+   */
+  private async settleCopies(
+    record: CaseRecord,
+    copies: CardCopy[],
+    events: CaseEventRecord[],
+  ): Promise<{ cards: number; notices: number }> {
+    const result = { cards: 0, notices: 0 };
+    for (const original of copies) {
+      let copy = original;
+      if (copy.deliveryPending) {
+        try {
+          const live = await this.sendPendingCopy(record, copy, events);
+          if (!live) continue;
+          copy = live;
+          result.cards += 1;
+        } catch (error) {
+          logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_card_failed' : 'team_card_failed');
+          continue;
+        }
+      }
+      result.notices += await this.drainNotices(record, copy, events);
+    }
+    return result;
   }
 
   private withCards<T>(caseId: string, work: (record: CaseRecord) => Promise<T>, idle: T): Promise<T> {
@@ -246,19 +313,22 @@ export class Delivery {
     return released;
   }
 
-  /** Sends the pending copies of a released case. Returns how many were sent. */
-  syncCards(caseId: string): Promise<number> {
+  /**
+   * Sends the pending copies and pending notices of a released case.
+   * Returns how many of each were sent.
+   */
+  syncCards(caseId: string): Promise<{ cards: number; notices: number }> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
-        return this.deliverPending(record, await this.reconcile(record), events);
+        return this.settleCopies(record, await this.reconcile(record), events);
       },
-      0,
+      { cards: 0, notices: 0 },
     );
   }
 
-  /** Shows the current status on every copy, sending any pending copy too. */
+  /** Shows the current status on every copy, sending anything pending too. */
   refreshCards(caseId: string): Promise<void> {
     return this.withCards(
       caseId,
@@ -275,42 +345,43 @@ export class Delivery {
             if (!isNotModified(error)) logError(this.logger, error, 'card_edit_failed');
           }
         }
-        await this.deliverPending(record, copies, events);
+        await this.settleCopies(record, copies, events);
       },
       undefined,
     );
   }
 
   /**
-   * Sends a notice as a reply to every delivered copy, except copies in
-   * `excludeChatId` (the chat the acting reviewer already sees). Returns the
-   * number of copies reached.
+   * Queues a notice about a released event for every delivered copy, except
+   * copies in `excludeChatId` (the chat the acting reviewer already sees),
+   * then sends what is pending. A copy still pending receives the details
+   * added before once its card is delivered. `actorName` names the reviewer
+   * for a notice about a reviewer action.
    */
-  postToCards(caseId: string, text: string, excludeChatId?: number): Promise<number> {
+  postEvent(caseId: string, eventId: string, options: { actorName?: string; excludeChatId?: number } = {}): Promise<void> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
+        const event = events.find((e) => e.id === eventId);
         const copies = await this.reconcile(record);
-        await this.deliverPending(record, copies, events);
-        let reached = 0;
-        for (const copy of await this.cases.store.listCards(caseId)) {
-          if (copy.messageId === null || copy.chatId === excludeChatId) continue;
-          try {
-            if (await this.replyTo(copy, text)) reached += 1;
-          } catch (error) {
-            logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_notice_failed' : 'team_notice_failed');
-          }
+        if (event && event.seq !== null) {
+          await this.cases.store.queueNotices(
+            copies
+              .filter((c) => c.messageId !== null && c.chatId !== options.excludeChatId)
+              .map((c) => ({ id: newId(), cardId: c.id, eventId, actorName: options.actorName ?? null })),
+          );
         }
-        return reached;
+        await this.settleCopies(record, copies, events);
       },
-      0,
+      undefined,
     );
   }
 
   /**
    * Reposts the card for /case at the given place, which must hold one of
-   * the case's copies, and points that copy at the new message.
+   * the case's copies, followed by every released detail the submitter
+   * added, through the same pending-notice path as a late delivery.
    */
   repostCard(caseId: string, place: { chatId: number; threadId: number | null }): Promise<boolean> {
     return this.withCards(
@@ -319,9 +390,19 @@ export class Delivery {
         const events = await this.cases.listEvents(caseId);
         const copy = (await this.reconcile(record)).find((c) => c.chatId === place.chatId);
         if (!copy) return false;
+        if (copy.deliveryPending) {
+          const live = await this.sendPendingCopy(record, copy, events);
+          if (live) await this.drainNotices(record, live, events);
+          return true;
+        }
         const sent = await this.sendCard(record, events, place.chatId, place.threadId);
-        if (copy.deliveryPending) await this.cases.store.markCardDelivered(copy.id, sent.message_id);
-        else await this.cases.store.setCardMessage(copy.id, sent.message_id, copy.kind === 'DM_CARD' ? null : place.threadId);
+        const live: CardCopy = {
+          ...copy,
+          messageId: sent.message_id,
+          threadId: copy.kind === 'DM_CARD' ? null : place.threadId,
+        };
+        await this.cases.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
+        await this.drainNotices(record, live, events);
         return true;
       },
       false,
@@ -340,10 +421,13 @@ export class Delivery {
     }
   }
 
-  /** Logs how many reviewer DM copies are failing; counts only, never ids. */
+  /** Logs how many reviewer DM copies and notices are failing; counts only, never ids. */
   async reportPendingDms(): Promise<void> {
-    const { cards, reviewers } = await this.cases.store.countPendingDmCards();
-    this.logger.info({ pendingDmCards: cards, reviewersWithPendingDms: reviewers }, 'pending reviewer DMs');
+    const { cards, notices, reviewers } = await this.cases.store.countPendingDms();
+    this.logger.info(
+      { pendingDmCards: cards, pendingDmNotices: notices, reviewersWithPendingDms: reviewers },
+      'pending reviewer DMs',
+    );
   }
 
   /**
@@ -430,12 +514,17 @@ export class Delivery {
     }
   }
 
+  /**
+   * Fans a submitter event out to the card copies as pending notices. Once
+   * this returns, every copy's notice is durable, so the event itself can be
+   * marked delivered; sending is retried per copy.
+   */
   private async deliverEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     if (event.kind === 'SUBMITTER_ADDITION' && event.text) {
-      await this.postToCards(record.id, this.additionText(record, event));
+      await this.postEvent(record.id, event.id);
     } else if (event.kind === 'WITHDRAWN') {
       await this.refreshCards(record.id);
-      await this.postToCards(record.id, reviewer.withdrawnNotice(record.reference));
+      await this.postEvent(record.id, event.id);
     }
   }
 
@@ -464,6 +553,7 @@ export class Delivery {
     const result: BatchResult = {
       cards: 0,
       copies: 0,
+      notices: 0,
       additions: 0,
       withdrawals: 0,
       superseded: 0,
@@ -523,11 +613,13 @@ export class Delivery {
       }
     }
 
-    // Copies that failed earlier, such as DMs to a reviewer who had not yet
-    // started the bot.
-    for (const caseId of await this.cases.store.listCaseIdsWithPendingCards()) {
+    // Copies and notices that failed earlier, such as DMs to a reviewer who
+    // had not yet started the bot.
+    for (const caseId of await this.cases.store.listCaseIdsWithPendingDelivery()) {
       try {
-        result.copies += await this.syncCards(caseId);
+        const sent = await this.syncCards(caseId);
+        result.copies += sent.cards;
+        result.notices += sent.notices;
       } catch (error) {
         result.failures += 1;
         logError(this.logger, error, 'batch_copy_failed');
@@ -544,7 +636,7 @@ export class Delivery {
       }
     }
 
-    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0) this.logger.info({ ...result }, 'batch delivered');
+    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0) this.logger.info({ ...result }, 'batch delivered');
     return result;
   }
 }

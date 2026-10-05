@@ -37,7 +37,13 @@ export class TelegramStub {
   readonly calls: ApiCall[] = [];
   origin: number | null = null;
   private nextMessageId = 1000;
-  private readonly failures: { method: string; code: number; description: string; chatId?: number }[] = [];
+  private readonly failures: {
+    method: string;
+    code: number;
+    description: string;
+    chatId?: number;
+    textIncludes?: string;
+  }[] = [];
 
   private gate: { chatId: number; started: () => void; released: Promise<void> } | null = null;
 
@@ -54,9 +60,18 @@ export class TelegramStub {
     return { started: startedPromise, release };
   }
 
-  /** The next call of `method` (to `chatId`, when given) fails with a Bot API error. */
-  failNext(method: string, code: number, description: string, chatId?: number): void {
-    this.failures.push({ method, code, description, ...(chatId === undefined ? {} : { chatId }) });
+  /**
+   * The next call of `method` fails with a Bot API error; when given, only a
+   * call to `chatId` whose text contains `textIncludes`.
+   */
+  failNext(method: string, code: number, description: string, chatId?: number, textIncludes?: string): void {
+    this.failures.push({
+      method,
+      code,
+      description,
+      ...(chatId === undefined ? {} : { chatId }),
+      ...(textIncludes === undefined ? {} : { textIncludes }),
+    });
   }
 
   readonly transformer: Transformer = async (_prev, method, payload) => {
@@ -70,7 +85,10 @@ export class TelegramStub {
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
     this.calls.push(call);
     const failureIndex = this.failures.findIndex(
-      (f) => f.method === method && (f.chatId === undefined || f.chatId === plain.chat_id),
+      (f) =>
+        f.method === method &&
+        (f.chatId === undefined || f.chatId === plain.chat_id) &&
+        (f.textIncludes === undefined || (typeof plain.text === 'string' && plain.text.includes(f.textIncludes))),
     );
     if (failureIndex >= 0) {
       call.failed = true;

@@ -176,8 +176,8 @@ describe('routing and card copy constraints', () => {
       { id: newId(), kind: 'DM_CARD', chatId: 7770001, threadId: null },
       { id: newId(), kind: 'DM_CARD', chatId: 7770002, threadId: null },
     ]);
-    expect(await store.countPendingDmCards()).toEqual({ cards: 2, reviewers: 2 });
-    expect(await store.listCaseIdsWithPendingCards()).toEqual([sensitive.id]);
+    expect(await store.countPendingDms()).toEqual({ cards: 2, notices: 0, reviewers: 2 });
+    expect(await store.listCaseIdsWithPendingDelivery()).toEqual([sensitive.id]);
     const [first] = await store.listCards(sensitive.id);
     expect(await store.markCardDelivered(first!.id, 41)).toBe(true);
     expect(await store.markCardDelivered(first!.id, 42)).toBe(false);
@@ -185,7 +185,115 @@ describe('routing and card copy constraints', () => {
       messageId: 41,
       deliveryPending: false,
     });
-    expect(await store.countPendingDmCards()).toEqual({ cards: 1, reviewers: 1 });
+    expect(await store.countPendingDms()).toEqual({ cards: 1, notices: 0, reviewers: 1 });
+  });
+});
+
+describe('fixed routing and card notices', () => {
+  const sensitiveDraft: CaseDraftInput = { ...draft, type: 'PERSON', department: null, sentiment: null, routeKey: 'sensitive' };
+
+  async function released(input: CaseDraftInput, submitter: typeof named | null = named) {
+    const { record } = await service().createCase(input, submitter);
+    expect(await store.releaseCase(record.id, [])).toBe(true);
+    return record;
+  }
+
+  it('refuses any change of a case\'s route or type, and a return to pending', async () => {
+    const person = await released(sensitiveDraft);
+    const update = (sql: string) => prisma.$executeRawUnsafe(sql, person.id);
+    // Moving a PERSON case into the team route, even with a consistent row.
+    await expect(
+      update(`UPDATE cases SET route_key = 'team', type = 'IDEA', department = 'IT' WHERE id = $1::uuid`),
+    ).rejects.toThrow(/a case keeps its type and route/);
+    await expect(update(`UPDATE cases SET route_key = 'global' WHERE id = $1::uuid`)).rejects.toThrow(
+      /a case keeps its type and route/,
+    );
+    await expect(update(`UPDATE cases SET type = 'COMPLIANCE' WHERE id = $1::uuid`)).rejects.toThrow(
+      /a case keeps its type and route/,
+    );
+    await expect(update(`UPDATE cases SET delivery_pending = true WHERE id = $1::uuid`)).rejects.toThrow(
+      /cannot return to pending/,
+    );
+    // Other updates still work.
+    await expect(update(`UPDATE cases SET status = 'SEEN' WHERE id = $1::uuid`)).resolves.toBe(1);
+    expect(await store.findCaseById(person.id)).toMatchObject({ routeKey: 'sensitive', type: 'PERSON', status: 'SEEN' });
+  });
+
+  const insertNotice = (cardId: string, eventId: string, actorName: string | null, pending = true) =>
+    prisma.$executeRawUnsafe(
+      `INSERT INTO case_card_notices (id, card_id, event_id, actor_name, delivery_pending)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)`,
+      newId(),
+      cardId,
+      eventId,
+      actorName,
+      pending,
+    );
+
+  async function deliveredCopy(caseId: string, chatId: number) {
+    const id = newId();
+    await store.addCards(caseId, [{ id, kind: 'DM_CARD', chatId, threadId: null }]);
+    expect(await store.markCardDelivered(id, 500)).toBe(true);
+    return id;
+  }
+
+  it('ties a notice to a delivered copy and a released event of the same case', async () => {
+    const svc = service();
+    const person = await released(sensitiveDraft);
+    const other = await released(sensitiveDraft);
+    const card = await deliveredCopy(person.id, 7770001);
+    const pendingCard = newId();
+    await store.addCards(person.id, [{ id: pendingCard, kind: 'DM_CARD', chatId: 7770002, threadId: null }]);
+    const addition = await svc.addDetail(person.id, 'More.');
+    const status = await svc.reviewerSetStatus(person.id, 'SEEN', 7770001, null);
+    const foreign = await svc.reviewerReply(other.id, 7770001, 'Elsewhere.', 'INTERNAL_NOTE');
+    if (!addition.ok || !status.ok || !foreign.ok) throw new Error('setup failed');
+
+    await expect(insertNotice(card, addition.event.id, null)).resolves.toBe(1);
+    await expect(insertNotice(card, status.event.id, 'Sara')).resolves.toBe(1);
+    await expect(insertNotice(card, addition.event.id, null)).rejects.toThrow(/case_card_notices_card_id_event_id_key|23505/);
+    await expect(insertNotice(pendingCard, addition.event.id, null)).rejects.toThrow(/needs a delivered card copy/);
+    await expect(insertNotice(card, foreign.event.id, 'Sara')).rejects.toThrow(/belongs to the copy's case/);
+    const another = await deliveredCopy(person.id, 7770003);
+    await expect(insertNotice(another, status.event.id, null)).rejects.toThrow(/names the actor only for reviewer actions/);
+    await expect(insertNotice(another, addition.event.id, 'Sara')).rejects.toThrow(/names the actor only for reviewer actions/);
+  });
+
+  it('refuses a notice for an anonymous detail before its batch, and stores no time', async () => {
+    const svc = service();
+    const anonymous = await released(sensitiveDraft, null);
+    const card = await deliveredCopy(anonymous.id, 7770001);
+    const addition = await svc.addDetail(anonymous.id, 'Pending detail.');
+    if (!addition.ok) throw new Error('setup failed');
+    expect(addition.event.seq).toBeNull();
+    await expect(insertNotice(card, addition.event.id, null)).rejects.toThrow(/needs an event released to reviewers/);
+    await store.assignSeq(addition.event.id);
+    await expect(insertNotice(card, addition.event.id, null)).resolves.toBe(1);
+    const columns = await prisma.$queryRaw<{ data_type: string }[]>`
+      SELECT data_type::text FROM information_schema.columns WHERE table_name = 'case_card_notices'`;
+    expect(columns.some((c) => /^(time|date)/.test(c.data_type))).toBe(false);
+  });
+
+  it('delivers a copy and queues its replayed notices in one step, and clears a notice only once', async () => {
+    const svc = service();
+    const person = await released(sensitiveDraft);
+    const addition = await svc.addDetail(person.id, 'Before the copy.');
+    if (!addition.ok) throw new Error('setup failed');
+    const id = newId();
+    await store.addCards(person.id, [{ id, kind: 'DM_CARD', chatId: 7770002, threadId: null }]);
+    const notice = { id: newId(), cardId: id, eventId: addition.event.id, actorName: null };
+    expect(await store.markCardDelivered(id, 77, [notice])).toBe(true);
+    expect(await store.markCardDelivered(id, 78, [{ ...notice, id: newId() }])).toBe(false);
+    const [pending] = await store.listPendingNotices(id);
+    expect(pending).toMatchObject({ eventId: addition.event.id, deliveryPending: true });
+    expect(await store.countPendingDms()).toEqual({ cards: 0, notices: 1, reviewers: 1 });
+    expect(await store.listCaseIdsWithPendingDelivery()).toEqual([person.id]);
+    expect(await store.markNoticeDelivered(pending!.id)).toBe(true);
+    expect(await store.markNoticeDelivered(pending!.id)).toBe(false);
+    expect(await store.listCaseIdsWithPendingDelivery()).toEqual([]);
+    // A repost arms the same notice again.
+    await store.setCardMessage(id, 90, null, [{ ...notice, id: newId() }]);
+    expect(await store.listPendingNotices(id)).toHaveLength(1);
   });
 });
 

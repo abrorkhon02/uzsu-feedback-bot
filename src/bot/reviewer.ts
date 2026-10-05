@@ -80,8 +80,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
     if (!allowedActors(routing, record.routeKey).includes(from.id)) return false;
     if (record.routeKey === TEAM_ROUTE) {
       if (chat.id !== routing.team.chatId) return false;
-      const topic = routing.team.topicId;
-      return topic === undefined || ctx.msg?.message_thread_id === topic;
+      return ctx.msg?.message_thread_id === routing.team.topicId;
     }
     return chat.type === 'private' && chat.id === from.id;
   }
@@ -101,11 +100,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
     // Every copy shows the new status; other reviewers' DM copies also get
     // a short notice, since an edit alone does not notify them.
     await delivery.refreshCards(caseId);
-    await delivery.postToCards(
-      caseId,
-      reviewer.relayStatus(actorName(ctx), result.record.reference, target),
-      ctx.chat!.id,
-    );
+    await delivery.postEvent(caseId, result.event.id, { actorName: actorName(ctx), excludeChatId: ctx.chat!.id });
     await delivery.dispatchPushes(result.record.id);
     return { ok: true, reference: result.record.reference };
   }
@@ -233,11 +228,7 @@ export function reviewerComposer(deps: ReviewerDeps): Composer<BotContext> {
       await ctx.reply(reviewer.caseMissing);
       return;
     }
-    const relay =
-      kind === 'PUBLIC_REPLY'
-        ? reviewer.relayReply(actorName(ctx), record.reference, text)
-        : reviewer.relayNote(actorName(ctx), record.reference, text);
-    await delivery.postToCards(record.id, relay, ctx.chat.id);
+    await delivery.postEvent(record.id, result.event.id, { actorName: actorName(ctx), excludeChatId: ctx.chat.id });
     if (kind === 'PUBLIC_REPLY') {
       await delivery.dispatchPushes(result.record.id);
       await ctx.reply(reviewer.replySent(record.reference));

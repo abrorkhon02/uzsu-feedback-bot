@@ -421,7 +421,7 @@ describe('round 4: reviewer DM delivery failures', () => {
     expect(cardsTo(h, deputy.id)).toEqual([]);
     const pending = (await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending);
     expect(pending.map((c) => [c.chatId, c.messageId])).toEqual([[deputy.id, null]]);
-    expect(await h.store.countPendingDmCards()).toEqual({ cards: 1, reviewers: 1 });
+    expect(await h.store.countPendingDms()).toEqual({ cards: 1, notices: 0, reviewers: 1 });
     const logs = h.logs.join('');
     expect(logs).toContain('dm_card_failed');
     expect(logs).not.toContain(String(deputy.id));
@@ -435,7 +435,7 @@ describe('round 4: reviewer DM delivery failures', () => {
     expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
     expect(cardsTo(h, deputy.id)).toHaveLength(1);
     expect(String(cardsTo(h, deputy.id)[0]!.payload.text)).toContain(result.reference);
-    expect(await h.store.countPendingDmCards()).toEqual({ cards: 0, reviewers: 0 });
+    expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 0, reviewers: 0 });
     expect(await h.app.runBatch()).toMatchObject({ copies: 0 });
     expect(cardsTo(h, deputy.id)).toHaveLength(1);
     expect(teamMessages(h)).toEqual([]);
@@ -462,7 +462,7 @@ describe('round 4: reviewer DM delivery failures', () => {
     h.tg.failNext('sendMessage', 403, 'Forbidden', chair.id);
     await submitCase(h, alice, { ...person, anonymous: false });
     await submitCase(h, alice, { ...person, route: 'global', anonymous: false });
-    expect(await h.store.countPendingDmCards()).toEqual({ cards: 3, reviewers: 2 });
+    expect(await h.store.countPendingDms()).toEqual({ cards: 3, notices: 0, reviewers: 2 });
 
     const before = h.logs.length;
     await h.app.reportPendingDms();
@@ -537,5 +537,150 @@ describe('round 3: push order and single dispatch', () => {
 
     expect(pushesTo(alice.id)).toEqual([`Reply on your case ${result.reference}:\n\nOne reply only.\n\nUzSU Germany team`]);
     expect(await h.store.listPushPending()).toEqual([]);
+  });
+});
+
+describe('round 5: notices to card copies are durable per copy', () => {
+  const countIn = (chatId: number, text: string) => h.tg.textsTo(chatId).filter((t) => t.includes(text)).length;
+
+  async function addDetail(key: string, text: string, member = alice): Promise<void> {
+    await h.send(privateText(member, `/status ${key}`));
+    await h.send(privateCallback(member, 'm:detail'));
+    await h.send(privateText(member, text));
+  }
+
+  it('retries a failed detail replay to one reviewer in the batch and delivers it exactly once', async () => {
+    h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    // The deputy's card fails again while the detail goes out to the others.
+    h.tg.failNext('sendMessage', 403, 'Forbidden', deputy.id);
+    await addDetail(result.key, 'Detail for every reviewer.');
+    expect(countIn(secGen.id, 'Detail for every reviewer.')).toBe(1);
+    expect(countIn(chair.id, 'Detail for every reviewer.')).toBe(1);
+    expect(countIn(deputy.id, 'Detail for every reviewer.')).toBe(0);
+
+    // The batch delivers the deputy's card, but the replay of the detail fails.
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', deputy.id, 'Detail for every reviewer.');
+    expect(await h.app.runBatch()).toMatchObject({ copies: 1, notices: 0 });
+    expect(cardsTo(h, deputy.id)).toHaveLength(1);
+    expect(countIn(deputy.id, 'Detail for every reviewer.')).toBe(0);
+    expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 1, reviewers: 1 });
+    // The submitter event itself is settled; the pending item is the deputy's notice.
+    expect((await h.store.listEvents(result.caseId)).every((e) => !e.deliveryPending)).toBe(true);
+
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 1 });
+    expect(countIn(deputy.id, 'Detail for every reviewer.')).toBe(1);
+    const reply = h.tg.messagesTo(deputy.id).at(-1)!;
+    expect(reply.payload.reply_parameters).toMatchObject({ message_id: cardsTo(h, deputy.id)[0]!.messageId });
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    for (const r of [secGen, deputy, chair]) expect(countIn(r.id, 'Detail for every reviewer.')).toBe(1);
+    expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 0, reviewers: 0 });
+    expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('keeps an anonymous detail pending per copy when one reviewer fails at the batch', async () => {
+    const result = await submitCase(h, anon, { ...person, anonymous: true });
+    await h.app.runBatch();
+    await addDetail(result.key, 'Anonymous detail.', anon);
+    // Fails on delivery and again on the retry pass of the same batch.
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
+    expect(await h.app.runBatch()).toMatchObject({ additions: 1, notices: 0 });
+    expect(countIn(secGen.id, 'Anonymous detail.')).toBe(1);
+    expect(countIn(chair.id, 'Anonymous detail.')).toBe(0);
+    expect(await h.app.runBatch()).toMatchObject({ additions: 0, notices: 1 });
+    expect(countIn(chair.id, 'Anonymous detail.')).toBe(1);
+    expect(countIn(deputy.id, 'Anonymous detail.')).toBe(1);
+  });
+
+  it('retries a failed "who did what" notice in the batch', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    const relay = `Sara set ${result.reference} to Seen.`;
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, relay);
+    await press(h, secGen, 'seen', result.caseId);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(relay);
+    expect(countIn(chair.id, relay)).toBe(0);
+    expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 1, reviewers: 1 });
+
+    expect(await h.app.runBatch()).toMatchObject({ notices: 1 });
+    expect(countIn(chair.id, relay)).toBe(1);
+    const chairCopy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === chair.id)!;
+    expect(h.tg.messagesTo(chair.id).at(-1)!.payload.reply_parameters).toMatchObject({ message_id: chairCopy.messageId });
+    expect(await h.app.runBatch()).toMatchObject({ notices: 0 });
+    expect(countIn(chair.id, relay)).toBe(1);
+    expect(countIn(secGen.id, relay)).toBe(0);
+  });
+
+  it('keeps later notices behind a failed one, so each copy reads in order', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    // The relay fails, and fails again when the detail triggers a retry.
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
+    await press(h, secGen, 'seen', result.caseId);
+    await addDetail(result.key, 'Second item.');
+    expect(countIn(deputy.id, 'Second item.')).toBe(1);
+    expect(countIn(chair.id, 'Second item.')).toBe(0);
+    await h.app.runBatch();
+    const texts = h.tg.textsTo(chair.id);
+    const seenAt = texts.findIndex((t) => t === `Sara set ${result.reference} to Seen.`);
+    const detailAt = texts.findIndex((t) => t.includes('Second item.'));
+    expect(seenAt).toBeGreaterThan(-1);
+    expect(detailAt).toBeGreaterThan(seenAt);
+  });
+
+  it('/case for a newly added reviewer sends the card and every detail added before', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    await addDetail(result.key, 'First detail.');
+    await addDetail(result.key, 'Second detail.');
+    const newcomer = user(7770009, 'Nodira', 'nodira_new');
+    h.routing.sensitiveReviewers = [...h.routing.sensitiveReviewers, newcomer.id];
+
+    await h.send(privateText(newcomer, `/case ${result.reference}`));
+    const texts = h.tg.textsTo(newcomer.id);
+    expect(texts[0]).toContain(`${result.reference} | A situation involving someone`);
+    expect(texts[1]).toContain('First detail.');
+    expect(texts[2]).toContain('Second detail.');
+    expect(texts).toHaveLength(3);
+    const copy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === newcomer.id)!;
+    expect(copy).toMatchObject({ deliveryPending: false, messageId: cardsTo(h, newcomer.id)[0]!.messageId });
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(h.tg.textsTo(newcomer.id)).toHaveLength(3);
+  });
+
+  it('/case on a delivered copy reposts the card with the details, retrying a failed one', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    await addDetail(result.key, 'Only detail.');
+    expect(countIn(deputy.id, 'Only detail.')).toBe(1);
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', deputy.id, 'Only detail.');
+    await h.send(privateText(deputy, `/case ${result.reference}`));
+    const reposted = cardsTo(h, deputy.id).at(-1)!;
+    expect(cardsTo(h, deputy.id)).toHaveLength(2);
+    expect(countIn(deputy.id, 'Only detail.')).toBe(1);
+    expect(await h.app.runBatch()).toMatchObject({ notices: 1 });
+    expect(countIn(deputy.id, 'Only detail.')).toBe(2);
+    expect(h.tg.messagesTo(deputy.id).at(-1)!.payload.reply_parameters).toMatchObject({ message_id: reposted.messageId });
+  });
+
+  it('reposts a team card in the topic with its details', async () => {
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    await addDetail(result.key, 'Team detail.');
+    await h.send(groupText(reviewer, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    const texts = h.tg.textsTo(CHATS.team);
+    expect(texts.filter((t) => t.includes('Team detail.'))).toHaveLength(2);
+    const last = teamMessages(h).at(-1)!;
+    expect(last.payload.message_thread_id).toBe(TEAM_TOPIC);
+  });
+
+  it('logs failing notice counts at startup without ids', async () => {
+    const result = await submitCase(h, alice, { ...person, anonymous: false });
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
+    await press(h, secGen, 'seen', result.caseId);
+    const before = h.logs.length;
+    await h.app.reportPendingDms();
+    const line = h.logs.slice(before).join('');
+    expect(line).toContain('"pendingDmCards":0');
+    expect(line).toContain('"pendingDmNotices":1');
+    expect(line).toContain('"reviewersWithPendingDms":1');
+    for (const id of [secGen.id, deputy.id, chair.id, alice.id]) expect(line).not.toContain(String(id));
   });
 });

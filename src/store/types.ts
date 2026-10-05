@@ -1,6 +1,8 @@
 import type {
   CardCopy,
+  CardNotice,
   NewCardCopy,
+  NewCardNotice,
   CaseEventKind,
   CaseEventRecord,
   CaseRecord,
@@ -96,13 +98,34 @@ export interface CaseStore {
   /** Adds copies to a released case (for example a reviewer added to config). */
   addCards(caseId: string, copies: NewCardCopy[]): Promise<void>;
   removeCard(copyId: string): Promise<void>;
-  /** Records delivery only if the copy is still pending; true when it was. */
-  markCardDelivered(copyId: string, messageId: number): Promise<boolean>;
-  /** Points a delivered copy at a reposted message. */
-  setCardMessage(copyId: string, messageId: number, threadId: number | null): Promise<void>;
-  listCaseIdsWithPendingCards(): Promise<string[]>;
-  /** Pending reviewer DM copies, and the number of reviewers they belong to. */
-  countPendingDmCards(): Promise<{ cards: number; reviewers: number }>;
+  /**
+   * Records delivery only if the copy is still pending, and queues `notices`
+   * for it in the same transaction (the details added before a late
+   * delivery). True when this call delivered it.
+   */
+  markCardDelivered(copyId: string, messageId: number, notices?: NewCardNotice[]): Promise<boolean>;
+  /**
+   * Points a delivered copy at a reposted message and, in the same
+   * transaction, queues `notices` again as pending (sent before as replies
+   * to the old message).
+   */
+  setCardMessage(copyId: string, messageId: number, threadId: number | null, notices?: NewCardNotice[]): Promise<void>;
+  /**
+   * Queues notices for delivered copies. A notice that exists already is
+   * left as it is, or with `rearm` set to pending again (a reposted card).
+   */
+  queueNotices(notices: NewCardNotice[], options?: { rearm?: boolean }): Promise<void>;
+  /** A copy's pending notices, in the order of their events. */
+  listPendingNotices(cardId: string): Promise<CardNotice[]>;
+  /** Records delivery only if the notice is still pending; true when it was. */
+  markNoticeDelivered(noticeId: string): Promise<boolean>;
+  /** Released cases with a pending copy or a pending notice. */
+  listCaseIdsWithPendingDelivery(): Promise<string[]>;
+  /**
+   * Pending reviewer DM copies and notices, and the number of reviewers
+   * they belong to. Counts only.
+   */
+  countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }>;
 
   listPendingCaseIds(): Promise<string[]>;
   markCaseDelivered(caseId: string): Promise<void>;

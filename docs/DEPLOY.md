@@ -194,7 +194,8 @@ Feedback" forum topic of the UzSU Germany leadership team chat.
 2. Add the bot as a member, then promote it to admin. It needs no special
    admin rights; admin status lets it read the replies to its prompts.
 3. Put the group's chat id into `team.chatId` and the topic id into
-   `team.topicId` (see "Finding chat and topic ids" below).
+   `team.topicId` (see "Finding chat and topic ids" below). Both are
+   required; the bot refuses to start without a topic id.
 
 Being in the group does not authorize anyone: only the Telegram ids in
 `managers` may act on cards in the topic, and only from that topic.
@@ -218,12 +219,14 @@ user ids. To collect them, each reviewer:
 Secretary-General and the UzSU Global Chairperson. `globalReviewers` holds
 the Chairperson's id. The same id may appear in several lists.
 
-If a private-chat card cannot be delivered (most often because the reviewer
-has not started the bot, or blocked it), the bot keeps it pending and retries
-it in the hourly batch. At startup it logs the count:
+If a private-chat card or a notice under it (an added detail, a withdrawal,
+another reviewer's action) cannot be delivered, most often because the
+reviewer has not started the bot or blocked it, the bot keeps that item
+pending for that reviewer and retries it in the hourly batch. At startup it
+logs the counts:
 
 ```text
-{"level":30,...,"pendingDmCards":2,"reviewersWithPendingDms":1,"msg":"pending reviewer DMs"}
+{"level":30,...,"pendingDmCards":2,"pendingDmNotices":3,"reviewersWithPendingDms":1,"msg":"pending reviewer DMs"}
 ```
 
 The log never names the reviewers. A non-zero count after a restart means
@@ -281,7 +284,8 @@ Managers and reviewers:
 - A reviewer added to a list receives a full copy of an open case of that
   route, with the details the submitter added, the next time something
   happens on the case (a status change, a reply, an added detail), or at once
-  when they send `/case UZ-XXXX` in their private chat with the bot. They
+  when they send `/case UZ-XXXX` in their private chat with the bot (the
+  card followed by every detail added so far). They
   must `/start` the bot first.
 - Every list must stay non-empty; the config validation enforces it.
 

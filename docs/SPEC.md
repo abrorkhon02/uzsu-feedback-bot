@@ -42,8 +42,9 @@ Membership, as set by the routing redesign:
 
 Nothing of a `sensitive` or `global` case reaches the team chat: no card, no
 notice, no reference. The database enforces this: a case's copies must match
-its route, and a `PERSON` or `COMPLIANCE` case can never hold a team-chat
-copy. The department and region of an idea or feedback case are case fields
+its route, a case's type and route can never change after it is created,
+and a `PERSON` or `COMPLIANCE` case can never hold a team-chat copy. The
+department and region of an idea or feedback case are case fields
 shown on its card; they do not select a chat.
 
 What the member is told, in the preview and in `/privacy`:
@@ -66,8 +67,8 @@ department is reviewed by its executive; names stay out of the repo.
 | `IT` | IT (website, apps, Verify) | IT Executive | none |
 | `GENERAL` | Office and leadership | Secretary-General | none |
 
-Departments and regions, the team chat id and forum topic id, and the three
-reviewer lists (Telegram user ids) live in `config/routing.json`, validated
+Departments and regions, the team chat id and its forum topic id (both
+required: managers act only from that topic), and the three reviewer lists (Telegram user ids) live in `config/routing.json`, validated
 at boot. Each list must be non-empty; one person may sit on several lists
 (the Chairperson is on both `sensitiveReviewers` and `globalReviewers`).
 Changing any of it is a config edit and a restart.
@@ -144,13 +145,20 @@ translation later is a copy change.
   forced-reply answers and `/case`. Replies sent as an anonymous group admin
   are refused.
 - `/case <reference>` reposts the card where the sender may act on it (the
-  team topic, or the sender's private chat). Anyone else gets one uniform
-  answer that reveals nothing about the case.
+  team topic, or the sender's private chat), followed by every detail the
+  submitter added that reviewers have received so far. Anyone else gets one
+  uniform answer that reveals nothing about the case.
+- Delivery is tracked per copy and per item. Each copy's card, and each
+  notice owed to that copy (an added detail, the withdrawal, another
+  reviewer's action), stays pending until Telegram accepts it, and the hourly
+  batch retries whatever is still pending. A copy's notices go out in the
+  order of the case history; a failed one holds back the later ones for that
+  copy only. A copy delivered late, or reposted with `/case`, receives the
+  details added before through the same path. Notice rows carry no
+  timestamps, and one for an anonymous detail exists only after its batch.
 - A reviewer must have started the bot (`/start`) before it can send them a
-  private message. A private-chat card that fails to send is recorded per
-  reviewer and retried by the hourly batch; a card delivered late also
-  carries the details the submitter added before. At startup the bot logs
-  only the number of failing reviewer copies and reviewers, never their ids.
+  private message. At startup the bot logs only the number of failing
+  reviewer copies and notices and of reviewers concerned, never their ids.
 - Every reviewer action is written to the case event log with the reviewer's
   Telegram id, for accountability inside the team.
 

@@ -57,6 +57,21 @@ export interface NewCardCopy {
   threadId: number | null;
 }
 
+/**
+ * A notice owed to one card copy about one released event: a detail the
+ * submitter added, the withdrawal, or another reviewer's action.
+ */
+export interface CardNotice {
+  id: string;
+  cardId: string;
+  eventId: string;
+  /** First name of the acting reviewer; null for submitter events. */
+  actorName: string | null;
+  deliveryPending: boolean;
+}
+
+export type NewCardNotice = Omit<CardNotice, 'deliveryPending'>;
+
 export interface CaseRecord {
   id: string;
   reference: string;
