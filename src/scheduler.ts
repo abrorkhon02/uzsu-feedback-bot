@@ -23,10 +23,7 @@ export function msUntilNextHour(now: number): number {
   return HOUR_MS - (now % HOUR_MS);
 }
 
-/**
- * Runs a job at the start of every hour. It does not run at startup, so a
- * restart never delivers anonymous items outside the hourly rhythm.
- */
+/** Runs a job at the start of every hour, first at the next full hour. */
 export function scheduleHourly(logger: Logger, name: string, job: () => Promise<unknown>): Stop {
   const run = guarded(logger, name, job);
   let interval: NodeJS.Timeout | undefined;

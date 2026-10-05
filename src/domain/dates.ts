@@ -27,6 +27,25 @@ export function berlinDateTime(instant: Date): string {
   return `${berlinDate(instant)} ${timeFormatter.format(instant)}`;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** A calendar date for people: "5 Oct 2026". */
+export function readableDate(date: IsoDate): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+/** A short date for history lines: "5 Oct", with the year when it is not `currentYear`. */
+export function shortDate(date: IsoDate, currentYear: number): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return y === currentYear ? `${d} ${MONTHS[m - 1]}` : `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+/** Berlin date and time of an instant for people: "5 Oct 2026, 14:34". */
+export function readableDateTime(instant: Date): string {
+  return `${readableDate(berlinDate(instant))}, ${timeFormatter.format(instant)}`;
+}
+
 /** Date value for a Postgres DATE column. */
 export function isoDateToDb(date: IsoDate): Date {
   return new Date(`${date}T00:00:00.000Z`);

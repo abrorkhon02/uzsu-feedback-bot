@@ -38,12 +38,20 @@ export interface Draft {
 export interface StatusContext {
   caseId: string;
   expiresAt: number;
+  /** The status view message whose buttons act on this case. */
+  messageId: number | null;
 }
 
 export interface SessionData {
   step: Step;
   draft: Draft;
   status: StatusContext | null;
+  /**
+   * The one bot message that carries the current flow's buttons (the case
+   * builder, a text prompt, or the withdrawal question). A button counts
+   * only on this message; any other is stale.
+   */
+  builderId: number | null;
 }
 
 export type BotContext = Context & SessionFlavor<SessionData>;
@@ -56,7 +64,7 @@ export const STATUS_CONTEXT_TTL_MS = 10 * 60 * 1000;
 export const SESSION_PURGE_INTERVAL_MS = 60 * 1000;
 
 export function initialSession(): SessionData {
-  return { step: 'idle', draft: {}, status: null };
+  return { step: 'idle', draft: {}, status: null, builderId: null };
 }
 
 /** Clears an expired status context, and its step, in place. */

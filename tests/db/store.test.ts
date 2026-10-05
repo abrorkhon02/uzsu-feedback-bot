@@ -219,14 +219,13 @@ describe('fixed routing and card notices', () => {
     expect(await store.findCaseById(person.id)).toMatchObject({ routeKey: 'sensitive', type: 'PERSON', status: 'SEEN' });
   });
 
-  const insertNotice = (cardId: string, eventId: string, actorName: string | null, pending = true) =>
+  const insertNotice = (cardId: string, eventId: string, pending = true) =>
     prisma.$executeRawUnsafe(
-      `INSERT INTO case_card_notices (id, card_id, event_id, actor_name, delivery_pending)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)`,
+      `INSERT INTO case_card_notices (id, card_id, event_id, delivery_pending)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4)`,
       newId(),
       cardId,
       eventId,
-      actorName,
       pending,
     );
 
@@ -237,7 +236,7 @@ describe('fixed routing and card notices', () => {
     return id;
   }
 
-  it('ties a notice to a delivered copy and a released event of the same case', async () => {
+  it('ties a notice to a delivered copy and an event of the same case', async () => {
     const svc = service();
     const person = await released(sensitiveDraft);
     const other = await released(sensitiveDraft);
@@ -245,30 +244,31 @@ describe('fixed routing and card notices', () => {
     const pendingCard = newId();
     await store.addCards(person.id, [{ id: pendingCard, kind: 'DM_CARD', chatId: 7770002, threadId: null }]);
     const addition = await svc.addDetail(person.id, 'More.');
-    const status = await svc.reviewerSetStatus(person.id, 'SEEN', 7770001, null);
-    const foreign = await svc.reviewerReply(other.id, 7770001, 'Elsewhere.', 'INTERNAL_NOTE');
+    const status = await svc.reviewerSetStatus(person.id, 'SEEN', { id: 7770001, name: 'Rita' }, null);
+    const foreign = await svc.reviewerReply(other.id, { id: 7770001, name: 'Rita' }, 'Elsewhere.', 'INTERNAL_NOTE');
     if (!addition.ok || !status.ok || !foreign.ok) throw new Error('setup failed');
 
-    await expect(insertNotice(card, addition.event.id, null)).resolves.toBe(1);
-    await expect(insertNotice(card, status.event.id, 'Sara')).resolves.toBe(1);
-    await expect(insertNotice(card, addition.event.id, null)).rejects.toThrow(/case_card_notices_card_id_event_id_key|23505/);
-    await expect(insertNotice(pendingCard, addition.event.id, null)).rejects.toThrow(/needs a delivered card copy/);
-    await expect(insertNotice(card, foreign.event.id, 'Sara')).rejects.toThrow(/belongs to the copy's case/);
-    const another = await deliveredCopy(person.id, 7770003);
-    await expect(insertNotice(another, status.event.id, null)).rejects.toThrow(/names the actor only for reviewer actions/);
-    await expect(insertNotice(another, addition.event.id, 'Sara')).rejects.toThrow(/names the actor only for reviewer actions/);
+    await expect(insertNotice(card, addition.event.id)).resolves.toBe(1);
+    await expect(insertNotice(card, status.event.id)).resolves.toBe(1);
+    await expect(insertNotice(card, addition.event.id)).rejects.toThrow(/case_card_notices_card_id_event_id_key|23505/);
+    await expect(insertNotice(pendingCard, addition.event.id)).rejects.toThrow(/needs a delivered card copy/);
+    await expect(insertNotice(card, foreign.event.id)).rejects.toThrow(/belongs to the copy's case/);
+    // The reviewer's name lives on the event, once, not on each notice.
+    expect(status.event.actorName).toBe('Rita');
+    expect(addition.event.actorName).toBeNull();
+    const columns = await prisma.$queryRaw<{ column_name: string }[]>`
+      SELECT column_name::text FROM information_schema.columns WHERE table_name = 'case_card_notices'`;
+    expect(columns.map((c) => c.column_name)).not.toContain('actor_name');
   });
 
-  it('refuses a notice for an anonymous detail before its batch, and stores no time', async () => {
+  it('accepts a notice for an anonymous detail at once, and stores no time', async () => {
     const svc = service();
     const anonymous = await released(sensitiveDraft, null);
     const card = await deliveredCopy(anonymous.id, 7770001);
-    const addition = await svc.addDetail(anonymous.id, 'Pending detail.');
+    const addition = await svc.addDetail(anonymous.id, 'Immediate detail.');
     if (!addition.ok) throw new Error('setup failed');
-    expect(addition.event.seq).toBeNull();
-    await expect(insertNotice(card, addition.event.id, null)).rejects.toThrow(/needs an event released to reviewers/);
-    await store.assignSeq(addition.event.id);
-    await expect(insertNotice(card, addition.event.id, null)).resolves.toBe(1);
+    expect(addition.event).toMatchObject({ seq: 1, occurredAt: null });
+    await expect(insertNotice(card, addition.event.id)).resolves.toBe(1);
     const columns = await prisma.$queryRaw<{ data_type: string }[]>`
       SELECT data_type::text FROM information_schema.columns WHERE table_name = 'case_card_notices'`;
     expect(columns.some((c) => /^(time|date)/.test(c.data_type))).toBe(false);
@@ -297,64 +297,75 @@ describe('fixed routing and card notices', () => {
   });
 });
 
-describe('ordering and push constraints', () => {
+describe('event constraints', () => {
   async function insertEvent(
     caseId: string,
-    fields: { seq: number | null; pendingOrder: number | null; kind?: string; occurredAt?: string | null; pending?: boolean; push?: boolean; superseded?: boolean; actor?: number | null },
+    fields: {
+      seq: number | null;
+      kind?: string;
+      occurredAt?: string | null;
+      pending?: boolean;
+      push?: boolean;
+      actor?: number | null;
+      actorName?: string | null;
+    },
   ) {
     return prisma.$executeRawUnsafe(
-      `INSERT INTO case_events (id, case_id, seq, pending_order, kind, occurred_on, occurred_at, delivery_pending, push_pending, superseded, actor_reviewer_id)
-       VALUES ($1::uuid, $2::uuid, $3, $4, $5::"CaseEventKind", '2026-10-03', $6::timestamptz, $7, $8, $9, $10)`,
+      `INSERT INTO case_events (id, case_id, seq, kind, occurred_on, occurred_at, delivery_pending, push_pending, actor_reviewer_id, actor_name)
+       VALUES ($1::uuid, $2::uuid, $3, $4::"CaseEventKind", '2026-10-03', $5::timestamptz, $6, $7, $8, $9)`,
       newId(),
       caseId,
       fields.seq,
-      fields.pendingOrder,
       fields.kind ?? 'SUBMITTER_ADDITION',
       fields.occurredAt ?? null,
       fields.pending ?? true,
       fields.push ?? false,
-      fields.superseded ?? false,
       fields.actor ?? null,
+      fields.actorName ?? null,
     );
   }
 
-  it('allows a missing seq only for a pending, time-free anonymous submitter action', async () => {
-    const anonymousCase = (await service().createCase(draft, null)).record;
+  it('requires the reviewer name on reviewer actions and forbids it on submitter actions', async () => {
     const namedCase = (await service().createCase(draft, named)).record;
-    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 1 })).resolves.toBe(1);
-    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 1 })).rejects.toThrow(/pending_order/);
-    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: null })).rejects.toThrow(/case_events_seq_or_pending_order/);
-    await expect(insertEvent(anonymousCase.id, { seq: null, pendingOrder: 2, pending: false })).rejects.toThrow(/case_events_seq_or_pending_order/);
-    await expect(insertEvent(anonymousCase.id, { seq: 5, pendingOrder: 3 })).rejects.toThrow(/case_events_seq_or_pending_order/);
+    const at = '2026-10-03T12:00:00Z';
+    const note = { kind: 'INTERNAL_NOTE', actor: 777, occurredAt: at, pending: false };
+    await expect(insertEvent(namedCase.id, { seq: 1, ...note })).rejects.toThrow(/case_events_actor_matches_kind/);
+    await expect(insertEvent(namedCase.id, { seq: 1, ...note, actorName: 'Rita' })).resolves.toBe(1);
     await expect(
-      insertEvent(anonymousCase.id, { seq: null, pendingOrder: 4, kind: 'PUBLIC_REPLY', actor: 777, occurredAt: '2026-10-03T12:00:00Z' }),
-    ).rejects.toThrow(/case_events_seq_or_pending_order/);
-    // A named submitter action always carries a time, so it always has a seq.
-    await expect(insertEvent(namedCase.id, { seq: null, pendingOrder: 1 })).rejects.toThrow(/named submitter events must store a time/);
+      insertEvent(namedCase.id, { seq: 2, occurredAt: at, actorName: 'Rita' }),
+    ).rejects.toThrow(/case_events_actor_matches_kind/);
+  });
+
+  it('requires a seq on every event, anonymous ones included', async () => {
+    const anonymousCase = (await service().createCase(draft, null)).record;
+    await expect(insertEvent(anonymousCase.id, { seq: null })).rejects.toThrow(/23502/);
+    await expect(insertEvent(anonymousCase.id, { seq: 1 })).resolves.toBe(1);
+    await expect(insertEvent(anonymousCase.id, { seq: 1 })).rejects.toThrow(/case_events_case_id_seq_key|23505/);
+    const columns = await prisma.$queryRaw<{ column_name: string }[]>`
+      SELECT column_name::text FROM information_schema.columns WHERE table_name = 'case_events'`;
+    const names = columns.map((c) => c.column_name);
+    expect(names).not.toContain('pending_order');
+    expect(names).not.toContain('superseded');
   });
 
   it('refuses a push flag on an anonymous case and on non-pushable kinds', async () => {
     const anonymousCase = (await service().createCase(draft, null)).record;
     const namedCase = (await service().createCase(draft, named)).record;
-    const reviewerEvent = { kind: 'PUBLIC_REPLY', actor: 777, occurredAt: '2026-10-03T12:00:00Z', pending: false, push: true };
-    await expect(insertEvent(anonymousCase.id, { seq: 1, pendingOrder: null, ...reviewerEvent })).rejects.toThrow(/never pushed/);
-    await expect(insertEvent(namedCase.id, { seq: 1, pendingOrder: null, ...reviewerEvent })).resolves.toBe(1);
-    await expect(
-      insertEvent(namedCase.id, { seq: 2, pendingOrder: null, ...reviewerEvent, kind: 'INTERNAL_NOTE' }),
-    ).rejects.toThrow(/case_events_push_kind/);
-  });
-
-  it('allows superseded only on a settled withdrawal', async () => {
-    const anonymousCase = (await service().createCase(draft, null)).record;
-    await expect(
-      insertEvent(anonymousCase.id, { seq: 1, pendingOrder: null, kind: 'WITHDRAWN', pending: false, superseded: true }),
-    ).resolves.toBe(1);
-    await expect(
-      insertEvent(anonymousCase.id, { seq: 2, pendingOrder: null, kind: 'WITHDRAWN', pending: true, superseded: true }),
-    ).rejects.toThrow(/case_events_superseded_withdrawal/);
-    await expect(
-      insertEvent(anonymousCase.id, { seq: 3, pendingOrder: null, superseded: true }),
-    ).rejects.toThrow(/case_events_superseded_withdrawal/);
+    const reviewerEvent = {
+      kind: 'PUBLIC_REPLY',
+      actor: 777,
+      actorName: 'Rita',
+      occurredAt: '2026-10-03T12:00:00Z',
+      pending: false,
+      push: true,
+    };
+    await expect(insertEvent(anonymousCase.id, { seq: 1, ...reviewerEvent })).rejects.toThrow(/never pushed/);
+    await expect(insertEvent(namedCase.id, { seq: 1, ...reviewerEvent })).resolves.toBe(1);
+    await expect(insertEvent(namedCase.id, { seq: 2, ...reviewerEvent, kind: 'INTERNAL_NOTE' })).rejects.toThrow(
+      /case_events_push_kind/,
+    );
+    // A named submitter action always carries a time.
+    await expect(insertEvent(namedCase.id, { seq: 3 })).rejects.toThrow(/named submitter events must store a time/);
   });
 });
 
@@ -382,7 +393,7 @@ describe('PrismaCaseStore', () => {
   it('gives concurrent events distinct, ordered sequence numbers', async () => {
     const { record } = await service().createCase(draft, named);
     const svc = service();
-    await Promise.all(Array.from({ length: 10 }, (_, i) => svc.reviewerReply(record.id, 777, `note ${i}`, 'INTERNAL_NOTE')));
+    await Promise.all(Array.from({ length: 10 }, (_, i) => svc.reviewerReply(record.id, { id: 777, name: 'Rita' }, `note ${i}`, 'INTERNAL_NOTE')));
     const events = await store.listEvents(record.id);
     expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
@@ -391,8 +402,8 @@ describe('PrismaCaseStore', () => {
     const { record } = await service().createCase(draft, named);
     const svc = service();
     const results = await Promise.all([
-      svc.reviewerSetStatus(record.id, 'IN_PROGRESS', 1, null),
-      svc.reviewerSetStatus(record.id, 'DECLINED', 2, 'No'),
+      svc.reviewerSetStatus(record.id, 'IN_PROGRESS', { id: 1, name: 'Rita' }, null),
+      svc.reviewerSetStatus(record.id, 'DECLINED', { id: 2, name: 'Rita' }, 'No'),
     ]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
     expect(await store.listEvents(record.id)).toHaveLength(1);
@@ -404,13 +415,13 @@ describe('retention', () => {
     const svc = service();
     now.value = new Date('2025-10-03T10:00:00.000Z');
     const oldNamed = await svc.createCase(draft, named);
-    await svc.reviewerReply(oldNamed.record.id, 777, 'note', 'INTERNAL_NOTE');
-    await svc.reviewerSetStatus(oldNamed.record.id, 'DECLINED', 777, 'No');
+    await svc.reviewerReply(oldNamed.record.id, { id: 777, name: 'Rita' }, 'note', 'INTERNAL_NOTE');
+    await svc.reviewerSetStatus(oldNamed.record.id, 'DECLINED', { id: 777, name: 'Rita' }, 'No');
     const oldOpen = await svc.createCase(draft, null);
 
     now.value = new Date('2025-10-04T10:00:00.000Z');
     const recent = await svc.createCase(draft, null);
-    await svc.reviewerSetStatus(recent.record.id, 'IMPLEMENTED', 777, 'Done');
+    await svc.reviewerSetStatus(recent.record.id, 'IMPLEMENTED', { id: 777, name: 'Rita' }, 'Done');
 
     now.value = new Date('2026-10-03T10:00:00.000Z');
     expect(await runRetention(store, silent, () => now.value)).toBe(1);

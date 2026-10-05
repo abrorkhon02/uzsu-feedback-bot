@@ -1,5 +1,6 @@
 import type { Transformer } from 'grammy';
-import type { Update, User, UserFromGetMe } from 'grammy/types';
+import type { BotCommand, Update, User, UserFromGetMe } from 'grammy/types';
+import { TELEGRAM_MAX_TEXT, visibleLength } from '../../src/text';
 
 // Offline stand-in for the Telegram Bot API. The transformer answers every
 // call itself and never calls the next transformer, so no request leaves
@@ -33,10 +34,81 @@ export interface ApiCall {
   messageId?: number;
 }
 
+/** Tags the bot may use in HTML parse mode. */
+const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="tg:\/\/user\?id=\d+">$|^<\/a>$/;
+
+/**
+ * Checks text as Telegram's HTML parser would for the subset the bot uses:
+ * only b, i, code and tg://user links, balanced, and no bare "<", ">" or "&".
+ * Returns a description of the first problem, or null.
+ */
+export function htmlProblem(text: string): string | null {
+  const stack: string[] = [];
+  const tokens = text.match(/<[^>]*>|&[^;\s]*;?|[<>]/g) ?? [];
+  for (const token of tokens) {
+    if (token.startsWith('&')) {
+      if (!/^&(amp|lt|gt|quot);$/.test(token)) return `bad entity ${token}`;
+      continue;
+    }
+    if (token === '<' || token === '>') return 'bare angle bracket';
+    const match = ALLOWED_TAG.exec(token);
+    if (!match) return `tag not allowed ${token}`;
+    const name = token.startsWith('<a') || token === '</a>' ? 'a' : match[2]!;
+    const closing = token.startsWith('</');
+    if (!closing) stack.push(name);
+    else if (stack.pop() !== name) return `unbalanced ${token}`;
+  }
+  return stack.length > 0 ? 'unclosed tag' : null;
+}
+
+/** Text as the reader sees it: tags removed and entities decoded. */
+export function plainText(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&');
+}
+
+/** A message as the chat shows it now: last text and current inline buttons. */
+export interface ShownMessage {
+  chatId: number;
+  messageId: number;
+  text: string;
+  /** callback_data of the inline buttons currently under the message. */
+  buttons: string[];
+  /** Reply keyboard (menu) sent with this message, if any. */
+  keyboard: string[] | null;
+  deleted: boolean;
+}
+
+function inlineData(markup: unknown): string[] {
+  const rows = (markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard;
+  return rows ? rows.flat().map((b) => b.callback_data ?? '') : [];
+}
+
+function replyKeyboard(markup: unknown): string[] | null {
+  const rows = (markup as { keyboard?: ({ text: string } | string)[][] } | undefined)?.keyboard;
+  return rows ? rows.flat().map((b) => (typeof b === 'string' ? b : b.text)) : null;
+}
+
 export class TelegramStub {
   readonly calls: ApiCall[] = [];
   origin: number | null = null;
   private nextMessageId = 1000;
+  /** Messages by "<chatId>:<messageId>", as the chat currently shows them. */
+  readonly shown = new Map<string, ShownMessage>();
+  /** Texts rejected by the HTML check; tests expect this to stay empty. */
+  readonly htmlErrors: string[] = [];
+  /** Jobs the app scheduled for later (hint deletion); run with runScheduled(). */
+  readonly scheduled: { job: () => void; ms: number }[] = [];
+  /** Bot profile state behind getMy* and setMy*. */
+  readonly profile: { commands: Record<string, BotCommand[]>; shortDescription: string; description: string } = {
+    commands: {},
+    shortDescription: '',
+    description: '',
+  };
   private readonly failures: {
     method: string;
     code: number;
@@ -62,7 +134,7 @@ export class TelegramStub {
 
   /**
    * The next call of `method` fails with a Bot API error; when given, only a
-   * call to `chatId` whose text contains `textIncludes`.
+   * call to `chatId` whose text, as the reader sees it, contains `textIncludes`.
    */
   failNext(method: string, code: number, description: string, chatId?: number, textIncludes?: string): void {
     this.failures.push({
@@ -84,11 +156,24 @@ export class TelegramStub {
     }
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
     this.calls.push(call);
+    if ((method === 'sendMessage' || method === 'editMessageText') && typeof plain.text === 'string') {
+      const text = plain.text;
+      const problem = plain.parse_mode === 'HTML' ? htmlProblem(text) : null;
+      if (problem) {
+        this.htmlErrors.push(`${problem} in: ${text.slice(0, 200)}`);
+        call.failed = true;
+        return { ok: false, error_code: 400, description: `Bad Request: can't parse entities: ${problem}` } as never;
+      }
+      if ((plain.parse_mode === 'HTML' ? visibleLength(text) : text.length) > TELEGRAM_MAX_TEXT) {
+        call.failed = true;
+        return { ok: false, error_code: 400, description: 'Bad Request: message is too long' } as never;
+      }
+    }
     const failureIndex = this.failures.findIndex(
       (f) =>
         f.method === method &&
         (f.chatId === undefined || f.chatId === plain.chat_id) &&
-        (f.textIncludes === undefined || (typeof plain.text === 'string' && plain.text.includes(f.textIncludes))),
+        (f.textIncludes === undefined || (typeof plain.text === 'string' && plainText(plain.text).includes(f.textIncludes))),
     );
     if (failureIndex >= 0) {
       call.failed = true;
@@ -97,8 +182,75 @@ export class TelegramStub {
     }
     const result = this.result(method, plain);
     if (method === 'sendMessage') call.messageId = (result as { message_id: number }).message_id;
+    this.track(method, plain, call.messageId);
     return { ok: true, result } as never;
   };
+
+  private track(method: string, payload: Record<string, unknown>, sentId?: number): void {
+    const chatId = payload.chat_id as number;
+    const messageId = (sentId ?? payload.message_id) as number;
+    const key = `${chatId}:${messageId}`;
+    const existing = this.shown.get(key);
+    switch (method) {
+      case 'sendMessage':
+        this.shown.set(key, {
+          chatId,
+          messageId,
+          text: String(payload.text),
+          buttons: inlineData(payload.reply_markup),
+          keyboard: replyKeyboard(payload.reply_markup),
+          deleted: false,
+        });
+        return;
+      case 'editMessageText':
+        this.shown.set(key, {
+          chatId,
+          messageId,
+          text: String(payload.text),
+          buttons: inlineData(payload.reply_markup),
+          keyboard: existing?.keyboard ?? null,
+          deleted: false,
+        });
+        return;
+      case 'editMessageReplyMarkup':
+        if (existing) existing.buttons = inlineData(payload.reply_markup);
+        return;
+      case 'deleteMessage':
+        if (existing) existing.deleted = true;
+        return;
+    }
+  }
+
+  /** Runs and clears the scheduled jobs. */
+  runScheduled(): void {
+    for (const { job } of this.scheduled.splice(0)) job();
+  }
+
+  /** The newest message in a chat that currently carries the button, or undefined. */
+  messageWithButton(chatId: number, data: string): ShownMessage | undefined {
+    let found: ShownMessage | undefined;
+    for (const m of this.shown.values()) {
+      if (m.chatId === chatId && !m.deleted && m.buttons.includes(data)) {
+        if (!found || m.messageId > found.messageId) found = m;
+      }
+    }
+    return found;
+  }
+
+  /** Messages in a chat that still carry inline buttons. */
+  withButtons(chatId: number): ShownMessage[] {
+    return [...this.shown.values()].filter((m) => m.chatId === chatId && !m.deleted && m.buttons.length > 0);
+  }
+
+  /** Text of the last message sent or edited in a chat (by call order), as the reader sees it. */
+  lastShownTo(chatId: number): string {
+    for (let i = this.calls.length - 1; i >= 0; i -= 1) {
+      const c = this.calls[i]!;
+      if (c.failed || c.payload.chat_id !== chatId) continue;
+      if (c.method === 'sendMessage' || c.method === 'editMessageText') return plainText(String(c.payload.text));
+    }
+    return '';
+  }
 
   private result(method: string, payload: Record<string, unknown>): unknown {
     const chatId = payload.chat_id as number;
@@ -118,6 +270,22 @@ export class TelegramStub {
         };
       case 'editMessageText':
         return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
+      case 'getMyCommands':
+        return this.profile.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] ?? [];
+      case 'setMyCommands':
+        this.profile.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] =
+          payload.commands as BotCommand[];
+        return true;
+      case 'getMyShortDescription':
+        return { short_description: this.profile.shortDescription };
+      case 'setMyShortDescription':
+        this.profile.shortDescription = typeof payload.short_description === 'string' ? payload.short_description : '';
+        return true;
+      case 'getMyDescription':
+        return { description: this.profile.description };
+      case 'setMyDescription':
+        this.profile.description = typeof payload.description === 'string' ? payload.description : '';
+        return true;
       default:
         return true;
     }
@@ -128,7 +296,13 @@ export class TelegramStub {
     return this.calls.filter((c) => c.method === 'sendMessage' && !c.failed && c.payload.chat_id === chatId);
   }
 
+  /** Texts sent to a chat as the reader sees them (HTML removed). */
   textsTo(chatId: number): string[] {
+    return this.messagesTo(chatId).map((c) => plainText(String(c.payload.text)));
+  }
+
+  /** Texts sent to a chat as sent, with their HTML. */
+  rawTextsTo(chatId: number): string[] {
     return this.messagesTo(chatId).map((c) => String(c.payload.text));
   }
 
@@ -139,6 +313,11 @@ export class TelegramStub {
 
   reset(): void {
     this.calls.length = 0;
+  }
+
+  /** Calls of one method, failed attempts excluded. */
+  callsOf(method: string): ApiCall[] {
+    return this.calls.filter((c) => c.method === method && !c.failed);
   }
 }
 
@@ -219,7 +398,8 @@ export function privateMedia(from: User, kind: 'photo' | 'sticker' | 'voice' | '
   } as Update;
 }
 
-export function privateCallback(from: User, data: string): Update {
+/** A button press in a private chat; without `onMessage` it comes from a message the bot never sent. */
+export function privateCallback(from: User, data: string, onMessage?: number): Update {
   return {
     update_id: updateId++,
     callback_query: {
@@ -228,7 +408,7 @@ export function privateCallback(from: User, data: string): Update {
       chat_instance: 'private',
       data,
       message: {
-        message_id: messageId++,
+        message_id: onMessage ?? 900000 + messageId++,
         date: 0,
         chat: { id: from.id, type: 'private', first_name: from.first_name },
         from: BOT_INFO,

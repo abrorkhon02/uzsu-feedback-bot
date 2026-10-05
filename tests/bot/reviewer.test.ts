@@ -16,7 +16,7 @@ import {
   type Harness,
   type Submitted,
 } from '../helpers/harness';
-import { groupCallback, groupText, privateCallback, privateReply, privateText, user, type ApiCall } from '../helpers/telegram';
+import { groupCallback, groupText, plainText, privateCallback, privateReply, privateText, user, type ApiCall } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -75,12 +75,17 @@ function edits(chatId?: number): ApiCall[] {
 
 function lastCardEdit(chatId?: number): string {
   const text = edits(chatId).at(-1)?.payload.text;
-  return typeof text === 'string' ? text : '';
+  return typeof text === 'string' ? plainText(text) : '';
 }
 
 function lastPrompt(chatId: number): { messageId: number; text: string; call: ApiCall } {
   const call = h.tg.messagesTo(chatId).at(-1)!;
-  return { messageId: call.messageId!, text: String(call.payload.text), call };
+  return { messageId: call.messageId!, text: plainText(String(call.payload.text)), call };
+}
+
+/** Message ids the bot deleted in a chat. */
+function deletedIn(chatId: number): number[] {
+  return h.tg.callsOf('deleteMessage').filter((c) => c.payload.chat_id === chatId).map((c) => c.payload.message_id as number);
 }
 
 function buttonTexts(call: ApiCall): string[] {
@@ -96,7 +101,7 @@ describe('team card', () => {
     const buttons = (card.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard.flat();
     expect(buttons.map((b) => b.text)).toEqual(['Seen', 'In progress', 'Implemented', 'Declined', 'Reply', 'Note']);
     for (const b of buttons) expect(b.callback_data).toContain(result.caseId);
-    const text = String(card.payload.text);
+    const text = plainText(String(card.payload.text));
     expect(text).toContain('Status: Received');
     expect(text).toContain('IT (website, apps, Verify)');
     // Team cases never reach reviewer DMs.
@@ -143,22 +148,27 @@ describe('team buttons', () => {
   it('Implemented asks for a result by selective forced reply in the topic, then closes the case', async () => {
     const result = await namedIdea();
     await press(h, manager, 'impl', result.caseId);
-    expect(lastAnswer()).toBe('Reply to the bot message in the chat.');
+    expect(lastAnswer()).toBe('Reply to the bot’s message to continue.');
     const prompt = lastPrompt(CHATS.team);
     expect(prompt.text).toBe(
       `Rita, reply to this message with the result for ${result.reference}. The submitter will see it.`,
     );
     expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true, selective: true });
     expect(prompt.call.payload.message_thread_id).toBe(TEAM_TOPIC);
-    expect(prompt.call.payload.entities).toEqual([{ type: 'text_mention', offset: 0, length: 4, user: manager }]);
+    expect(prompt.call.payload.parse_mode).toBe('HTML');
+    expect(String(prompt.call.payload.text)).toContain(`<a href="tg://user?id=${manager.id}">Rita</a>`);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
-    await answerPrompt(h, manager, 'The calendar is now linked from /start.', true);
+    const sentBefore = teamMessages(h).length;
+    const answerId = await answerPrompt(h, manager, 'The calendar is now linked from /start.', true);
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('IMPLEMENTED');
     expect(record.closedOn).toBe('2026-10-03');
-    expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} is now Implemented.`);
+    // No confirmation message: the card shows it, and the prompt and the answer are removed.
+    expect(teamMessages(h)).toHaveLength(sentBefore);
+    expect(deletedIn(CHATS.team)).toEqual([prompt.messageId, answerId]);
     expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
+    expect(lastCardEdit(CHATS.team)).toContain('Last action: Implemented by Rita');
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is now linked from /start.\n\nUzSU Germany team`,
     );
@@ -175,6 +185,11 @@ describe('team buttons', () => {
     const replyTo = { messageId: prompt.messageId, text: prompt.text };
     await h.send(groupText(manager, CHATS.team, null, { replyTo, threadId: TEAM_TOPIC }));
     expect(h.tg.lastTextTo(CHATS.team)).toBe('Please reply with text.');
+    // The hint removes itself after 30 seconds; the prompt stays for the real answer.
+    const hint = teamMessages(h).at(-1)!;
+    expect(h.tg.scheduled.map((j) => j.ms)).toEqual([30_000]);
+    h.tg.runScheduled();
+    expect(deletedIn(CHATS.team)).toEqual([hint.messageId]);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
     await h.send(groupText(manager, CHATS.team, 'Out of budget this year.', { replyTo, threadId: TEAM_TOPIC }));
@@ -189,7 +204,8 @@ describe('team buttons', () => {
       `Rita, reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
     );
     await answerPrompt(h, manager, 'We will add it next week.', true);
-    expect(h.tg.lastTextTo(CHATS.team)).toBe(`Public reply saved for ${result.reference}.`);
+    expect(lastCardEdit(CHATS.team)).toContain('Public replies:\n3 Oct, Rita: We will add it next week.');
+    expect(lastCardEdit(CHATS.team)).toContain('Last action: Public reply by Rita');
     const pushText = h.tg.lastTextTo(alice.id);
     expect(pushText).toBe(`Reply on your case ${result.reference}:\n\nWe will add it next week.\n\nUzSU Germany team`);
     expect(pushText).not.toContain('Rita');
@@ -204,8 +220,11 @@ describe('team buttons', () => {
     expect(lastPrompt(CHATS.team).text).toBe(
       `Rita, reply to this message with the internal note for ${result.reference}. The submitter never sees it.`,
     );
+    const sentBefore = teamMessages(h).length;
     await answerPrompt(h, manager, 'Check with the IT lead first.', true);
-    expect(h.tg.lastTextTo(CHATS.team)).toBe(`Internal note saved for ${result.reference}.`);
+    expect(teamMessages(h)).toHaveLength(sentBefore);
+    expect(lastCardEdit(CHATS.team)).toContain('Internal notes:\n3 Oct, Rita: Check with the IT lead first.');
+    expect(lastCardEdit(CHATS.team)).toContain('Last action: Internal note by Rita');
     expect(h.tg.messagesTo(alice.id)).toHaveLength(before);
     const [event] = await h.store.listEvents(result.caseId);
     expect(event).toMatchObject({ kind: 'INTERNAL_NOTE', actorReviewerId: manager.id });
@@ -213,7 +232,7 @@ describe('team buttons', () => {
 
   it('allows a reply and a note on a closed case', async () => {
     const result = await namedIdea();
-    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', manager.id, 'No');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: manager.id, name: 'Rita' }, 'No');
     await act(h, manager, 'reply', result.caseId, 'Feel free to submit it again next year.');
     expect(h.tg.lastTextTo(alice.id)).toContain('Feel free to submit it again next year.');
   });
@@ -262,11 +281,13 @@ describe('sensitive DM cards', () => {
     expect(prompt.text).toBe(`Reply to this message with the reason for declining ${result.reference}. The submitter will see it.`);
     expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true });
     expect(prompt.call.payload.entities).toBeUndefined();
-    await answerPrompt(h, chair, 'Handled in a personal conversation.', false);
-    expect(h.tg.lastTextTo(chair.id)).toBe(`${result.reference} is now Declined.`);
+    const chairSent = h.tg.messagesTo(chair.id).length;
+    const chairAnswer = await answerPrompt(h, chair, 'Handled in a personal conversation.', false);
+    expect(h.tg.messagesTo(chair.id)).toHaveLength(chairSent);
+    expect(deletedIn(chair.id)).toEqual([prompt.messageId, chairAnswer]);
     for (const reviewer of SENSITIVE) {
       const last = edits(reviewer.id).at(-1)!;
-      expect(String(last.payload.text)).toContain('Status: Declined');
+      expect(plainText(String(last.payload.text))).toContain('Status: Declined');
       expect(buttonTexts(last)).toEqual(['Reply', 'Note']);
     }
     expect(h.tg.lastTextTo(secGen.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
@@ -275,7 +296,7 @@ describe('sensitive DM cards', () => {
 
     // Replies and notes reach the other reviewers too.
     await act(h, secGen, 'note', result.caseId, 'Spoke to both sides.');
-    expect(h.tg.lastTextTo(secGen.id)).toBe(`Internal note saved for ${result.reference}.`);
+    expect(lastCardEdit(secGen.id)).toContain('3 Oct, Sara: Spoke to both sides.');
     expect(h.tg.lastTextTo(deputy.id)).toBe(`Sara added an internal note on ${result.reference}:\n\nSpoke to both sides.`);
     expect(h.tg.lastTextTo(chair.id)).toBe(`Sara added an internal note on ${result.reference}:\n\nSpoke to both sides.`);
     await act(h, deputy, 'reply', result.caseId, 'Thank you for telling us.');
@@ -454,16 +475,30 @@ describe('/case', () => {
     expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
   });
 
-  it('does not reveal an anonymous case before its batch', async () => {
+  it('does not reveal a case whose first delivery failed until the retry releases it', async () => {
+    // A case stored but never released, as after a failed first delivery.
+    const { record } = await h.app.cases.createCase(
+      { type: 'IDEA', department: 'IT', region: null, sentiment: null, body: 'Pending case.', solution: 'Wait.', routeKey: 'team' },
+      null,
+    );
+    await h.send(groupText(manager, CHATS.team, `/case ${record.reference}`, { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    expect(await h.app.runBatch()).toMatchObject({ cards: 1 });
+    expect(String(cardsTo(h, CHATS.team).at(-1)!.payload.text)).toContain(record.reference);
+  });
+
+  it('shows an anonymous case at once, without identity', async () => {
     const result = await submitCase(h, anon, {
       type: 'IDEA',
       department: 'IT',
       anonymous: true,
-      body: 'Pending case.',
-      solution: 'Wait.',
+      body: 'Visible at once.',
+      solution: 'Nothing to wait for.',
     });
     await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
-    expect(h.tg.lastTextTo(CHATS.team)).toBe('No case with that reference is available here.');
+    const reposted = String(cardsTo(h, CHATS.team).at(-1)!.payload.text);
+    expect(reposted).toContain(result.reference);
+    for (const value of ['Hidden', 'hidden_member', String(anon.id)]) expect(reposted).not.toContain(value);
   });
 });
 

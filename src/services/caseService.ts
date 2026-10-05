@@ -18,12 +18,7 @@ import type {
   CaseRecord,
   SubmitterIdentity,
 } from '../domain/types';
-import {
-  ReferenceTakenError,
-  type CaseStore,
-  type NewEventData,
-  type WithdrawalOutcome,
-} from '../store/types';
+import { ReferenceTakenError, type CaseStore, type NewEventData } from '../store/types';
 
 const MAX_REFERENCE_ATTEMPTS = 20;
 
@@ -38,12 +33,18 @@ export interface CaseServiceOptions {
 }
 
 export type ReviewerFailure = 'missing' | 'closed' | 'not_forward' | 'text_required' | 'conflict';
-export type SubmitterFailure = 'closed' | 'withdrawal_pending';
+export type SubmitterFailure = 'closed';
+
+/** The reviewer behind an action: Telegram id and the name shown on the card. */
+export interface ReviewerActor {
+  id: number;
+  name: string;
+}
 
 /**
  * Case operations without any Telegram concerns. Every submitter action on
- * an anonymous case is stored with a date only and marked for the hourly
- * batch; nothing about the sender is ever passed in.
+ * an anonymous case is stored with a date only; nothing about the sender is
+ * ever passed in.
  */
 export class CaseService {
   private readonly clock: Clock;
@@ -83,8 +84,8 @@ export class CaseService {
           anonymous,
           submittedOn: berlinDate(now),
           submittedAt: anonymous ? null : now,
-          // Named cases are posted right away and marked delivered on
-          // success; the flag lets the batch retry a failed post.
+          // Every case is posted right away and marked delivered on
+          // success; the flag lets the hourly retry pick up a failed post.
           deliveryPending: true,
           submitter: submitter ? { ...submitter, id: newId() } : null,
         });
@@ -129,12 +130,11 @@ export class CaseService {
       fromStatus: null,
       toStatus: null,
       actorReviewerId: null,
+      actorName: null,
       occurredOn: berlinDate(now),
       occurredAt: record.anonymous ? null : now,
+      // Cleared once the action reached every card copy's notice queue.
       deliveryPending: true,
-      // An anonymous action gets its place in the history only when the
-      // batch delivers it.
-      deferSeq: record.anonymous,
       pushPending: false,
       ...extra,
     };
@@ -148,7 +148,7 @@ export class CaseService {
   private reviewerEvent(
     record: CaseRecord,
     kind: CaseEventKind,
-    actorReviewerId: number,
+    actor: ReviewerActor,
     text: string | null,
     extra: Partial<NewEventData> = {},
   ): NewEventData {
@@ -159,19 +159,14 @@ export class CaseService {
       text,
       fromStatus: null,
       toStatus: null,
-      actorReviewerId,
+      actorReviewerId: actor.id,
+      actorName: actor.name.slice(0, 64),
       occurredOn: berlinDate(now),
       occurredAt: now,
       deliveryPending: false,
-      deferSeq: false,
       pushPending: !record.anonymous && (kind === 'STATUS_CHANGE' || kind === 'PUBLIC_REPLY'),
       ...extra,
     };
-  }
-
-  async hasPendingWithdrawal(caseId: string): Promise<boolean> {
-    const events = await this.store.listEvents(caseId);
-    return events.some((e) => e.kind === 'WITHDRAWN' && e.deliveryPending);
   }
 
   async addDetail(
@@ -180,7 +175,6 @@ export class CaseService {
   ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: SubmitterFailure }> {
     const record = await this.store.findCaseById(caseId);
     if (!record || !isOpen(record.status)) return { ok: false, reason: 'closed' };
-    if (await this.hasPendingWithdrawal(caseId)) return { ok: false, reason: 'withdrawal_pending' };
     const event = await this.store.appendEvent(
       caseId,
       this.submitterEvent(record, 'SUBMITTER_ADDITION', text),
@@ -189,51 +183,30 @@ export class CaseService {
   }
 
   /**
-   * Withdraws a case. A named case changes status immediately. An anonymous
-   * case only records the request; the hourly batch applies it, so reviewers
-   * never learn the time of the submitter's action.
+   * Withdraws a case at once, named or anonymous. The status change and the
+   * event are written in one transaction that applies only if the status is
+   * still the one read, so a concurrent reviewer action wins cleanly.
    */
   async requestWithdraw(
     caseId: string,
-  ): Promise<
-    | { ok: true; applied: boolean; record: CaseRecord; event: CaseEventRecord }
-    | { ok: false; reason: SubmitterFailure }
-  > {
+  ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: SubmitterFailure }> {
     const record = await this.store.findCaseById(caseId);
     if (!record || !canWithdraw(record.status)) return { ok: false, reason: 'closed' };
-    if (await this.hasPendingWithdrawal(caseId)) return { ok: false, reason: 'withdrawal_pending' };
-
-    if (record.anonymous) {
-      const event = await this.store.appendEvent(caseId, this.submitterEvent(record, 'WITHDRAWN', null));
-      return { ok: true, applied: false, record, event };
-    }
     const event = await this.store.transitionWithEvent(
       caseId,
       record.status,
       'WITHDRAWN',
       berlinDate(this.clock()),
-      this.submitterEvent(record, 'WITHDRAWN', null, {
-        fromStatus: record.status,
-        toStatus: 'WITHDRAWN',
-        deferSeq: false,
-      }),
+      this.submitterEvent(record, 'WITHDRAWN', null, { fromStatus: record.status, toStatus: 'WITHDRAWN' }),
     );
     if (!event) return { ok: false, reason: 'closed' };
-    return { ok: true, applied: true, record: { ...record, status: 'WITHDRAWN' }, event };
-  }
-
-  /**
-   * Settles a pending withdrawal at batch time: applied from any open
-   * status, or recorded as superseded when the case already closed.
-   */
-  settleWithdrawal(eventId: string): Promise<WithdrawalOutcome> {
-    return this.store.settleWithdrawal(eventId, berlinDate(this.clock()));
+    return { ok: true, record: { ...record, status: 'WITHDRAWN' }, event };
   }
 
   async reviewerSetStatus(
     caseId: string,
     to: ReviewerTargetStatus,
-    actorReviewerId: number,
+    actor: ReviewerActor,
     text: string | null,
   ): Promise<
     { ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: ReviewerFailure }
@@ -248,7 +221,7 @@ export class CaseService {
       record.status,
       to,
       closing ? berlinDate(this.clock()) : null,
-      this.reviewerEvent(record, 'STATUS_CHANGE', actorReviewerId, closing ? text : null, {
+      this.reviewerEvent(record, 'STATUS_CHANGE', actor, closing ? text : null, {
         fromStatus: record.status,
         toStatus: to,
       }),
@@ -259,13 +232,13 @@ export class CaseService {
 
   async reviewerReply(
     caseId: string,
-    actorReviewerId: number,
+    actor: ReviewerActor,
     text: string,
     kind: 'PUBLIC_REPLY' | 'INTERNAL_NOTE',
   ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: 'missing' }> {
     const record = await this.store.findCaseById(caseId);
     if (!record) return { ok: false, reason: 'missing' };
-    const event = await this.store.appendEvent(caseId, this.reviewerEvent(record, kind, actorReviewerId, text));
+    const event = await this.store.appendEvent(caseId, this.reviewerEvent(record, kind, actor, text));
     return { ok: true, record, event };
   }
 }

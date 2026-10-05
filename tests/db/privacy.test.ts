@@ -10,11 +10,12 @@ import {
   createHarness,
   press,
   submitCase,
+  tap,
   teamMessages,
   testPrisma,
   type Harness,
 } from '../helpers/harness';
-import { groupText, privateCallback, privateMedia, privateText, user } from '../helpers/telegram';
+import { groupText, plainText, privateMedia, privateText, user } from '../helpers/telegram';
 
 // The anonymity guarantee, tested end to end against PostgreSQL: after
 // anonymous submissions and every submitter action on them, no column of
@@ -107,8 +108,8 @@ function teamCallsMentioning(reference: string) {
 
 async function withdraw(key: string): Promise<void> {
   await h.send(privateText(probe, `/status ${key}`));
-  await h.send(privateCallback(probe, 'm:withdraw'));
-  await h.send(privateCallback(probe, 'm:withdraw:yes'));
+  await tap(h, probe, 'm:withdraw');
+  await tap(h, probe, 'm:withdraw:yes');
 }
 
 async function assertNoTimeOfDay(caseId: string, columns: Column[]): Promise<void> {
@@ -146,7 +147,7 @@ describe('anonymity guarantee', () => {
       body: 'Event registration closes too early.',
       solution: 'Keep it open until the day before.',
     });
-    // Case B: withdrawn before its first delivery.
+    // Case B: withdrawn right after sending.
     const caseB = await submitCase(h, probe, {
       type: 'PERSON',
       route: 'sensitive',
@@ -179,7 +180,7 @@ describe('anonymity guarantee', () => {
 
     // Add detail and check status on case A.
     await h.send(privateText(probe, `/status ${caseA.key}`));
-    await h.send(privateCallback(probe, 'm:detail'));
+    await tap(h, probe, 'm:detail');
     await h.send(privateText(probe, 'It happened at the Munich event.'));
     await h.send(privateText(probe, `/status ${caseA.key}`));
     expect(h.tg.lastTextTo(PROBE_ID)).toContain(`Case ${caseA.reference}`);
@@ -193,22 +194,29 @@ describe('anonymity guarantee', () => {
     await h.send(privateText(probe, '/myid'));
     expect(h.tg.lastTextTo(PROBE_ID)).toContain(`Your Telegram id is ${PROBE_ID}.`);
 
-    // Nothing anonymous reaches anyone before the batch.
-    expect(teamMessages(h)).toEqual([]);
-    for (const r of SENSITIVE) expect(cardsTo(h, r.id).filter((c) => String(c.payload.text).includes(caseD.reference))).toEqual([]);
-
-    // First batch: A and C go to the team topic, D to the three sensitive
-    // reviewers' private chats, B is never posted.
-    const first = await h.app.runBatch();
-    expect(first).toMatchObject({ cards: 3, additions: 1 });
+    // Delivered immediately, and only to the correct destinations, with no
+    // batch run: A and C (and A's detail) in the team topic; B, D in the
+    // private chats of the three sensitive reviewers only.
     expect(teamMessages(h).every((c) => c.payload.message_thread_id === TEAM_TOPIC)).toBe(true);
-    expect(cardsTo(h, CHATS.team)).toHaveLength(2);
+    expect(cardsTo(h, CHATS.team).map((c) => plainText(String(c.payload.text)).split(' | ')[0])).toEqual([
+      caseA.reference,
+      caseC.reference,
+    ]);
+    expect(h.tg.textsTo(CHATS.team).filter((t) => t.includes('It happened at the Munich event.'))).toHaveLength(1);
     for (const r of SENSITIVE) {
-      const dm = cardsTo(h, r.id).filter((c) => String(c.payload.text).includes(caseD.reference));
-      expect(dm).toHaveLength(1);
-      for (const needle of NEEDLES) expect(String(dm[0]!.payload.text)).not.toContain(needle);
+      const dms = cardsTo(h, r.id).map((c) => plainText(String(c.payload.text)));
+      // The chair also holds the named control case N (global route).
+      const expected = r.id === chair.id ? [caseB.reference, caseD.reference, caseN.reference] : [caseB.reference, caseD.reference];
+      expect(dms.map((t) => t.split(' | ')[0])).toEqual(expected);
+      for (const text of h.tg.textsTo(r.id)) for (const needle of NEEDLES) expect(text).not.toContain(needle);
+      expect(h.tg.textsTo(r.id)).toContain(`${caseB.reference} was withdrawn by the submitter.`);
     }
+    for (const r of [reviewer, PEOPLE.manager2]) expect(h.tg.messagesTo(r.id)).toEqual([]);
+    for (const ref of [caseB.reference, caseD.reference]) expect(teamCallsMentioning(ref)).toEqual([]);
     expect((await h.store.findCaseById(caseB.caseId))!.status).toBe('WITHDRAWN');
+    for (const id of [caseA.caseId, caseB.caseId, caseC.caseId, caseD.caseId]) {
+      expect((await h.store.findCaseById(id))!.deliveryPending).toBe(false);
+    }
 
     // Reviewer actions: Seen, a public reply and an internal note on A;
     // closure of C with a result.
@@ -219,11 +227,15 @@ describe('anonymity guarantee', () => {
     expect((await h.store.findCaseById(caseC.caseId))!.status).toBe('IMPLEMENTED');
 
     // Case D: a sensitive reviewer acts in her private chat; the probe adds
-    // detail, delivered to the reviewers' private chats at the next batch.
+    // detail, delivered to the reviewers' private chats at once. The chair's
+    // copy fails twice (immediate send and first retry) and stays pending
+    // for that copy only.
     await press(h, deputy, 'seen', caseD.caseId);
     await act(h, deputy, 'note', caseD.caseId, 'Talk to the event lead.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
     await h.send(privateText(probe, `/status ${caseD.key}`));
-    await h.send(privateCallback(probe, 'm:detail'));
+    await tap(h, probe, 'm:detail');
     await h.send(privateText(probe, 'It was the second evening.'));
 
     // A failed push to the named control member, retried by the batch.
@@ -231,14 +243,20 @@ describe('anonymity guarantee', () => {
     await press(h, chair, 'seen', caseN.caseId);
     expect(await h.store.listPushPending()).toHaveLength(1);
 
-    // Case A is withdrawn after delivery; the second batch applies it.
+    for (const r of [PEOPLE.secGen, deputy]) {
+      expect(h.tg.lastTextTo(r.id)).toBe(`Added detail on ${caseD.reference} (anonymous, 3 Oct 2026):\n\nIt was the second evening.`);
+    }
+    expect(teamCallsMentioning('It was the second evening.')).toEqual([]);
+
+    // Case A is withdrawn after delivery; it applies at once.
     await withdraw(caseA.key);
-    // The detail fails twice for the chair in this batch (delivery and
-    // retry pass) and stays pending for that copy only.
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'It was the second evening.');
+    expect((await h.store.findCaseById(caseA.caseId))!.status).toBe('WITHDRAWN');
+    expect(h.tg.lastTextTo(CHATS.team)).toBe(`${caseA.reference} was withdrawn by the submitter.`);
+
+    // The hourly job only retries: the push to the named member, and the
+    // chair's notice (which fails once more here).
     const second = await h.app.runBatch();
-    expect(second).toMatchObject({ withdrawals: 1, pushes: 1, additions: 1 });
+    expect(second).toMatchObject({ cards: 0, withdrawals: 0, additions: 0, pushes: 1, notices: 0 });
     expect(h.tg.textsTo(chair.id).join('\n')).not.toContain('It was the second evening.');
     const pendingNotices = await prisma.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM case_card_notices WHERE delivery_pending`;
@@ -256,10 +274,11 @@ describe('anonymity guarantee', () => {
     expect(unpromptedCallsToProbe()).toEqual([]);
     expect(h.tg.calls.some((c) => c.payload.chat_id === PROBE_ID && c.origin === PROBE_ID)).toBe(true);
 
-    // Every pending action received its seq at a batch.
-    for (const event of [...(await h.store.listEvents(caseA.caseId)), ...(await h.store.listEvents(caseB.caseId))]) {
-      expect(event.seq).not.toBeNull();
-      expect(event.deliveryPending).toBe(false);
+    // Every event has its place in the history and nothing is left pending.
+    for (const id of [caseA.caseId, caseB.caseId, caseD.caseId]) {
+      const events = await h.store.listEvents(id);
+      expect(events.map((e) => e.seq)).toEqual(events.map((_e, i) => i + 1));
+      expect(events.every((e) => !e.deliveryPending)).toBe(true);
     }
 
     // Database scan: every column of every table.
@@ -306,10 +325,12 @@ describe('anonymity guarantee', () => {
     }
 
     // Retention a year later removes the closed anonymous cases and every
-    // card copy: two in the team topic, three in reviewers' private chats.
+    // card copy: two in the team topic (A, C), three private-chat copies
+    // each for B and D.
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
+    const beforeRetention = h.tg.calls.length;
     expect(await h.app.runRetention()).toBe(4);
-    expect(h.tg.calls.filter((c) => c.method === 'deleteMessage')).toHaveLength(5);
+    expect(h.tg.calls.slice(beforeRetention).filter((c) => c.method === 'deleteMessage')).toHaveLength(8);
     for (const id of [caseA.caseId, caseB.caseId, caseC.caseId, caseD.caseId]) expect(await h.store.findCaseById(id)).toBeNull();
     expect(await h.store.findCaseById(caseN.caseId)).not.toBeNull();
     expect((await scanDatabase(prisma)).hits).toEqual([]);
@@ -317,7 +338,7 @@ describe('anonymity guarantee', () => {
 
     // Log scan: everything the logger emitted during the test.
     const logs = h.logs.join('');
-    for (const marker of ['batch delivered', '"name":"GrammyError","code":400', 'push_failed', 'retention run']) {
+    for (const marker of ['batch retried', '"name":"GrammyError","code":400', 'push_failed', 'retention run']) {
       expect(logs).toContain(marker);
     }
     expect(scanLogs(h.logs)).toEqual([]);
@@ -364,7 +385,6 @@ describe('anonymity guarantee', () => {
       anonymous: true,
       body: 'Receipts are missing for the last event.',
     });
-    await h.app.runBatch();
     await h.send(privateText(deputy, `/case ${result.reference}`));
     await h.send(groupText(reviewer, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
     for (const r of SENSITIVE) {

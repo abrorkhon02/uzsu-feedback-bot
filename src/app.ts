@@ -1,12 +1,13 @@
-import { Bot, type BotConfig } from 'grammy';
+import { Bot, type BotConfig, type Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { RoutingConfig } from './config';
-import { DAILY_CASE_LIMIT, member } from './copy';
+import { DAILY_CASE_LIMIT, toast } from './copy';
 import { systemClock, type Clock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
 import { logError, type Logger } from './logger';
 import { memberComposer } from './bot/member';
-import { reviewerComposer } from './bot/reviewer';
+import { realSchedule, reviewerFlow, type Schedule } from './bot/reviewer';
+import { syncProfile, type ProfileSyncResult } from './bot/profile';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, type Sleep } from './text';
@@ -27,6 +28,13 @@ export interface AppOptions {
   caseOptions?: CaseServiceOptions;
   /** Delay function for retries; tests pass one that does not wait. */
   sleep?: Sleep;
+  /** Runs a job later (hint deletion); tests capture the jobs instead. */
+  schedule?: Schedule;
+  /**
+   * Innermost API transformer, installed before the HTML parse mode so it
+   * sees the final payload. Tests pass the offline Telegram stub here.
+   */
+  transport?: Transformer;
 }
 
 export interface App {
@@ -39,16 +47,34 @@ export interface App {
   /** Logs the number of failing reviewer DMs (counts only). */
   reportPendingDms: () => Promise<void>;
   runRetention: () => Promise<number>;
-  /** Drops expired sessions and expired /status contexts. */
-  purgeSessions: () => number;
+  /** Drops expired sessions and expired /status contexts, and deletes expired reviewer prompts. */
+  purgeSessions: () => Promise<number>;
+  /** Sets the command menu and profile texts where they differ. */
+  syncProfile: () => Promise<ProfileSyncResult>;
 }
+
+/** Methods whose text is sent in HTML parse mode. */
+const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
+
+/**
+ * Every message and edit is sent in HTML parse mode. copy.ts escapes all
+ * member and reviewer text, so input is never read as markup.
+ */
+export const htmlParseMode: Transformer = (prev, method, payload, signal) => {
+  if (HTML_METHODS.has(method) && payload && !('parse_mode' in payload)) {
+    return prev(method, { ...payload, parse_mode: 'HTML' } as typeof payload, signal);
+  }
+  return prev(method, payload, signal);
+};
 
 export function createApp(options: AppOptions): App {
   const clock = options.clock ?? systemClock;
   const config: BotConfig<BotContext> = options.botInfo ? { botInfo: options.botInfo } : {};
   const bot = new Bot<BotContext>(options.token, config);
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger);
+  if (options.transport) bot.api.config.use(options.transport);
+  bot.api.config.use(htmlParseMode);
+  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock);
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -58,15 +84,16 @@ export function createApp(options: AppOptions): App {
 
   // Reviewer handlers run first: a reviewer's answer to a forced-reply prompt
   // in a private chat must not reach the member flow.
-  bot.use(
-    reviewerComposer({
-      routing: options.routing,
-      cases,
-      delivery,
-      logger: options.logger,
-      now,
-    }),
-  );
+  const reviewers = reviewerFlow({
+    routing: options.routing,
+    cases,
+    delivery,
+    logger: options.logger,
+    api: bot.api,
+    now,
+    schedule: options.schedule ?? realSchedule,
+  });
+  bot.use(reviewers.composer);
   bot.use(
     memberComposer({
       routing: options.routing,
@@ -81,7 +108,7 @@ export function createApp(options: AppOptions): App {
   );
   // Any other button press, for example an old card button in a wrong chat.
   bot.on('callback_query', async (ctx) => {
-    await ctx.answerCallbackQuery({ text: member.expiredButton });
+    await ctx.answerCallbackQuery({ text: toast.staleStep });
   });
 
   return {
@@ -93,6 +120,7 @@ export function createApp(options: AppOptions): App {
     runBatch: () => delivery.runBatch(),
     reportPendingDms: () => delivery.reportPendingDms(),
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
-    purgeSessions: () => sessions.purge(),
+    purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),
+    syncProfile: () => syncProfile(bot.api, options.logger),
   };
 }

@@ -110,6 +110,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
   const store = await makeStore();
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
+  const tg = new TelegramStub();
   const app = createApp({
     token: TEST_TOKEN,
     routing,
@@ -118,10 +119,10 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
     clock: () => now.value,
     botInfo: BOT_INFO,
     sleep: () => Promise.resolve(),
+    transport: tg.transformer,
+    schedule: (job, ms) => tg.scheduled.push({ job, ms }),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
   });
-  const tg = new TelegramStub();
-  app.bot.api.config.use(tg.transformer);
   // bot.handleUpdate rethrows middleware errors; the polling loop of
   // bot.start() hands them to the installed error handler instead. The
   // harness does the same, so tests exercise the production handler.
@@ -137,6 +138,8 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions 
     } finally {
       tg.origin = null;
     }
+    // Every message the bot sent must parse as Telegram HTML.
+    expect(tg.htmlErrors).toEqual([]);
   };
   return { app, tg, store, logs, logger, routing, now, send };
 }
@@ -158,6 +161,18 @@ export interface Submitted {
   caseId: string;
 }
 
+/**
+ * Presses the button with `data` on the newest message in the member's
+ * chat that still shows it. Fails when no such button is on screen, so a
+ * flow driven by tap() uses only buttons a member could actually press.
+ */
+export async function tap(h: Harness, who: User, data: string): Promise<number> {
+  const message = h.tg.messageWithButton(who.id, data);
+  if (!message) throw new Error(`no button ${data} on screen`);
+  await h.send(privateCallback(who, data, message.messageId));
+  return message.messageId;
+}
+
 /** Drives the member flow through the bot, from /start to Send. */
 export async function submitCase(
   h: Harness,
@@ -166,33 +181,32 @@ export async function submitCase(
   options: { beforeSend?: () => void } = {},
 ): Promise<Submitted> {
   await h.send(privateText(member, '/start'));
-  await h.send(privateCallback(member, 'm:new'));
-  await h.send(privateCallback(member, `m:type:${spec.type}`));
+  await tap(h, member, `m:type:${spec.type}`);
   if (spec.type === 'IDEA' || spec.type === 'FEEDBACK') {
-    await h.send(privateCallback(member, `m:dept:${spec.department ?? 'IT'}`));
+    await tap(h, member, `m:dept:${spec.department ?? 'IT'}`);
     if (spec.region) {
       const dept = ROUTING.departments.find((d) => d.key === spec.department);
       const index = dept?.regions?.indexOf(spec.region) ?? -1;
-      await h.send(privateCallback(member, `m:region:${index}`));
+      await tap(h, member, `m:region:${index}`);
     }
   } else {
-    await h.send(privateCallback(member, `m:route:${spec.route ?? 'sensitive'}`));
+    await tap(h, member, `m:route:${spec.route ?? 'sensitive'}`);
   }
   if (spec.anonymous) {
-    await h.send(privateCallback(member, 'm:id:anon'));
-    expect(h.tg.lastTextTo(member.id)).toContain('Anonymous case: what this means');
-    await h.send(privateCallback(member, 'm:anonok'));
+    await tap(h, member, 'm:id:anon');
+    expect(h.tg.lastShownTo(member.id)).toContain('Anonymous case: what this means');
+    await tap(h, member, 'm:anonok');
   } else {
-    await h.send(privateCallback(member, 'm:id:named'));
+    await tap(h, member, 'm:id:named');
   }
   if (spec.type === 'FEEDBACK') {
-    await h.send(privateCallback(member, `m:sent:${spec.sentiment ?? 'POSITIVE'}`));
+    await tap(h, member, `m:sent:${spec.sentiment ?? 'POSITIVE'}`);
   }
   await h.send(privateText(member, spec.body));
   if (spec.type === 'IDEA') await h.send(privateText(member, spec.solution ?? 'A solution.'));
-  expect(h.tg.lastTextTo(member.id)).toContain('Please check your case before sending');
+  expect(h.tg.lastShownTo(member.id)).toContain('Please check your case before sending');
   options.beforeSend?.();
-  await h.send(privateCallback(member, 'm:send'));
+  await tap(h, member, 'm:send');
 
   const confirmation = h.tg.lastTextTo(member.id);
   const reference = /UZ-[0-9A-Z]{4}/.exec(confirmation)?.[0];
@@ -213,13 +227,19 @@ export async function press(h: Harness, who: User, action: string, caseId: strin
   }
 }
 
-/** Answers the last forced-reply prompt the bot sent to `who` (or in the team topic). */
-export async function answerPrompt(h: Harness, who: User, text: string | null, inTeam: boolean): Promise<void> {
+/**
+ * Answers the last forced-reply prompt the bot sent to `who` (or in the
+ * team topic). Returns the message id of the answer.
+ */
+export async function answerPrompt(h: Harness, who: User, text: string | null, inTeam: boolean): Promise<number> {
   const chatId = inTeam ? CHATS.team : who.id;
   const prompt = h.tg.messagesTo(chatId).at(-1)!;
   const replyTo = { messageId: prompt.messageId!, text: String(prompt.payload.text) };
-  if (inTeam) await h.send(groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC }));
-  else await h.send(privateReply(who, text, replyTo));
+  const update = inTeam
+    ? groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC })
+    : privateReply(who, text, replyTo);
+  await h.send(update);
+  return update.message!.message_id;
 }
 
 /** Presses a text action (impl, decl, reply, note) and answers its prompt. */

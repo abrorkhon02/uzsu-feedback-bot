@@ -1,16 +1,14 @@
-import { randomInt } from 'node:crypto';
 import { GrammyError, InlineKeyboard, type Api } from 'grammy';
 import { dmRecipients, findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { buttons, caseKindLabel, push, reviewer, routeLabel, statusLabel } from '../copy';
-import { berlinDateTime } from '../domain/dates';
+import { buttons, push, reviewer, routeLabel } from '../copy';
+import { berlinDate, readableDate, readableDateTime, systemClock, type Clock } from '../domain/dates';
 import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
 import { newId } from '../domain/keys';
 import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from './caseService';
-
-const TELEGRAM_MAX_TEXT = 4096;
+import { renderCard } from './card';
 
 /** Callback data actions on a reviewer card: r:<action>:<caseId>. */
 export const REVIEWER_ACTIONS = {
@@ -46,23 +44,8 @@ export interface BatchResult {
   notices: number;
   additions: number;
   withdrawals: number;
-  superseded: number;
   pushes: number;
   failures: number;
-}
-
-function truncate(text: string): string {
-  if (text.length <= TELEGRAM_MAX_TEXT) return text;
-  return `${text.slice(0, TELEGRAM_MAX_TEXT - 2)} …`;
-}
-
-function shuffle<T>(items: T[]): T[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i -= 1) {
-    const j = randomInt(i + 1);
-    [out[i], out[j]] = [out[j]!, out[i]!];
-  }
-  return out;
 }
 
 function isNotModified(error: unknown): boolean {
@@ -72,8 +55,7 @@ function isNotModified(error: unknown): boolean {
 /**
  * Everything the bot sends about a case: the card copies (the team card, or
  * one DM card per reviewer), notices replying to them, pushes to named
- * submitters, and the hourly batch that releases anonymous cases and
- * delivers anonymous submitter actions.
+ * submitters, and the hourly batch that retries whatever failed.
  *
  * Card work for a case runs under one per-case lock and push dispatch under
  * another, so concurrent senders never deliver the same copy or push twice.
@@ -86,9 +68,10 @@ export class Delivery {
     private readonly routing: RoutingConfig,
     private readonly cases: CaseService,
     private readonly logger: Logger,
+    private readonly clock: Clock = systemClock,
   ) {}
 
-  routeDescription(record: CaseRecord): string {
+  routeDescription(record: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
     if (record.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitive;
     if (record.routeKey === GLOBAL_ROUTE) return routeLabel.global;
     if (record.routeKey !== TEAM_ROUTE) return record.routeKey;
@@ -98,42 +81,13 @@ export class Delivery {
   }
 
   renderCardText(record: CaseRecord, events: CaseEventRecord[]): string {
-    const c = reviewer.card;
-    const lines: string[] = [];
-    lines.push(c.header(record.reference, caseKindLabel(record.type, record.sentiment)));
-    lines.push(`${c.route}: ${this.routeDescription(record)}`);
-    lines.push(`${c.status}: ${statusLabel[record.status]}`);
-    if (record.anonymous || !record.submitter || !record.submittedAt) {
-      lines.push(c.anonymous(record.submittedOn));
-    } else {
-      lines.push(
-        c.named(
-          record.submitter.displayName,
-          record.submitter.username,
-          berlinDateTime(record.submittedAt),
-        ),
-      );
-    }
-    lines.push('');
-    const bodyLabel =
-      record.type === 'IDEA'
-        ? c.problem
-        : record.type === 'FEEDBACK'
-          ? c.message
-          : record.type === 'PERSON'
-            ? c.situation
-            : c.concern;
-    lines.push(`${bodyLabel}:`, record.body);
-    if (record.solution) lines.push('', `${c.solution}:`, record.solution);
-    const closing = [...events]
-      .reverse()
-      .find((e) => e.kind === 'STATUS_CHANGE' && (e.toStatus === 'IMPLEMENTED' || e.toStatus === 'DECLINED'));
-    if (closing?.text && closing.toStatus === record.status) {
-      lines.push('', `${record.status === 'IMPLEMENTED' ? c.result : c.reason}:`, closing.text);
-    }
-    return truncate(lines.join('\n'));
+    return renderCard(record, events, this.routing, Number(berlinDate(this.clock()).slice(0, 4)));
   }
 
+  /**
+   * Only the actions valid for the current status: forward moves while the
+   * case is open, and on a closed case Reply and Note only.
+   */
   cardKeyboard(record: CaseRecord): InlineKeyboard {
     const keyboard = new InlineKeyboard();
     const targets = availableReviewerTargets(record.status);
@@ -185,7 +139,7 @@ export class Delivery {
 
   private replyTo(copy: CardCopy, text: string) {
     if (copy.messageId === null) return Promise.resolve(null);
-    return this.api.sendMessage(copy.chatId, truncate(text), {
+    return this.api.sendMessage(copy.chatId, text, {
       ...(copy.threadId ? { message_thread_id: copy.threadId } : {}),
       reply_parameters: { message_id: copy.messageId, allow_sending_without_reply: true },
     });
@@ -193,17 +147,17 @@ export class Delivery {
 
   private additionText(record: CaseRecord, event: CaseEventRecord): string {
     return record.anonymous
-      ? reviewer.additionAnonymous(record.reference, event.occurredOn, event.text ?? '')
+      ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '')
       : reviewer.additionNamed(
           record.reference,
-          event.occurredAt ? berlinDateTime(event.occurredAt) : event.occurredOn,
+          event.occurredAt ? readableDateTime(event.occurredAt) : readableDate(event.occurredOn),
           event.text ?? '',
         );
   }
 
   /** The text of a notice about `event`, sent as a reply to a card copy. */
-  private noticeText(record: CaseRecord, event: CaseEventRecord, actorName: string | null): string | null {
-    const name = actorName ?? reviewer.fallbackName;
+  private noticeText(record: CaseRecord, event: CaseEventRecord): string | null {
+    const name = event.actorName ?? reviewer.fallbackName;
     switch (event.kind) {
       case 'SUBMITTER_ADDITION':
         return event.text ? this.additionText(record, event) : null;
@@ -219,14 +173,13 @@ export class Delivery {
   }
 
   /**
-   * Notices for every detail the submitter added that has been released to
-   * reviewers (it has a seq; an anonymous one only after its batch). A copy
-   * delivered late or reposted receives these, so every copy is complete.
+   * Notices for every detail the submitter added. A copy delivered late or
+   * reposted receives these, so every copy is complete.
    */
   private additionNotices(copy: CardCopy, events: CaseEventRecord[]): NewCardNotice[] {
     return events
-      .filter((e) => e.kind === 'SUBMITTER_ADDITION' && e.seq !== null && e.text)
-      .map((e) => ({ id: newId(), cardId: copy.id, eventId: e.id, actorName: null }));
+      .filter((e) => e.kind === 'SUBMITTER_ADDITION' && e.text)
+      .map((e) => ({ id: newId(), cardId: copy.id, eventId: e.id }));
   }
 
   /**
@@ -250,7 +203,7 @@ export class Delivery {
     let sent = 0;
     for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
       const event = events.find((e) => e.id === notice.eventId);
-      const text = event ? this.noticeText(record, event, notice.actorName) : null;
+      const text = event ? this.noticeText(record, event) : null;
       if (text !== null) {
         try {
           await this.replyTo(copy, text);
@@ -296,7 +249,7 @@ export class Delivery {
   private withCards<T>(caseId: string, work: (record: CaseRecord) => Promise<T>, idle: T): Promise<T> {
     return this.lock.run(`cards:${caseId}`, async () => {
       const record = await this.cases.findById(caseId);
-      // A case reaches reviewers only once released (anonymous: at the batch).
+      // A case reaches reviewers only once released (normally at creation).
       if (!record || record.deliveryPending) return idle;
       return work(record);
     });
@@ -355,21 +308,20 @@ export class Delivery {
    * Queues a notice about a released event for every delivered copy, except
    * copies in `excludeChatId` (the chat the acting reviewer already sees),
    * then sends what is pending. A copy still pending receives the details
-   * added before once its card is delivered. `actorName` names the reviewer
-   * for a notice about a reviewer action.
+   * added before once its card is delivered.
    */
-  postEvent(caseId: string, eventId: string, options: { actorName?: string; excludeChatId?: number } = {}): Promise<void> {
+  postEvent(caseId: string, eventId: string, options: { excludeChatId?: number } = {}): Promise<void> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
         const event = events.find((e) => e.id === eventId);
         const copies = await this.reconcile(record);
-        if (event && event.seq !== null) {
+        if (event) {
           await this.cases.store.queueNotices(
             copies
               .filter((c) => c.messageId !== null && c.chatId !== options.excludeChatId)
-              .map((c) => ({ id: newId(), cardId: c.id, eventId, actorName: options.actorName ?? null })),
+              .map((c) => ({ id: newId(), cardId: c.id, eventId })),
           );
         }
         await this.settleCopies(record, copies, events);
@@ -456,19 +408,19 @@ export class Delivery {
       const lastStatusSeq = Math.max(
         0,
         ...events
-          .filter((e) => e.seq !== null && (e.kind === 'STATUS_CHANGE' || (e.kind === 'WITHDRAWN' && !e.superseded)))
-          .map((e) => e.seq!),
+          .filter((e) => e.kind === 'STATUS_CHANGE' || e.kind === 'WITHDRAWN')
+          .map((e) => e.seq),
       );
       let sent = 0;
       for (const event of pending) {
         const text = this.pushText(record, event);
-        const stale = event.kind === 'STATUS_CHANGE' && event.seq !== null && event.seq < lastStatusSeq;
+        const stale = event.kind === 'STATUS_CHANGE' && event.seq < lastStatusSeq;
         if (text === null || stale) {
           await this.cases.store.clearPushPending(event.id);
           continue;
         }
         try {
-          await this.api.sendMessage(record.submitter.chatId, truncate(text));
+          await this.api.sendMessage(record.submitter.chatId, text);
         } catch (error) {
           logError(this.logger, error, 'push_failed');
           if (error instanceof GrammyError && error.error_code === 403) {
@@ -491,26 +443,30 @@ export class Delivery {
     return null;
   }
 
-  /** Immediate release of a new named case. Failed copies are retried by the batch. */
-  async deliverNamedCase(record: CaseRecord): Promise<void> {
-    if (record.anonymous) return;
+  /**
+   * Immediate release of a new case, named or anonymous. Failed copies are
+   * retried by the hourly batch.
+   */
+  async deliverCase(record: CaseRecord): Promise<void> {
     try {
       await this.release(record);
     } catch (error) {
-      logError(this.logger, error, 'named_delivery_failed');
+      logError(this.logger, error, 'case_delivery_failed');
     }
   }
 
-  /** Immediate delivery of a named submitter event. Failures are retried by the batch. */
-  async deliverNamedEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
-    if (record.anonymous) return;
+  /**
+   * Immediate delivery of a submitter action (an added detail or the
+   * withdrawal), named or anonymous. Failures are retried by the batch.
+   */
+  async deliverSubmitterEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     try {
       const fresh = await this.cases.findById(record.id);
       if (!fresh || fresh.deliveryPending) return; // The batch releases the case first.
       await this.deliverEvent(fresh, event);
       await this.cases.store.markEventDelivered(event.id);
     } catch (error) {
-      logError(this.logger, error, 'named_delivery_failed');
+      logError(this.logger, error, 'event_delivery_failed');
     }
   }
 
@@ -529,25 +485,11 @@ export class Delivery {
   }
 
   /**
-   * Settles a pending event of a case that was never posted (withdrawn
-   * before its first batch): nothing is sent, the event is recorded.
-   */
-  private async settleUnposted(event: CaseEventRecord): Promise<void> {
-    if (event.kind === 'WITHDRAWN') {
-      const outcome = await this.cases.settleWithdrawal(event.id);
-      if (outcome === 'superseded') return; // Already recorded as delivered.
-    } else {
-      await this.cases.store.assignSeq(event.id);
-    }
-    await this.cases.store.markEventDelivered(event.id);
-  }
-
-  /**
-   * Hourly batch. Delivers pending cards and pending submitter actions in a
-   * random order across cases, so delivery order says nothing about when
-   * each item was submitted. A pending anonymous action gets its seq here,
-   * after every reviewer event recorded before the batch. The batch also
-   * retries named deliveries and pushes whose immediate attempt failed.
+   * Hourly retry of deliveries that failed when they were first attempted:
+   * cases not yet released, submitter actions not yet fanned out, card
+   * copies and notices not yet accepted by Telegram, and pushes to named
+   * submitters. Everything is delivered immediately in the normal flow; the
+   * batch never holds anything back.
    */
   async runBatch(): Promise<BatchResult> {
     const result: BatchResult = {
@@ -556,7 +498,6 @@ export class Delivery {
       notices: 0,
       additions: 0,
       withdrawals: 0,
-      superseded: 0,
       pushes: 0,
       failures: 0,
     };
@@ -568,44 +509,22 @@ export class Delivery {
       list.push(event);
       eventsByCase.set(event.caseId, list);
     }
-    const caseIds = shuffle([...new Set([...pendingCaseIds, ...eventsByCase.keys()])]);
+    const caseIds = [...new Set([...pendingCaseIds, ...eventsByCase.keys()])];
 
     for (const caseId of caseIds) {
       try {
         let record = await this.cases.findById(caseId);
         if (!record) continue;
-        // listPendingEvents returns each case's events in order: those with
-        // a seq first, then the deferred ones in the member's own order.
-        const events = eventsByCase.get(caseId) ?? [];
-
         if (record.deliveryPending) {
-          if (record.anonymous && events.some((e) => e.kind === 'WITHDRAWN')) {
-            // Withdrawn before the team ever saw it: record it, post nothing.
-            for (const event of events) await this.settleUnposted(event);
-            await this.cases.store.markCaseDelivered(caseId);
-            continue;
-          }
           if (await this.release(record)) result.cards += 1;
           record = { ...record, deliveryPending: false };
         }
-
-        for (const event of events) {
-          if (event.kind === 'SUBMITTER_ADDITION') {
-            await this.cases.store.assignSeq(event.id);
-            await this.deliverEvent(record, event);
-            result.additions += 1;
-          } else if (event.kind === 'WITHDRAWN') {
-            // Applies from any open status. A case that closed meanwhile
-            // keeps its status, and the withdrawal is recorded as superseded.
-            const outcome = await this.cases.settleWithdrawal(event.id);
-            if (outcome === 'superseded') {
-              result.superseded += 1;
-              continue;
-            }
-            await this.deliverEvent(record, event);
-            result.withdrawals += 1;
-          }
+        // In seq order, as listPendingEvents returns them.
+        for (const event of eventsByCase.get(caseId) ?? []) {
+          await this.deliverEvent(record, event);
           await this.cases.store.markEventDelivered(event.id);
+          if (event.kind === 'SUBMITTER_ADDITION') result.additions += 1;
+          else if (event.kind === 'WITHDRAWN') result.withdrawals += 1;
         }
       } catch (error) {
         result.failures += 1;
@@ -636,7 +555,9 @@ export class Delivery {
       }
     }
 
-    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0) this.logger.info({ ...result }, 'batch delivered');
+    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0) {
+      this.logger.info({ ...result }, 'batch retried');
+    }
     return result;
   }
 }

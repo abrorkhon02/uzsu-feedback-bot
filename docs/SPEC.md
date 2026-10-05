@@ -75,24 +75,51 @@ Changing any of it is a config edit and a restart.
 
 ## Member flow
 
-1. `/start` explains the bot in two lines and offers "New case", "Check a case"
-   and "Privacy".
+1. `/start` sends one message: a two-line introduction and the type buttons
+   (Idea, Feedback, Working with someone, Compliance concern). A persistent
+   menu under the chat ("New case", "Check a case", "Privacy") comes with
+   the bot's next message that has no inline buttons, for example the
+   confirmation; a message carries only one keyboard. The private chat's
+   command menu lists /new, /status, /privacy, /myid and /cancel, so the
+   member never needs /start again.
 2. New case: type, then department (and region for Operations) for ideas
    and feedback, or the reviewer choice for `PERSON` and `COMPLIANCE`; then
-   anonymous or named. The anonymous choice shows the anonymity notice.
+   anonymous or named. The department step for ideas and feedback says that
+   the UzSU Germany leadership team sees the case and points cases about a
+   specific person to "Working with someone". The anonymous choice shows the
+   anonymity notice.
 3. Message text (two prompts for `IDEA`), a preview that states who will see
-   the case, then Send or Cancel.
-4. On send the member receives:
+   the case, then Send.
+4. The builder is one message, edited in place for each choice. Each step
+   shows "Step N of M" and, after the first, Back and Cancel. A typed answer
+   moves the builder to a new message below it, and the old one loses its
+   buttons. When the flow ends (Send, Cancel, /cancel) no buttons are left.
+5. On send the member receives:
    - a public case reference, for example `UZ-7KQ2`, which reviewers also see;
    - a private access key, for example `K7QF-2M9X-H4TR-8WPD`, shown once and
      known only to the submitter.
-5. `/status <key>` shows the case, its status and every public reply. The
-   member can add detail or withdraw the case from there.
-6. Text only in v1. Photos, files, voice and stickers are refused with a short
+6. `/status <key>`, "Check a case", or a key pasted while no step expects
+   text, shows the case: its status, its details, and its history with one
+   line per event ("5 Oct: In progress", "5 Oct: Declined, reason: ...",
+   "5 Oct: Reply from the UzSU Germany team: ..."). After a wrong key the bot
+   keeps waiting for a key. An open case offers Add detail and Withdraw; every
+   view offers "Check another case" and "Main menu". After Add detail or
+   Withdraw the updated view is shown again.
+7. An old button never leaves the member stuck. A button whose step is over
+   answers "That step expired, starting fresh", loses its buttons, and the
+   bot shows the current step again, or the menu when nothing is in
+   progress (also after a restart, which clears drafts). A type button always
+   starts a new draft. A status button whose view expired asks for the key
+   again.
+8. Text only in v1. Photos, files, voice and stickers are refused with a short
    explanation, because they can carry identifying metadata.
-7. `/myid`, in a private chat only, replies with the sender's own Telegram
+9. `/myid`, in a private chat only, replies with the sender's own Telegram
    id, so a future reviewer can give it to the bot administrator. The id is
    neither stored nor logged.
+
+All messages use Telegram's HTML parse mode. Every member and reviewer text
+is escaped before it is sent; references and keys are shown in code style,
+field labels in bold, and dates as "5 Oct 2026".
 
 The member flow is English only. All member-facing copy lives in one module so
 translation later is a copy change.
@@ -108,11 +135,10 @@ translation later is a copy change.
 - `IMPLEMENTED` requires a result text; `DECLINED` requires a reason. Both
   texts are public: the submitter sees them in `/status`, and a named
   submitter also receives them as a push.
-- A named submitter's withdrawal applies at once. An anonymous submitter's
-  withdrawal is recorded and applies at the next hourly batch, from whatever
-  open status the case then has. If a reviewer closed the case first, the
-  case keeps that status and the withdrawal is recorded as superseded; the
-  submitter sees this in `/status`.
+- A withdrawal, named or anonymous, applies at once, in one transaction
+  that changes the status only if it is still the one the bot read. If a
+  reviewer closed the case first, the withdrawal is refused and the
+  submitter is told the case is closed.
 - Reviewers can post a public reply (the submitter sees it) or an internal
   note (the submitter never sees it) at any status.
 - Every status change and public reply is pushed to a named submitter's chat.
@@ -122,13 +148,31 @@ translation later is a copy change.
 
 ## Reviewer flow
 
-- A card is posted per case with buttons: Seen, In progress, Implemented,
-  Declined, Reply, Note. A `team` case has one card in the team topic. A
-  `sensitive` or `global` case has its own copy of the card in each
+- A card is posted per case. A `team` case has one card in the team topic.
+  A `sensitive` or `global` case has its own copy of the card in each
   reviewer's private chat with the bot.
+- The card shows the reference and type, the department and region (or who
+  a confidential case was sent to), the status, the submitter (or
+  "Anonymous" with the date), the text, the closing result or reason, every
+  public reply and every internal note each with the reviewer's name, and a
+  last line "Last action: <action> by <name>". It stays within Telegram's
+  4096-character limit by leaving out the oldest notes first ("(n earlier
+  notes)"), then the oldest replies, then shortening the texts.
+- The buttons offer only forward moves for the current status (Seen, In
+  progress, Implemented, Declined), plus Reply and Note. A closed case keeps
+  Reply and Note.
+- Reviewer names are the first and last name, or the @username when the
+  first name is shorter than two characters.
 - Text-requiring actions ask for the text with a forced reply where the card
   lives: in the team topic addressed to the presser (selective), or in the
-  reviewer's private chat.
+  reviewer's private chat. Once the answer is saved the bot deletes its
+  prompt and the reviewer's answer when it has the right to; the card update
+  and the button's short answer are the confirmation, with no further
+  message. A prompt left unanswered for 24 hours is deleted. Prompts are held
+  in memory, so after a restart the button is pressed again.
+- A text reply to the card itself from someone who may act on it gets the
+  hint "Use the buttons under the case to reply or add a note", deleted after
+  30 seconds; it changes nothing. Anyone else gets no answer.
 - Every copy is edited to show the current status. When one reviewer acts on
   a private-chat card, the other reviewers' copies are edited too and each of
   them also receives a short reply under their copy naming who did what (a
@@ -155,12 +199,12 @@ translation later is a copy change.
   order of the case history; a failed one holds back the later ones for that
   copy only. A copy delivered late, or reposted with `/case`, receives the
   details added before through the same path. Notice rows carry no
-  timestamps, and one for an anonymous detail exists only after its batch.
+  timestamps.
 - A reviewer must have started the bot (`/start`) before it can send them a
   private message. At startup the bot logs only the number of failing
   reviewer copies and notices and of reviewers concerned, never their ids.
 - Every reviewer action is written to the case event log with the reviewer's
-  Telegram id, for accountability inside the team.
+  Telegram id and display name, for accountability inside the team.
 
 ## Anonymity guarantees
 
@@ -174,11 +218,15 @@ never stored or logged with anything that identifies its sender:
 - Drafts live in in-memory session storage only. A restart mid-draft loses the
   draft.
 - Anonymous cases and anonymous submitter actions are stored with date
-  precision only and reach reviewers in an hourly batch, never immediately.
-  An anonymous submitter action takes its place in the case history only at
-  that batch, after every reviewer action recorded before it, so its
-  position among timestamped reviewer actions does not reveal its time.
-  Named cases are delivered immediately with full timestamps.
+  precision only: the database holds no time of day for them, and the
+  reviewer card and `/status` show the date only. Named cases are stored
+  with full timestamps.
+- Delivery is immediate for every case and every submitter action, named or
+  anonymous (decided by the product owner; the earlier hourly delay for
+  anonymous items was removed). Reviewers therefore see in Telegram when an
+  anonymous message arrived, and every event takes its place in the case
+  history when it is written. The hourly job only retries deliveries that
+  failed; retention runs as its own daily job.
 - Identifiers are random (UUID v4 primary keys, random references), never
   sequential, so ordering does not reveal timing.
 - The private access key has at least 80 bits of entropy and is stored only as
@@ -188,8 +236,9 @@ never stored or logged with anything that identifies its sender:
   disk.
 - Logs never include update payloads, user ids, chat ids, usernames or message
   text. Errors are logged by name and code only.
-- The anonymity notice tells the member that writing style, small details and
-  very small departments can still identify them, and that operators with
+- The anonymity notice tells the member that the team receives the case at
+  once, that writing style, small details, very small departments and the
+  moment a message arrives can still identify them, and that operators with
   server access are trusted not to change the code.
 
 Accepted limit: an operator with root access could modify the code or inspect
@@ -209,10 +258,11 @@ submission. Reviewers see name, username and timestamp on the card.
   current copy of its card, in the team topic and in reviewers' private
   chats. Telegram lets a bot delete a message only within 48 hours of sending
   it, so for a year-old card the attempt normally fails.
-- Cards and every other message in the team chat and in reviewers' private
-  chats (forced-reply prompts, notices and the reviewers' own messages) are
-  cleared by the team chat admins and by the reviewers, by hand or with
-  Telegram's auto-delete timer. `/privacy` says so.
+- Cards, notices and the reviewers' other messages in the team chat and in
+  reviewers' private chats are cleared by the team chat admins and by the
+  reviewers, by hand or with Telegram's auto-delete timer. `/privacy` says
+  so. Forced-reply prompts, the answers to them and short hints are deleted
+  by the bot where it may (see Reviewer flow).
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
   cases, who reads which type, retention, and a contact for deletion requests.
 
@@ -220,6 +270,12 @@ submission. Reviewers see name, username and timestamp on the card.
 
 - Node 20 (matches the host), TypeScript, grammY, Prisma, PostgreSQL 14.
 - Long polling, so no domain, nginx or inbound port.
+- Two in-process jobs: an hourly job that only retries failed deliveries
+  (cards, notices, submitter actions and pushes), and a daily retention job.
+  A one-minute timer drops expired sessions and deletes expired reviewer
+  prompts.
+- At startup the bot sets its private-chat command menu, short description
+  and description, each only when it differs from the current one.
 - Host: the UzSU Hetzner server, under its own Linux user, its own PM2 process
   and its own database and role. It shares nothing with the Verify app.
 - Secrets (`BOT_TOKEN`, `DATABASE_URL`) live only in the server `.env`.

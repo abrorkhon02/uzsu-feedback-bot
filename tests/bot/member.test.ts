@@ -8,13 +8,14 @@ import {
   cardsTo,
   createHarness,
   submitCase,
+  tap,
   teamMessages,
   testPrisma,
   usingPrisma,
   type CaseSpec,
   type Harness,
 } from '../helpers/harness';
-import { groupText, privateCallback, privateMedia, privateText, user } from '../helpers/telegram';
+import { groupText, plainText, privateMedia, privateText, user } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 
@@ -81,18 +82,27 @@ function expectRouted(spec: (typeof SPECS)[CaseType], reference: string): string
   } else {
     expect(teamMessages(h)).toEqual([]);
   }
-  const card = String(cardsTo(h, expected[0]!)[0]!.payload.text);
+  const card = plainText(String(cardsTo(h, expected[0]!)[0]!.payload.text));
   expect(card).toContain(reference);
   return card;
 }
 
 describe('member flow', () => {
-  it('/start explains the bot in two lines and offers the three actions', async () => {
+  it('/start sends one message: a two-line intro and the type buttons', async () => {
     await h.send(privateText(alice, '/start'));
+    expect(h.tg.messagesTo(alice.id)).toHaveLength(1);
     const call = h.tg.messagesTo(alice.id)[0]!;
-    expect(String(call.payload.text).split('\n')).toHaveLength(2);
+    const text = plainText(String(call.payload.text));
+    const [intro, rest] = text.split('\n\n');
+    expect(intro!.split('\n')).toHaveLength(2);
+    expect(rest).toBe('Step 1 of 6\nWhat would you like to send?');
     const markup = call.payload.reply_markup as { inline_keyboard: { text: string }[][] };
-    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['New case', 'Check a case', 'Privacy']);
+    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual([
+      'Idea',
+      'Feedback',
+      'Working with someone',
+      'Compliance concern',
+    ]);
   });
 
   for (const type of ['IDEA', 'FEEDBACK', 'PERSON', 'COMPLIANCE'] as const) {
@@ -124,13 +134,13 @@ describe('member flow', () => {
 
       const card = expectRouted(spec, result.reference);
       expect(card).toContain(spec.label);
-      expect(card).toContain('From: Alice (@alice_member), submitted 2026-10-03 14:34 (Berlin time)');
+      expect(card).toContain('From: Alice (@alice_member), submitted 3 Oct 2026, 14:34 (Berlin time)');
       const copies = await h.store.listCards(result.caseId);
       expect(copies.every((c) => !c.deliveryPending && c.messageId !== null)).toBe(true);
       expect(copies).toHaveLength(spec.team ? 1 : spec.dms.length);
     });
 
-    it(`submits an anonymous ${type} case and holds it for the hourly batch`, async () => {
+    it(`delivers an anonymous ${type} case immediately, only to its destination and without identity`, async () => {
       const spec = SPECS[type];
       const result = await submitCase(h, alice, { ...spec, anonymous: true });
 
@@ -146,22 +156,19 @@ describe('member flow', () => {
         submittedOn: '2026-10-03',
         submittedAt: null,
         submitter: null,
-        deliveryPending: true,
+        deliveryPending: false,
       });
-      expect(await h.store.listCards(result.caseId)).toEqual([]);
-      expect(cardChats()).toEqual([]);
-      expect(teamMessages(h)).toEqual([]);
 
-      const batch = await h.app.runBatch();
-      expect(batch.cards).toBe(1);
+      // Delivered with the submission itself, before any batch runs.
       const card = expectRouted(spec, result.reference);
-      expect(card).toContain('Anonymous, submitted on 2026-10-03');
-      expect(card).not.toContain('Alice');
-      expect(card).not.toContain('alice_member');
-      expect((await h.store.findCaseById(result.caseId))!.deliveryPending).toBe(false);
+      expect(card).toContain('From: Anonymous, submitted on 3 Oct 2026');
+      for (const value of ['Alice', 'alice_member', String(alice.id), '14:34']) expect(card).not.toContain(value);
+      const copies = await h.store.listCards(result.caseId);
+      expect(copies).toHaveLength(spec.team ? 1 : spec.dms.length);
+      expect(copies.every((c) => !c.deliveryPending)).toBe(true);
 
-      // A second batch delivers nothing new.
-      expect((await h.app.runBatch()).cards).toBe(0);
+      // The hourly batch has nothing to add.
+      expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
       expect(cardChats().flatMap((chat) => cardsTo(h, chat))).toHaveLength(spec.team ? 1 : spec.dms.length);
     });
   }
@@ -177,7 +184,6 @@ describe('member flow', () => {
       for (const anonymous of [false, true]) {
         h = await createHarness();
         const result = await submitCase(h, alice, { type: combo.type, route: combo.route, anonymous, body: 'Confidential.' });
-        await h.app.runBatch();
         expect(teamMessages(h)).toEqual([]);
         expect(h.tg.calls.filter((c) => c.payload.chat_id === CHATS.team)).toEqual([]);
         expect(cardChats().sort()).toEqual([...combo.dms].sort());
@@ -192,7 +198,7 @@ describe('member flow', () => {
       await submitCase(h, alice, spec, {
         beforeSend: () => undefined,
       });
-      return h.tg.textsTo(alice.id).find((t) => t.startsWith('Please check your case'))!;
+      return h.tg.textsTo(alice.id).find((t) => t.includes('Please check your case'))!;
     };
     expect(await seenBy({ ...SPECS.IDEA, anonymous: false })).toContain('Seen by: the UzSU Germany leadership team');
     expect(await seenBy({ ...SPECS.PERSON, anonymous: false })).toContain(
@@ -206,6 +212,7 @@ describe('member flow', () => {
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Your Telegram id is ${alice.id}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
     );
+    expect(h.tg.rawTextsTo(alice.id).at(-1)).toContain(`<code>${alice.id}</code>`);
     const before = h.tg.calls.length;
     await h.send(groupText(alice, CHATS.team, '/myid', { threadId: TEAM_TOPIC }));
     expect(h.tg.calls.slice(before).filter((c) => c.method === 'sendMessage')).toEqual([]);
@@ -215,7 +222,9 @@ describe('member flow', () => {
   it('offers the region choice for Operations and stores it', async () => {
     const result = await submitCase(h, alice, { ...SPECS.FEEDBACK, region: 'Bayern', anonymous: false });
     expect((await h.store.findCaseById(result.caseId))!.region).toBe('Bayern');
-    expect(String(teamMessages(h)[0]!.payload.text)).toContain('Operations and Events, Bayern');
+    const card = plainText(String(teamMessages(h)[0]!.payload.text));
+    expect(card).toContain('Department: Operations and Events\nRegion: Bayern');
+    expect(card).not.toContain('Route');
   });
 
 
@@ -229,25 +238,18 @@ describe('member flow', () => {
 
   it('cancels a draft without saving anything', async () => {
     await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:new'));
-    await h.send(privateCallback(alice, 'm:type:IDEA'));
-    await h.send(privateCallback(alice, 'm:cancel'));
-    expect(h.tg.lastTextTo(alice.id)).toBe('Cancelled. Nothing was sent.');
+    await tap(h, alice, 'm:type:IDEA');
+    const builder = await tap(h, alice, 'm:cancel');
+    expect(h.tg.lastShownTo(alice.id)).toBe('Cancelled. Nothing was sent.');
+    expect(h.tg.shown.get(`${alice.id}:${builder}`)!.buttons).toEqual([]);
     expect(await h.store.listPendingCaseIds()).toEqual([]);
-  });
-
-  it('refuses a stale button from an earlier step', async () => {
-    await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:send'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('This button has expired');
   });
 
   it('refuses text over the length limit and keeps the draft', async () => {
     await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:new'));
-    await h.send(privateCallback(alice, 'm:type:PERSON'));
-    await h.send(privateCallback(alice, 'm:route:sensitive'));
-    await h.send(privateCallback(alice, 'm:id:named'));
+    await tap(h, alice, 'm:type:PERSON');
+    await tap(h, alice, 'm:route:sensitive');
+    await tap(h, alice, 'm:id:named');
     await h.send(privateText(alice, 'x'.repeat(1201)));
     expect(h.tg.lastTextTo(alice.id)).toContain('under 1200 characters');
     await h.send(privateText(alice, 'Short enough.'));
@@ -259,8 +261,9 @@ describe('member flow', () => {
       await submitCase(h, alice, { ...SPECS.PERSON, anonymous: true, body: `Situation ${i}` });
     }
     await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:new'));
     expect(h.tg.lastTextTo(alice.id)).toContain('limit of 5 new cases per day');
+    // The menu stays under the message, so the member is never stuck.
+    expect(h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup).toMatchObject({ is_persistent: true });
 
     h.now.value = new Date('2026-10-04T08:00:00.000Z');
     await submitCase(h, alice, { ...SPECS.PERSON, anonymous: true, body: 'Next day' });
@@ -271,10 +274,9 @@ describe('non-text content', () => {
   for (const kind of ['photo', 'sticker', 'voice', 'document'] as const) {
     it(`refuses a ${kind} with a short explanation and keeps the draft`, async () => {
       await h.send(privateText(alice, '/start'));
-      await h.send(privateCallback(alice, 'm:new'));
-      await h.send(privateCallback(alice, 'm:type:COMPLIANCE'));
-      await h.send(privateCallback(alice, 'm:route:sensitive'));
-      await h.send(privateCallback(alice, 'm:id:named'));
+      await tap(h, alice, 'm:type:COMPLIANCE');
+      await tap(h, alice, 'm:route:sensitive');
+      await tap(h, alice, 'm:id:named');
       await h.send(privateMedia(alice, kind));
       expect(h.tg.lastTextTo(alice.id)).toContain('Only text messages are accepted');
       await h.send(privateText(alice, 'Text instead.'));
@@ -286,128 +288,169 @@ describe('non-text content', () => {
 describe('/status, add detail and withdraw', () => {
   it('shows the case, its status and public history, never internal notes', async () => {
     const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
-    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', 777, null);
-    await h.app.cases.reviewerReply(result.caseId, 777, 'Thanks, we are looking at it.', 'PUBLIC_REPLY');
-    await h.app.cases.reviewerReply(result.caseId, 777, 'INTERNAL: ask the IT lead', 'INTERNAL_NOTE');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: 777, name: 'Rita' }, null);
+    await h.app.cases.reviewerReply(result.caseId, { id: 777, name: 'Rita' }, 'Thanks, we are looking at it.', 'PUBLIC_REPLY');
+    await h.app.cases.reviewerReply(result.caseId, { id: 777, name: 'Rita' }, 'INTERNAL: ask the IT lead', 'INTERNAL_NOTE');
+
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: 777, name: 'Rita' }, 'Out of budget\nthis year.');
 
     await h.send(privateText(alice, `/status ${result.key.toLowerCase()}`));
     const view = h.tg.lastTextTo(alice.id);
     expect(view).toContain(`Case ${result.reference}`);
-    expect(view).toContain('Status: Seen');
-    expect(view).toContain('status changed to Seen');
-    expect(view).toContain('reply from the UzSU Germany team:\nThanks, we are looking at it.');
+    expect(view).toContain('Status: Declined');
+    expect(view).toContain('Sent: 3 Oct 2026');
+    // One line per event, no blank lines between them.
+    expect(view).toContain(
+      'History:\n3 Oct: Seen\n3 Oct: Reply from the UzSU Germany team: Thanks, we are looking at it.\n3 Oct: Declined, reason: Out of budget this year.',
+    );
     expect(view).toContain(SPECS.IDEA.body);
     expect(view).not.toContain('INTERNAL');
+    expect(view).not.toContain('Rita');
+    const raw = h.tg.rawTextsTo(alice.id).at(-1)!;
+    expect(raw).toContain(`<code>${result.reference}</code>`);
+    expect(raw).toContain('<b>Status:</b> <b>Declined</b>');
     const markup = h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
-    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['Add detail', 'Withdraw case']);
+    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['Check another case', 'Main menu']);
   });
 
-  it('asks for the key after "Check a case" and rejects an unknown key', async () => {
-    await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:check'));
+  it('offers Add detail, Withdraw, Check another case and Main menu on an open case', async () => {
+    const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
+    await h.send(privateText(alice, `/status ${result.key}`));
+    const markup = h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
+    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual([
+      'Add detail',
+      'Withdraw case',
+      'Check another case',
+      'Main menu',
+    ]);
+    await tap(h, alice, 'm:check');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Send your private access key');
+    await h.send(privateText(alice, result.key));
+    expect(h.tg.lastTextTo(alice.id)).toContain(`Case ${result.reference}`);
+    await tap(h, alice, 'm:menu');
+    expect(h.tg.lastTextTo(alice.id)).toBe('What would you like to do? Use the menu below.');
+    expect(h.tg.withButtons(alice.id)).toEqual([]);
+  });
+
+  it('asks for the key after "Check a case", rejects an unknown key and keeps waiting for one', async () => {
+    const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
+    await h.send(privateText(alice, '🔍 Check a case'));
     expect(h.tg.lastTextTo(alice.id)).toContain('Send your private access key');
     await h.send(privateText(alice, 'AAAA-BBBB-CCCC-DDDD'));
-    expect(h.tg.lastTextTo(alice.id)).toBe('No case matches this key. Check the key and try again.');
+    expect(h.tg.lastTextTo(alice.id)).toBe('No case matches this key. Check it and send it again.');
+    // A second try works without pressing anything first.
+    await h.send(privateText(alice, 'not even a key'));
+    expect(h.tg.lastTextTo(alice.id)).toBe('No case matches this key. Check it and send it again.');
+    await h.send(privateText(alice, result.key));
+    expect(h.tg.lastTextTo(alice.id)).toContain(`Case ${result.reference}`);
   });
 
   it('adds detail to a named case and posts it to the reviewers at once', async () => {
     const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:detail'));
+    await tap(h, alice, 'm:detail');
     await h.send(privateText(alice, 'It is worst in the evening.'));
-    expect(h.tg.lastTextTo(alice.id)).toBe('Your detail was added to the case.');
+    // The confirmation, then the updated status view.
+    expect(h.tg.textsTo(alice.id).at(-2)).toBe('Your detail was added to the case.');
+    expect(h.tg.lastTextTo(alice.id)).toContain('3 Oct: You added: It is worst in the evening.');
+    expect(h.tg.messageWithButton(alice.id, 'm:detail')).toBeDefined();
     const notice = h.tg.lastTextTo(CHATS.team);
-    expect(notice).toBe(`Added detail on ${result.reference} (2026-10-03 14:34):\n\nIt is worst in the evening.`);
+    expect(notice).toBe(`Added detail on ${result.reference} (3 Oct 2026, 14:34):\n\nIt is worst in the evening.`);
     const events = await h.store.listEvents(result.caseId);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ kind: 'SUBMITTER_ADDITION', deliveryPending: false, actorReviewerId: null });
     expect(events[0]!.occurredAt).not.toBeNull();
   });
 
-  it('adds detail to an anonymous case with date only, delivered by the batch', async () => {
+  it('adds detail to an anonymous case with date only and delivers it at once', async () => {
     const result = await submitCase(h, alice, { ...SPECS.PERSON, anonymous: true });
-    await h.app.runBatch();
-    const before = h.tg.messagesTo(PEOPLE.secGen.id).length;
 
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:detail'));
+    await tap(h, alice, 'm:detail');
     await h.send(privateText(alice, 'It happened twice.'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('next hourly batch');
-    expect(h.tg.messagesTo(PEOPLE.secGen.id)).toHaveLength(before);
+    expect(h.tg.textsTo(alice.id).at(-2)).toBe('Your detail was added to the case.');
 
     const [event] = await h.store.listEvents(result.caseId);
-    expect(event).toMatchObject({ kind: 'SUBMITTER_ADDITION', occurredOn: '2026-10-03', occurredAt: null, deliveryPending: true });
-
-    const batch = await h.app.runBatch();
-    expect(batch.additions).toBe(1);
-    expect(h.tg.lastTextTo(PEOPLE.secGen.id)).toBe(
-      `Added detail on ${result.reference} (anonymous, 2026-10-03):\n\nIt happened twice.`,
-    );
+    expect(event).toMatchObject({ kind: 'SUBMITTER_ADDITION', occurredOn: '2026-10-03', occurredAt: null, deliveryPending: false });
+    expect(event!.seq).toBe(1);
+    for (const r of SENSITIVE) {
+      expect(h.tg.lastTextTo(r.id)).toBe(`Added detail on ${result.reference} (anonymous, 3 Oct 2026):\n\nIt happened twice.`);
+    }
+    expect(teamMessages(h)).toEqual([]);
+    expect((await h.app.runBatch()).additions).toBe(0);
   });
 
   it('withdraws a named case at once and updates the card', async () => {
     const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:withdraw'));
+    await tap(h, alice, 'm:withdraw');
     expect(h.tg.lastTextTo(alice.id)).toContain('Withdraw this case?');
-    await h.send(privateCallback(alice, 'm:withdraw:yes'));
-    expect(h.tg.lastTextTo(alice.id)).toBe('The case was withdrawn.');
+    const question = await tap(h, alice, 'm:withdraw:yes');
+    expect(plainText(h.tg.shown.get(`${alice.id}:${question}`)!.text)).toBe('The case was withdrawn.');
+    // The updated status view follows, with only the closed-case buttons.
+    expect(h.tg.lastTextTo(alice.id)).toContain('Status: Withdrawn');
+    expect(h.tg.withButtons(alice.id).flatMap((m) => m.buttons)).toEqual(['m:check', 'm:menu']);
 
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('WITHDRAWN');
     expect(record.closedOn).toBe('2026-10-03');
-    const edit = h.tg.calls.filter((c) => c.method === 'editMessageText').at(-1)!;
-    expect(String(edit.payload.text)).toContain('Status: Withdrawn');
+    const edit = h.tg.calls.filter((c) => c.method === 'editMessageText' && c.payload.chat_id === CHATS.team).at(-1)!;
+    expect(plainText(String(edit.payload.text))).toContain('Status: Withdrawn');
     expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} was withdrawn by the submitter.`);
+  });
+
+  it('withdraws an anonymous case at once and tells only its reviewers', async () => {
+    const result = await submitCase(h, alice, { ...SPECS.COMPLIANCE, anonymous: true });
+
+    await h.send(privateText(alice, `/status ${result.key}`));
+    await tap(h, alice, 'm:withdraw');
+    await tap(h, alice, 'm:withdraw:yes');
+    expect(h.tg.textsTo(alice.id).join('\n')).not.toContain('Withdraw this case?\n');
+
+    const record = (await h.store.findCaseById(result.caseId))!;
+    expect(record).toMatchObject({ status: 'WITHDRAWN', closedOn: '2026-10-03' });
+    expect(h.tg.lastTextTo(PEOPLE.chair.id)).toBe(`${result.reference} was withdrawn by the submitter.`);
+    const cardEdit = h.tg.calls.filter((c) => c.method === 'editMessageText' && c.payload.chat_id === PEOPLE.chair.id).at(-1)!;
+    expect(plainText(String(cardEdit.payload.text))).toContain('Status: Withdrawn');
+    for (const r of [PEOPLE.secGen, PEOPLE.deputy]) expect(h.tg.messagesTo(r.id)).toEqual([]);
+    expect(teamMessages(h)).toEqual([]);
+    const [event] = (await h.store.listEvents(result.caseId)).filter((e) => e.kind === 'WITHDRAWN');
+    expect(event).toMatchObject({ occurredAt: null, actorReviewerId: null, deliveryPending: false });
 
     await h.send(privateText(alice, `/status ${result.key}`));
     expect(h.tg.lastTextTo(alice.id)).toContain('Status: Withdrawn');
-    expect(h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup).toBeUndefined();
+    expect(h.tg.lastTextTo(alice.id)).toContain('3 Oct: You withdrew the case');
   });
 
-  it('records an anonymous withdrawal and applies it in the batch', async () => {
-    const result = await submitCase(h, alice, { ...SPECS.COMPLIANCE, anonymous: true });
-    await h.app.runBatch();
-
-    await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    await h.send(privateCallback(alice, 'm:withdraw:yes'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('reaches the team in the next hourly batch');
-    expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
-
-    await h.send(privateText(alice, `/status ${result.key}`));
-    expect(h.tg.lastTextTo(alice.id)).toContain('Withdrawal requested');
-    await h.send(privateCallback(alice, 'm:detail'));
-    await h.send(privateText(alice, 'One more thing.'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('Withdrawal requested');
-
-    const batch = await h.app.runBatch();
-    expect(batch.withdrawals).toBe(1);
-    const record = (await h.store.findCaseById(result.caseId))!;
-    expect(record.status).toBe('WITHDRAWN');
-    expect(h.tg.lastTextTo(PEOPLE.chair.id)).toBe(`${result.reference} was withdrawn by the submitter.`);
-    const [event] = (await h.store.listEvents(result.caseId)).filter((e) => e.kind === 'WITHDRAWN');
-    expect(event).toMatchObject({ occurredAt: null, actorReviewerId: null, deliveryPending: false });
-  });
-
-  it('never posts an anonymous case withdrawn before its batch', async () => {
+  it('refuses an anonymous withdrawal once a reviewer closed the case', async () => {
     const result = await submitCase(h, alice, { ...SPECS.PERSON, anonymous: true });
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    await h.send(privateCallback(alice, 'm:withdraw:yes'));
-    await h.app.runBatch();
-    expect(h.tg.messagesTo(PEOPLE.secGen.id)).toHaveLength(0);
-    expect((await h.store.findCaseById(result.caseId))!).toMatchObject({ status: 'WITHDRAWN', deliveryPending: false });
+    await tap(h, alice, 'm:withdraw');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: PEOPLE.deputy.id, name: 'Dilnoza' }, 'Handled.');
+    const question = await tap(h, alice, 'm:withdraw:yes');
+    expect(plainText(h.tg.shown.get(`${alice.id}:${question}`)!.text)).toBe(
+      'This case is closed, so it can no longer be changed.',
+    );
+    expect(h.tg.lastTextTo(alice.id)).toContain('Status: Declined');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
+    expect((await h.store.listEvents(result.caseId)).some((e) => e.kind === 'WITHDRAWN')).toBe(false);
   });
 
   it('refuses add detail and withdraw on a closed case', async () => {
     const result = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false });
-    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', 777, 'Not feasible');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: 777, name: 'Rita' }, 'Not feasible');
     await h.send(privateText(alice, `/status ${result.key}`));
-    expect(h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup).toBeUndefined();
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    await h.send(privateCallback(alice, 'm:withdraw:yes'));
-    expect(h.tg.lastTextTo(alice.id)).toContain('This case is closed');
+    expect(h.tg.messageWithButton(alice.id, 'm:withdraw')).toBeUndefined();
+    expect(h.tg.messageWithButton(alice.id, 'm:detail')).toBeUndefined();
+
+    // Closed while the member was writing the detail.
+    const open = await submitCase(h, alice, { ...SPECS.IDEA, anonymous: false, body: 'Second case.' });
+    await h.send(privateText(alice, `/status ${open.key}`));
+    await tap(h, alice, 'm:detail');
+    await h.app.cases.reviewerSetStatus(open.caseId, 'DECLINED', { id: 777, name: 'Rita' }, 'Not feasible');
+    await h.send(privateText(alice, 'Late detail.'));
+    expect(h.tg.textsTo(alice.id).at(-2)).toBe('This case is closed, so it can no longer be changed.');
+    expect((await h.store.listEvents(open.caseId)).some((e) => e.kind === 'SUBMITTER_ADDITION')).toBe(false);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
   });
 });

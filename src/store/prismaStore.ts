@@ -15,7 +15,6 @@ import {
   type CaseStore,
   type NewCaseData,
   type NewEventData,
-  type WithdrawalOutcome,
 } from './types';
 
 const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
@@ -28,7 +27,7 @@ type NoticeRow = Prisma.CaseCardNoticeGetPayload<object>;
 async function queueNoticesIn(tx: Prisma.TransactionClient, notices: NewCardNotice[], rearm: boolean): Promise<void> {
   if (notices.length === 0) return;
   await tx.caseCardNotice.createMany({
-    data: notices.map((n) => ({ id: n.id, cardId: n.cardId, eventId: n.eventId, actorName: n.actorName })),
+    data: notices.map((n) => ({ id: n.id, cardId: n.cardId, eventId: n.eventId })),
     skipDuplicates: true,
   });
   if (!rearm) return;
@@ -45,7 +44,6 @@ function toNotice(row: NoticeRow): CardNotice {
     id: row.id,
     cardId: row.cardId,
     eventId: row.eventId,
-    actorName: row.actorName,
     deliveryPending: row.deliveryPending,
   };
 }
@@ -105,35 +103,30 @@ function toEvent(row: EventRow): CaseEventRecord {
     id: row.id,
     caseId: row.caseId,
     seq: row.seq,
-    pendingOrder: row.pendingOrder,
     kind: row.kind,
     text: row.text,
     fromStatus: row.fromStatus,
     toStatus: row.toStatus,
     actorReviewerId: row.actorReviewerId === null ? null : Number(row.actorReviewerId),
+    actorName: row.actorName,
     occurredOn: dbToIsoDate(row.occurredOn),
     occurredAt: row.occurredAt,
     deliveryPending: row.deliveryPending,
-    superseded: row.superseded,
     pushPending: row.pushPending,
   };
 }
 
-function eventCreateData(
-  caseId: string,
-  order: { seq: number } | { pendingOrder: number },
-  event: NewEventData,
-) {
+function eventCreateData(caseId: string, seq: number, event: NewEventData) {
   return {
     id: event.id,
     caseId,
-    seq: 'seq' in order ? order.seq : null,
-    pendingOrder: 'pendingOrder' in order ? order.pendingOrder : null,
+    seq,
     kind: event.kind,
     text: event.text,
     fromStatus: event.fromStatus,
     toStatus: event.toStatus,
     actorReviewerId: event.actorReviewerId === null ? null : BigInt(event.actorReviewerId),
+    actorName: event.actorName,
     occurredOn: isoDateToDb(event.occurredOn),
     occurredAt: event.occurredAt,
     deliveryPending: event.deliveryPending,
@@ -141,13 +134,7 @@ function eventCreateData(
   };
 }
 
-const OPEN: CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
-
 type Tx = Prisma.TransactionClient;
-
-async function lockCase(tx: Tx, caseId: string): Promise<void> {
-  await tx.$queryRaw`SELECT 1 FROM "cases" WHERE "id" = ${caseId}::uuid FOR UPDATE`;
-}
 
 /** Takes the next seq of a case; the increment holds the case row lock. */
 async function nextSeq(tx: Tx, caseId: string): Promise<number> {
@@ -258,81 +245,23 @@ export class PrismaCaseStore implements CaseStore {
         where: { id: caseId },
         select: { eventSeq: true },
       });
-      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { seq: eventSeq }, event) });
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, eventSeq, event) });
       return toEvent(row);
     });
   }
 
   async appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord> {
     return this.prisma.$transaction(async (tx) => {
-      if (!event.deferSeq) {
-        // The increment takes a row lock, so concurrent events get distinct seq.
-        const seq = await nextSeq(tx, caseId);
-        const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { seq }, event) });
-        return toEvent(row);
-      }
-      // A deferred event gets only its place among the case's pending
-      // actions. The case row lock serialises concurrent appends.
-      await lockCase(tx, caseId);
-      const last = await tx.caseEvent.aggregate({
-        where: { caseId, pendingOrder: { not: null } },
-        _max: { pendingOrder: true },
-      });
-      const pendingOrder = (last._max.pendingOrder ?? 0) + 1;
-      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, { pendingOrder }, event) });
+      // The increment takes a row lock, so concurrent events get distinct seq.
+      const seq = await nextSeq(tx, caseId);
+      const row = await tx.caseEvent.create({ data: eventCreateData(caseId, seq, event) });
       return toEvent(row);
     });
   }
 
   async listEvents(caseId: string): Promise<CaseEventRecord[]> {
-    const rows = await this.prisma.caseEvent.findMany({
-      where: { caseId },
-      orderBy: [{ seq: { sort: 'asc', nulls: 'last' } }, { pendingOrder: 'asc' }],
-    });
+    const rows = await this.prisma.caseEvent.findMany({ where: { caseId }, orderBy: { seq: 'asc' } });
     return rows.map(toEvent);
-  }
-
-  async assignSeq(eventId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const { caseId } = await tx.caseEvent.findUniqueOrThrow({ where: { id: eventId }, select: { caseId: true } });
-      await lockCase(tx, caseId);
-      const current = await tx.caseEvent.findUniqueOrThrow({ where: { id: eventId }, select: { seq: true } });
-      if (current.seq !== null) return; // Already assigned by an earlier run.
-      const seq = await nextSeq(tx, caseId);
-      await tx.caseEvent.update({ where: { id: eventId }, data: { seq, pendingOrder: null } });
-    });
-  }
-
-  async settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome> {
-    return this.prisma.$transaction(async (tx) => {
-      const { caseId, kind } = await tx.caseEvent.findUniqueOrThrow({
-        where: { id: eventId },
-        select: { caseId: true, kind: true },
-      });
-      if (kind !== 'WITHDRAWN') throw new Error('not a withdrawal');
-      await lockCase(tx, caseId);
-      const current = await tx.caseEvent.findUniqueOrThrow({
-        where: { id: eventId },
-        select: { seq: true, superseded: true },
-      });
-      // A seq means the withdrawal was settled before (a named withdrawal,
-      // or an anonymous one whose notice failed to send).
-      if (current.seq !== null) return current.superseded ? 'superseded' : 'applied';
-      const seq = await nextSeq(tx, caseId);
-      const updated = await tx.case.updateMany({
-        where: { id: caseId, status: { in: OPEN } },
-        data: { status: 'WITHDRAWN', closedOn: isoDateToDb(closedOn) },
-      });
-      if (updated.count === 1) {
-        await tx.caseEvent.update({ where: { id: eventId }, data: { seq, pendingOrder: null } });
-        return 'applied';
-      }
-      await tx.caseEvent.update({
-        where: { id: eventId },
-        data: { seq, pendingOrder: null, superseded: true, deliveryPending: false },
-      });
-      return 'superseded';
-    });
   }
 
   async releaseCase(caseId: string, copies: NewCardCopy[]): Promise<boolean> {
@@ -409,6 +338,11 @@ export class PrismaCaseStore implements CaseStore {
     return updated.count === 1;
   }
 
+  async findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null> {
+    const row = await this.prisma.caseCard.findFirst({ where: { chatId: BigInt(chatId), messageId } });
+    return row ? toCard(row) : null;
+  }
+
   async listCaseIdsWithPendingDelivery(): Promise<string[]> {
     const cards = await this.prisma.caseCard.findMany({
       where: { OR: [{ deliveryPending: true }, { notices: { some: { deliveryPending: true } } }] },
@@ -439,14 +373,10 @@ export class PrismaCaseStore implements CaseStore {
     return rows.map((r) => r.id);
   }
 
-  async markCaseDelivered(caseId: string): Promise<void> {
-    await this.prisma.case.update({ where: { id: caseId }, data: { deliveryPending: false } });
-  }
-
   async listPendingEvents(): Promise<CaseEventRecord[]> {
     const rows = await this.prisma.caseEvent.findMany({
       where: { deliveryPending: true },
-      orderBy: [{ caseId: 'asc' }, { seq: { sort: 'asc', nulls: 'last' } }, { pendingOrder: 'asc' }],
+      orderBy: [{ caseId: 'asc' }, { seq: 'asc' }],
     });
     return rows.map(toEvent);
   }

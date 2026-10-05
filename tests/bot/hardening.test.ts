@@ -10,13 +10,13 @@ import {
   createHarness,
   press,
   submitCase,
+  tap,
   teamMessages,
   testPrisma,
   usingPrisma,
   type Harness,
-  type Submitted,
 } from '../helpers/harness';
-import { groupCallback, groupText, privateCallback, privateText, user } from '../helpers/telegram';
+import { groupCallback, groupText, plainText, privateText, user } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -62,137 +62,113 @@ describe('item 1: the /status context does not linger in memory', () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: true });
     await h.send(privateText(alice, `/status ${result.key}`));
     advance(STATUS_CONTEXT_TTL_MS - 1000);
-    h.app.purgeSessions();
+    await h.app.purgeSessions();
     expect(caseIdsInSessions()).toEqual([result.caseId]);
     advance(2000);
-    h.app.purgeSessions();
+    await h.app.purgeSessions();
     expect(caseIdsInSessions()).toEqual([]);
     expect(JSON.stringify(h.app.sessions.values())).not.toContain(result.caseId);
 
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    expect(h.tg.lastTextTo(alice.id)).toBe('This status view has expired. Send /status followed by your key again.');
+    // The old view's button explains itself, loses its buttons and asks for the key again.
+    const view = await tap(h, alice, 'm:withdraw');
+    expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('That view expired. Please send your key again');
+    expect(h.tg.shown.get(`${alice.id}:${view}`)!.buttons).toEqual([]);
+    expect(h.tg.lastTextTo(alice.id)).toContain('Send your private access key');
+    await h.send(privateText(alice, result.key));
+    expect(h.tg.lastTextTo(alice.id)).toContain(`Case ${result.reference}`);
   });
 
-  it('is cleared when Add detail or Withdraw finishes', async () => {
+  it('after Add detail or Withdraw, links only the freshly shown view, with a fresh expiry', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
+    const viewContext = () => h.app.sessions.values()[0]!.status;
+    const lastView = () => h.tg.messagesTo(alice.id).at(-1)!.messageId;
+
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:detail'));
-    expect(caseIdsInSessions()).toEqual([result.caseId]);
+    await tap(h, alice, 'm:detail');
+    advance(60_000);
     await h.send(privateText(alice, 'More detail.'));
-    expect(caseIdsInSessions()).toEqual([]);
+    expect(viewContext()).toEqual({
+      caseId: result.caseId,
+      messageId: lastView(),
+      expiresAt: h.now.value.getTime() + STATUS_CONTEXT_TTL_MS,
+    });
 
-    await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    await h.send(privateCallback(alice, 'm:withdraw:no'));
-    expect(caseIdsInSessions()).toEqual([]);
+    await tap(h, alice, 'm:withdraw');
+    await tap(h, alice, 'm:withdraw:no');
+    expect(viewContext()!.messageId).toBe(lastView());
 
-    await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:withdraw'));
-    await h.send(privateCallback(alice, 'm:withdraw:yes'));
+    await tap(h, alice, 'm:withdraw');
+    await tap(h, alice, 'm:withdraw:yes');
+    expect(viewContext()!.messageId).toBe(lastView());
+    // Only the newest view carries buttons; the older ones were stripped.
+    expect(h.tg.withButtons(alice.id).map((m) => m.messageId)).toEqual([lastView()]);
+
+    advance(STATUS_CONTEXT_TTL_MS);
+    await h.app.purgeSessions();
     expect(caseIdsInSessions()).toEqual([]);
   });
 
   it('drops idle sessions, drafts included, on the purge timer', async () => {
     await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:new'));
+    await tap(h, alice, 'm:type:IDEA');
     expect(h.app.sessions.size).toBe(1);
     advance(SESSION_TTL_MS);
-    expect(h.app.purgeSessions()).toBe(1);
+    expect(await h.app.purgeSessions()).toBe(1);
     expect(h.app.sessions.size).toBe(0);
   });
 });
 
-describe('item 2: pending anonymous actions get their place in the history at the batch', () => {
-  it('orders an anonymous addition after a reviewer event recorded before the batch', async () => {
+describe('round 6: anonymous actions are written and delivered at once', () => {
+  it('gives every event its seq at insert, in the order things happened', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
-    await h.app.runBatch();
-
+    await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Reviewer reply.', 'PUBLIC_REPLY');
     await h.send(privateText(anon, `/status ${result.key}`));
-    await h.send(privateCallback(anon, 'm:detail'));
-    await h.send(privateText(anon, 'Added before the reviewer acted.'));
-    const pending = (await h.store.listEvents(result.caseId)).find((e) => e.kind === 'SUBMITTER_ADDITION')!;
-    expect(pending).toMatchObject({ seq: null, pendingOrder: 1, deliveryPending: true, occurredAt: null });
-
-    // The reviewer acts after the member, but before the batch.
-    await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Reviewer reply.', 'PUBLIC_REPLY');
-    await h.app.runBatch();
+    await tap(h, anon, 'm:detail');
+    await h.send(privateText(anon, 'Added after the reply.'));
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
+    await h.send(privateText(anon, `/status ${result.key}`));
+    await tap(h, anon, 'm:withdraw');
+    await tap(h, anon, 'm:withdraw:yes');
 
     const events = await h.store.listEvents(result.caseId);
-    const reply = events.find((e) => e.kind === 'PUBLIC_REPLY')!;
-    const addition = events.find((e) => e.kind === 'SUBMITTER_ADDITION')!;
-    expect(reply.seq).toBe(1);
-    expect(addition.seq).toBe(2);
-    expect(addition.pendingOrder).toBeNull();
-    expect(addition.deliveryPending).toBe(false);
-  });
-
-  it('keeps the member\'s own order among several pending actions', async () => {
-    const result = await submitCase(h, anon, { ...idea, anonymous: true });
-    await h.app.runBatch();
-    for (const text of ['first', 'second']) {
-      await h.send(privateText(anon, `/status ${result.key}`));
-      await h.send(privateCallback(anon, 'm:detail'));
-      await h.send(privateText(anon, text));
-    }
-    await h.send(privateText(anon, `/status ${result.key}`));
-    await h.send(privateCallback(anon, 'm:withdraw'));
-    await h.send(privateCallback(anon, 'm:withdraw:yes'));
-    await h.app.runBatch();
-    const events = await h.store.listEvents(result.caseId);
-    expect(events.map((e) => [e.kind, e.text, e.seq])).toEqual([
-      ['SUBMITTER_ADDITION', 'first', 1],
-      ['SUBMITTER_ADDITION', 'second', 2],
-      ['WITHDRAWN', null, 3],
+    expect(events.map((e) => [e.kind, e.seq, e.deliveryPending])).toEqual([
+      ['PUBLIC_REPLY', 1, false],
+      ['SUBMITTER_ADDITION', 2, false],
+      ['STATUS_CHANGE', 3, false],
+      ['WITHDRAWN', 4, false],
     ]);
+    const submitterEvents = events.filter((e) => e.kind === 'SUBMITTER_ADDITION' || e.kind === 'WITHDRAWN');
+    expect(submitterEvents.every((e) => e.occurredAt === null && e.occurredOn === '2026-10-03')).toBe(true);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('WITHDRAWN');
+    // Reached the team topic at once, and the batch has nothing left to do.
+    expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Added after the reply.'))).toBe(true);
+    expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} was withdrawn by the submitter.`);
+    expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0, additions: 0, withdrawals: 0 });
   });
-});
 
-describe('item 3: withdrawal at batch time', () => {
-  async function pendingWithdrawal(): Promise<Submitted> {
+  it('retries an anonymous detail whose fan-out failed, through the batch', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
-    await h.app.runBatch();
-    await h.send(privateText(anon, `/status ${result.key}`));
-    await h.send(privateCallback(anon, 'm:withdraw'));
-    await h.send(privateCallback(anon, 'm:withdraw:yes'));
-    return result;
-  }
-
-  it('applies from any open status, even one a reviewer set while the batch ran', async () => {
-    const result = await pendingWithdrawal();
-    // The reviewer moves the case after the batch read it and before the
-    // batch settles the withdrawal.
-    const original = h.store.settleWithdrawal.bind(h.store);
-    h.store.settleWithdrawal = async (eventId, closedOn) => {
-      await h.app.cases.reviewerSetStatus(result.caseId, 'IN_PROGRESS', reviewer.id, null);
-      return original(eventId, closedOn);
+    const original = h.store.queueNotices.bind(h.store);
+    let failOnce = true;
+    h.store.queueNotices = (notices, options) => {
+      if (failOnce) {
+        failOnce = false;
+        return Promise.reject(new Error('simulated database failure'));
+      }
+      return original(notices, options);
     };
-    const batch = await h.app.runBatch();
-    expect(batch.withdrawals).toBe(1);
-    const record = (await h.store.findCaseById(result.caseId))!;
-    expect(record.status).toBe('WITHDRAWN');
-    const withdrawal = (await h.store.listEvents(result.caseId)).find((e) => e.kind === 'WITHDRAWN')!;
-    expect(withdrawal).toMatchObject({ superseded: false, deliveryPending: false });
-    expect(withdrawal.seq).toBe(2);
-  });
-
-  it('records the withdrawal as superseded when the case closed first, without changing status', async () => {
-    const result = await pendingWithdrawal();
-    const original = h.store.settleWithdrawal.bind(h.store);
-    h.store.settleWithdrawal = async (eventId, closedOn) => {
-      await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', reviewer.id, 'Out of scope');
-      return original(eventId, closedOn);
-    };
-    const groupBefore = teamMessages(h).length;
-    const batch = await h.app.runBatch();
-    expect(batch).toMatchObject({ withdrawals: 0, superseded: 1 });
-    expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
-    const withdrawal = (await h.store.listEvents(result.caseId)).find((e) => e.kind === 'WITHDRAWN')!;
-    expect(withdrawal).toMatchObject({ superseded: true, deliveryPending: false });
-    expect(withdrawal.seq).not.toBeNull();
-    expect(teamMessages(h)).toHaveLength(groupBefore);
-    // The member sees what happened.
     await h.send(privateText(anon, `/status ${result.key}`));
-    expect(h.tg.lastTextTo(anon.id)).toContain('you asked to withdraw the case, but it had already been closed.');
+    await tap(h, anon, 'm:detail');
+    await h.send(privateText(anon, 'Detail after a failure.'));
+    expect(h.logs.join('')).toContain('event_delivery_failed');
+    const [pending] = await h.store.listEvents(result.caseId);
+    expect(pending).toMatchObject({ kind: 'SUBMITTER_ADDITION', deliveryPending: true, occurredAt: null });
+    expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Detail after a failure.'))).toBe(false);
+
+    expect(await h.app.runBatch()).toMatchObject({ additions: 1 });
+    expect(h.tg.textsTo(CHATS.team).filter((t) => t.includes('Detail after a failure.'))).toHaveLength(1);
+    expect((await h.store.listEvents(result.caseId))[0]!.deliveryPending).toBe(false);
+    expect(await h.app.runBatch()).toMatchObject({ additions: 0 });
   });
 });
 
@@ -202,7 +178,7 @@ describe('item 4: long /status views', () => {
     const solution = `S${'s'.repeat(1199)}`;
     const result = await submitCase(h, alice, { ...idea, anonymous: false, body, solution });
     const replies = ['X', 'Y', 'Z'].map((c) => c + c.toLowerCase().repeat(799));
-    for (const text of replies) await h.app.cases.reviewerReply(result.caseId, reviewer.id, text, 'PUBLIC_REPLY');
+    for (const text of replies) await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, text, 'PUBLIC_REPLY');
 
     const before = h.tg.messagesTo(alice.id).length;
     await h.send(privateText(alice, `/status ${result.key}`));
@@ -249,7 +225,6 @@ describe('item 5: the access key is not lost', () => {
     fail = false;
     await submitCase(h, alice, { ...idea, anonymous: true }); // the refunded fifth slot
     await h.send(privateText(alice, '/start'));
-    await h.send(privateCallback(alice, 'm:new'));
     expect(h.tg.lastTextTo(alice.id)).toContain('limit of 5 new cases per day');
   });
 });
@@ -274,7 +249,7 @@ describe('item 6: durable pushes to named submitters', () => {
   it('retries a failed public reply push, and gives up when the bot is blocked', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Thanks.', 'PUBLIC_REPLY').then(async (r) => {
+    await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Thanks.', 'PUBLIC_REPLY').then(async (r) => {
       if (r.ok) await h.app.delivery.dispatchPushes(r.record.id);
     });
     h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user');
@@ -285,8 +260,8 @@ describe('item 6: durable pushes to named submitters', () => {
   it('never flags a push for an anonymous case', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
     await h.app.runBatch();
-    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', reviewer.id, null);
-    await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Reply.', 'PUBLIC_REPLY');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
+    await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Reply.', 'PUBLIC_REPLY');
     expect((await h.store.listEvents(result.caseId)).every((e) => !e.pushPending)).toBe(true);
   });
 });
@@ -302,12 +277,12 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     moveTeamTopic();
 
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:detail'));
+    await tap(h, alice, 'm:detail');
     await h.send(privateText(alice, 'Detail after the move.'));
 
     expect(teamMessages(h)).toHaveLength(oldCount);
     const posted = h.tg.messagesTo(NEW_TEAM_CHAT);
-    expect(String(posted[0]!.payload.text)).toContain(`${result.reference} | Idea`);
+    expect(plainText(String(posted[0]!.payload.text))).toContain(`${result.reference} | Idea`);
     expect(posted[0]!.payload.message_thread_id).toBe(NEW_TEAM_TOPIC);
     expect(String(posted[1]!.payload.text)).toContain('Detail after the move.');
     const copies = await h.store.listCards(result.caseId);
@@ -329,7 +304,7 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     await h.app.runBatch();
     moveTeamTopic();
     await h.send(privateText(anon, `/status ${result.key}`));
-    await h.send(privateCallback(anon, 'm:detail'));
+    await tap(h, anon, 'm:detail');
     await h.send(privateText(anon, 'Anonymous detail after the move.'));
     const oldCount = teamMessages(h).length;
     await h.app.runBatch();
@@ -340,16 +315,16 @@ describe('item 7: the team topic moved, reviewers changed', () => {
   it('reposts instead of editing when a status change follows the move', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     moveTeamTopic();
-    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', reviewer.id, null);
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.delivery.refreshCards(result.caseId);
-    expect(h.tg.calls.filter((c) => c.method === 'editMessageText')).toEqual([]);
+    expect(h.tg.calls.filter((c) => c.method === 'editMessageText' && (c.payload.chat_id as number) < 0)).toEqual([]);
     expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Status: Seen');
   });
 
   it('gives a newly added sensitive reviewer a complete copy, and stops updating a removed one', async () => {
     const result = await submitCase(h, alice, { ...person, anonymous: false });
     await h.send(privateText(alice, `/status ${result.key}`));
-    await h.send(privateCallback(alice, 'm:detail'));
+    await tap(h, alice, 'm:detail');
     await h.send(privateText(alice, 'Detail before the change.'));
     const newcomer = user(7770009, 'Nodira', 'nodira_new');
     h.routing.sensitiveReviewers = [secGen.id, chair.id, newcomer.id];
@@ -374,8 +349,9 @@ describe('item 8: retention removes every card copy', () => {
     const [card] = await h.store.listCards(result.caseId);
     await act(h, reviewer, 'decl', result.caseId, 'Not now.');
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
+    const before = h.tg.calls.length;
     expect(await h.app.runRetention()).toBe(1);
-    const deletes = h.tg.calls.filter((c) => c.method === 'deleteMessage');
+    const deletes = h.tg.calls.slice(before).filter((c) => c.method === 'deleteMessage');
     expect(deletes.map((c) => c.payload)).toEqual([{ chat_id: card!.chatId, message_id: card!.messageId }]);
     expect(await h.store.findCaseById(result.caseId)).toBeNull();
     expect(await h.store.listCards(result.caseId)).toEqual([]);
@@ -387,8 +363,9 @@ describe('item 8: retention removes every card copy', () => {
     expect(copies).toHaveLength(3);
     await act(h, deputy, 'decl', result.caseId, 'Resolved.');
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
+    const before = h.tg.calls.length;
     expect(await h.app.runRetention()).toBe(1);
-    const deletes = h.tg.calls.filter((c) => c.method === 'deleteMessage').map((c) => c.payload);
+    const deletes = h.tg.calls.slice(before).filter((c) => c.method === 'deleteMessage').map((c) => c.payload);
     expect(deletes.sort((a, b) => Number(a.chat_id) - Number(b.chat_id))).toEqual(
       copies
         .map((c) => ({ chat_id: c.chatId, message_id: c.messageId }))
@@ -398,7 +375,7 @@ describe('item 8: retention removes every card copy', () => {
 
   it('still deletes the case when the card cannot be removed, logging name and code only', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', reviewer.id, 'No');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: reviewer.id, name: 'Rita' }, 'No');
     h.tg.failNext('deleteMessage', 400, `Bad Request: message can't be deleted in chat ${alice.id}`);
     h.now.value = new Date('2027-10-03T12:00:00.000Z');
     expect(await h.app.runRetention()).toBe(1);
@@ -501,11 +478,11 @@ describe('round 3: push order and single dispatch', () => {
   it('still sends public replies, in seq order, after an earlier failure', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    const first = await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'First reply.', 'PUBLIC_REPLY');
+    const first = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'First reply.', 'PUBLIC_REPLY');
     if (first.ok) await h.app.delivery.dispatchPushes(result.caseId);
     expect(pushesTo(alice.id)).toEqual([]);
-    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', reviewer.id, null);
-    await h.app.cases.reviewerReply(result.caseId, reviewer.id, 'Second reply.', 'PUBLIC_REPLY');
+    await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
+    await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Second reply.', 'PUBLIC_REPLY');
     await h.app.delivery.dispatchPushes(result.caseId);
     expect(pushesTo(alice.id)).toEqual([
       `Reply on your case ${result.reference}:\n\nFirst reply.\n\nUzSU Germany team`,
@@ -545,7 +522,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
 
   async function addDetail(key: string, text: string, member = alice): Promise<void> {
     await h.send(privateText(member, `/status ${key}`));
-    await h.send(privateCallback(member, 'm:detail'));
+    await tap(h, member, 'm:detail');
     await h.send(privateText(member, text));
   }
 
@@ -578,15 +555,17 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(teamMessages(h)).toEqual([]);
   });
 
-  it('keeps an anonymous detail pending per copy when one reviewer fails at the batch', async () => {
+  it('keeps an anonymous detail pending per copy when one reviewer fails', async () => {
     const result = await submitCase(h, anon, { ...person, anonymous: true });
-    await h.app.runBatch();
+    // The detail goes out at once; the chair's copy fails twice (immediate
+    // send and the first retry) and stays pending for that copy only.
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
     await addDetail(result.key, 'Anonymous detail.', anon);
-    // Fails on delivery and again on the retry pass of the same batch.
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'Anonymous detail.');
-    expect(await h.app.runBatch()).toMatchObject({ additions: 1, notices: 0 });
     expect(countIn(secGen.id, 'Anonymous detail.')).toBe(1);
+    expect(countIn(deputy.id, 'Anonymous detail.')).toBe(1);
+    expect(countIn(chair.id, 'Anonymous detail.')).toBe(0);
+    expect(await h.app.runBatch()).toMatchObject({ additions: 0, notices: 0 });
     expect(countIn(chair.id, 'Anonymous detail.')).toBe(0);
     expect(await h.app.runBatch()).toMatchObject({ additions: 0, notices: 1 });
     expect(countIn(chair.id, 'Anonymous detail.')).toBe(1);

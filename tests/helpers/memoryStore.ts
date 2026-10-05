@@ -13,11 +13,9 @@ import {
   type CaseStore,
   type NewCaseData,
   type NewEventData,
-  type WithdrawalOutcome,
 } from '../../src/store/types';
 
 const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
-const OPEN: CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
 
 type Row = CaseRecord & { eventSeq: number; accessKeyHash: string };
 
@@ -100,6 +98,7 @@ export class MemoryCaseStore implements CaseStore {
     if (!row) throw new Error('case not found');
     const submitterKind = event.kind === 'SUBMITTER_ADDITION' || event.kind === 'WITHDRAWN';
     if (submitterKind !== (event.actorReviewerId === null)) throw new Error('case_events_actor_matches_kind');
+    if (submitterKind !== (event.actorName === null)) throw new Error('case_events_actor_matches_kind');
     if (!submitterKind && event.occurredAt === null) throw new Error('case_events_actor_matches_kind');
     if (submitterKind && row.anonymous !== (event.occurredAt === null)) {
       throw new Error('case_events_anonymous_date_only');
@@ -107,22 +106,8 @@ export class MemoryCaseStore implements CaseStore {
     if (event.pushPending && (row.anonymous || !['STATUS_CHANGE', 'PUBLIC_REPLY'].includes(event.kind))) {
       throw new Error('case_events_push_kind');
     }
-    let seq: number | null = null;
-    let pendingOrder: number | null = null;
-    if (event.deferSeq) {
-      if (!submitterKind || !event.deliveryPending || event.occurredAt !== null) {
-        throw new Error('case_events_seq_or_pending_order');
-      }
-      const orders = [...this.events.values()]
-        .filter((e) => e.caseId === caseId && e.pendingOrder !== null)
-        .map((e) => e.pendingOrder!);
-      pendingOrder = Math.max(0, ...orders) + 1;
-    } else {
-      row.eventSeq += 1;
-      seq = row.eventSeq;
-    }
-    const { deferSeq: _defer, ...rest } = event;
-    const stored: CaseEventRecord = { ...rest, caseId, seq, pendingOrder, superseded: false };
+    row.eventSeq += 1;
+    const stored: CaseEventRecord = { ...event, caseId, seq: row.eventSeq };
     this.events.set(event.id, stored);
     return structuredClone(stored);
   }
@@ -156,35 +141,6 @@ export class MemoryCaseStore implements CaseStore {
         .sort(byHistory)
         .map((e) => structuredClone(e)),
     );
-  }
-
-  private takeSeq(event: CaseEventRecord): void {
-    const row = this.cases.get(event.caseId)!;
-    row.eventSeq += 1;
-    event.seq = row.eventSeq;
-    event.pendingOrder = null;
-  }
-
-  assignSeq(eventId: string): Promise<void> {
-    const event = this.events.get(eventId);
-    if (event && event.seq === null) this.takeSeq(event);
-    return Promise.resolve();
-  }
-
-  settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome> {
-    const event = this.events.get(eventId);
-    if (!event || event.kind !== 'WITHDRAWN') return Promise.reject(new Error('not a withdrawal'));
-    if (event.seq !== null) return Promise.resolve(event.superseded ? 'superseded' : 'applied');
-    const row = this.cases.get(event.caseId)!;
-    this.takeSeq(event);
-    if (OPEN.includes(row.status)) {
-      row.status = 'WITHDRAWN';
-      row.closedOn = closedOn;
-      return Promise.resolve('applied');
-    }
-    event.superseded = true;
-    event.deliveryPending = false;
-    return Promise.resolve('superseded');
   }
 
   private checkCard(caseId: string, copy: { kind: string; chatId: number; threadId: number | null }): void {
@@ -273,9 +229,6 @@ export class MemoryCaseStore implements CaseStore {
     if (!card || !event) throw new Error('notice references a missing row');
     if (card.caseId !== event.caseId) throw new Error("a notice event belongs to the copy's case");
     if (card.messageId === null) throw new Error('a notice needs a delivered card copy');
-    if (event.seq === null) throw new Error('a notice needs an event released to reviewers');
-    const reviewerKind = ['STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE'].includes(event.kind);
-    if (reviewerKind !== (notice.actorName !== null)) throw new Error('a notice names the actor only for reviewer actions');
   }
 
   queueNotices(notices: NewCardNotice[], options: { rearm?: boolean } = {}): Promise<void> {
@@ -312,6 +265,11 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve(true);
   }
 
+  findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null> {
+    const copy = [...this.cards.values()].find((c) => c.chatId === chatId && c.messageId === messageId);
+    return Promise.resolve(copy ? { ...copy } : null);
+  }
+
   listCaseIdsWithPendingDelivery(): Promise<string[]> {
     const pendingCards = [...this.cards.values()].filter(
       (c) => c.deliveryPending || [...this.notices.values()].some((n) => n.cardId === c.id && n.deliveryPending),
@@ -336,12 +294,6 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve([...this.cases.values()].filter((c) => c.deliveryPending).map((c) => c.id));
   }
 
-  markCaseDelivered(caseId: string): Promise<void> {
-    const row = this.cases.get(caseId);
-    if (row) row.deliveryPending = false;
-    return Promise.resolve();
-  }
-
   listPendingEvents(): Promise<CaseEventRecord[]> {
     return Promise.resolve(
       [...this.events.values()]
@@ -353,10 +305,7 @@ export class MemoryCaseStore implements CaseStore {
 
   markEventDelivered(eventId: string): Promise<void> {
     const row = this.events.get(eventId);
-    if (row) {
-      if (row.seq === null) throw new Error('case_events_seq_or_pending_order');
-      row.deliveryPending = false;
-    }
+    if (row) row.deliveryPending = false;
     return Promise.resolve();
   }
 
@@ -401,11 +350,8 @@ export class MemoryCaseStore implements CaseStore {
   }
 }
 
-/** Case, then seq (nulls last), then pending order. */
+/** Case, then seq. */
 function byHistory(a: CaseEventRecord, b: CaseEventRecord): number {
   if (a.caseId !== b.caseId) return a.caseId < b.caseId ? -1 : 1;
-  if (a.seq !== null && b.seq !== null) return a.seq - b.seq;
-  if (a.seq !== null) return -1;
-  if (b.seq !== null) return 1;
-  return (a.pendingOrder ?? 0) - (b.pendingOrder ?? 0);
+  return a.seq - b.seq;
 }

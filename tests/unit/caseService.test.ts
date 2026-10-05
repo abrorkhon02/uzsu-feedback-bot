@@ -39,11 +39,11 @@ describe('CaseService', () => {
     const store = new MemoryCaseStore();
     const svc = new CaseService(store);
     const { record } = await svc.createCase(draft, null);
-    expect(await svc.reviewerSetStatus(record.id, 'IMPLEMENTED', 1, null)).toEqual({ ok: false, reason: 'text_required' });
-    expect((await svc.reviewerSetStatus(record.id, 'IMPLEMENTED', 1, 'Done')).ok).toBe(true);
-    expect(await svc.reviewerSetStatus(record.id, 'DECLINED', 1, 'No')).toEqual({ ok: false, reason: 'closed' });
+    expect(await svc.reviewerSetStatus(record.id, 'IMPLEMENTED', { id: 1, name: 'Rita' }, null)).toEqual({ ok: false, reason: 'text_required' });
+    expect((await svc.reviewerSetStatus(record.id, 'IMPLEMENTED', { id: 1, name: 'Rita' }, 'Done')).ok).toBe(true);
+    expect(await svc.reviewerSetStatus(record.id, 'DECLINED', { id: 1, name: 'Rita' }, 'No')).toEqual({ ok: false, reason: 'closed' });
     expect(await svc.requestWithdraw(record.id)).toEqual({ ok: false, reason: 'closed' });
-    expect(await svc.reviewerSetStatus('00000000-0000-4000-8000-000000000000', 'SEEN', 1, null)).toEqual({ ok: false, reason: 'missing' });
+    expect(await svc.reviewerSetStatus('00000000-0000-4000-8000-000000000000', 'SEEN', { id: 1, name: 'Rita' }, null)).toEqual({ ok: false, reason: 'missing' });
   });
 
   it('deletes closed cases 12 months after closing', async () => {
@@ -51,7 +51,7 @@ describe('CaseService', () => {
     const now = { value: new Date('2025-10-03T10:00:00Z') };
     const svc = new CaseService(store, { clock: () => now.value });
     const { record } = await svc.createCase(draft, null);
-    await svc.reviewerSetStatus(record.id, 'DECLINED', 1, 'No');
+    await svc.reviewerSetStatus(record.id, 'DECLINED', { id: 1, name: 'Rita' }, 'No');
     now.value = new Date('2026-10-02T10:00:00Z');
     expect(await runRetention(store, createLogger('silent'), () => now.value)).toBe(0);
     now.value = new Date('2026-10-03T10:00:00Z');

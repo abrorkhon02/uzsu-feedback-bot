@@ -32,18 +32,12 @@ export interface NewEventData {
   fromStatus: CaseStatus | null;
   toStatus: CaseStatus | null;
   actorReviewerId: number | null;
+  actorName: string | null;
   occurredOn: IsoDate;
   occurredAt: Date | null;
   deliveryPending: boolean;
-  /**
-   * Leave seq unassigned until the batch delivers the event. Set for
-   * submitter actions on anonymous cases only.
-   */
-  deferSeq: boolean;
   pushPending: boolean;
 }
-
-export type WithdrawalOutcome = 'applied' | 'superseded';
 
 /** Thrown by insertCase when the public reference is already taken. */
 export class ReferenceTakenError extends Error {
@@ -74,20 +68,8 @@ export interface CaseStore {
   ): Promise<CaseEventRecord | null>;
 
   appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord>;
-  /** History in order: events with seq first, then pending ones. */
+  /** History in seq order. */
   listEvents(caseId: string): Promise<CaseEventRecord[]>;
-
-  /** Gives a pending event its seq, if it has none yet. */
-  assignSeq(eventId: string): Promise<void>;
-
-  /**
-   * Settles a pending withdrawal at batch time, atomically: from any open
-   * status the case becomes WITHDRAWN ('applied'); a case that already
-   * closed keeps its status and the event is recorded as superseded and
-   * delivered. An event that already has a seq was applied earlier and is
-   * reported as 'applied' without further change.
-   */
-  settleWithdrawal(eventId: string, closedOn: IsoDate): Promise<WithdrawalOutcome>;
 
   /**
    * Releases a pending case to reviewers and creates its card copies, in
@@ -119,6 +101,8 @@ export interface CaseStore {
   listPendingNotices(cardId: string): Promise<CardNotice[]>;
   /** Records delivery only if the notice is still pending; true when it was. */
   markNoticeDelivered(noticeId: string): Promise<boolean>;
+  /** The copy shown by a Telegram message, if any. */
+  findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null>;
   /** Released cases with a pending copy or a pending notice. */
   listCaseIdsWithPendingDelivery(): Promise<string[]>;
   /**
@@ -127,8 +111,9 @@ export interface CaseStore {
    */
   countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }>;
 
+  /** Cases not yet released to reviewers because their delivery failed. */
   listPendingCaseIds(): Promise<string[]>;
-  markCaseDelivered(caseId: string): Promise<void>;
+  /** Submitter events whose fan-out to the card copies failed, in seq order per case. */
   listPendingEvents(): Promise<CaseEventRecord[]>;
   markEventDelivered(eventId: string): Promise<void>;
 

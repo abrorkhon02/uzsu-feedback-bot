@@ -26,7 +26,9 @@ async function main(): Promise<void> {
 
   const stopBatch = scheduleHourly(logger, 'batch', () => app.runBatch());
   const stopRetention = scheduleDaily(logger, 'retention', () => app.runRetention());
-  const purgeTimer = setInterval(() => app.purgeSessions(), SESSION_PURGE_INTERVAL_MS);
+  const purgeTimer = setInterval(() => {
+    app.purgeSessions().catch((error: unknown) => logError(logger, error, 'purge_failed'));
+  }, SESSION_PURGE_INTERVAL_MS);
 
   let stopping = false;
   const shutdown = (signal: string) => {
@@ -48,6 +50,8 @@ async function main(): Promise<void> {
 
   await prisma.$connect();
   await app.reportPendingDms();
+  // Command menu and profile texts; written only when they differ.
+  await app.syncProfile();
   await app.bot.start({
     allowed_updates: ['message', 'callback_query'],
     onStart: () => logger.info('bot started'),

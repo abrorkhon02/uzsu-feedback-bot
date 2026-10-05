@@ -22,14 +22,15 @@ describe('PurgingMemoryStorage', () => {
     storage.write('1', {
       step: 'confirm_withdraw',
       draft: {},
-      status: { caseId: 'case-1', expiresAt: STATUS_CONTEXT_TTL_MS },
+      status: { caseId: 'case-1', expiresAt: STATUS_CONTEXT_TTL_MS, messageId: null },
+      builderId: null,
     });
     t = STATUS_CONTEXT_TTL_MS - 1;
     storage.purge();
     expect(storage.values()[0]!.status?.caseId).toBe('case-1');
     t = STATUS_CONTEXT_TTL_MS;
     storage.purge();
-    expect(storage.values()[0]).toEqual({ step: 'idle', draft: {}, status: null });
+    expect(storage.values()[0]).toEqual({ step: 'idle', builderId: null, draft: {}, status: null });
   });
 
   it('expires on read as well', () => {

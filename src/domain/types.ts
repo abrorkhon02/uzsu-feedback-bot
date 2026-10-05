@@ -65,8 +65,6 @@ export interface CardNotice {
   id: string;
   cardId: string;
   eventId: string;
-  /** First name of the acting reviewer; null for submitter events. */
-  actorName: string | null;
   deliveryPending: boolean;
 }
 
@@ -97,24 +95,19 @@ export interface CaseRecord {
 export interface CaseEventRecord {
   id: string;
   caseId: string;
-  /**
-   * Position in the case history. Null while a pending anonymous submitter
-   * action waits for the hourly batch, which assigns it.
-   */
-  seq: number | null;
-  /** Order among the case's pending anonymous actions; null otherwise. */
-  pendingOrder: number | null;
+  /** Position in the case history, assigned at insert. */
+  seq: number;
   kind: CaseEventKind;
   text: string | null;
   fromStatus: CaseStatus | null;
   toStatus: CaseStatus | null;
   actorReviewerId: number | null;
+  /** Display name of the acting reviewer; null for submitter events. */
+  actorName: string | null;
   occurredOn: IsoDate;
   /** Null for submitter actions on anonymous cases. */
   occurredAt: Date | null;
   deliveryPending: boolean;
-  /** A withdrawal that arrived after the case had already closed. */
-  superseded: boolean;
   /** A status change or public reply not yet pushed to a named submitter. */
   pushPending: boolean;
 }

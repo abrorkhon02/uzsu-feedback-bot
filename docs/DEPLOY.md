@@ -138,8 +138,9 @@ pm2 restart uzsu-feedback-bot
 ```
 
 A restart loses drafts in progress and open forced-reply prompts by design:
-they are held in memory only. Members start the draft again; reviewers press
-the card button again.
+they are held in memory only. A member who presses an old button gets a short
+"That step expired, starting fresh" and the menu (a type button starts a new
+draft at once); reviewers press the card button again.
 
 Run exactly one instance. Two processes polling the same token conflict, and
 the in-memory rate limiter would split.
@@ -191,8 +192,12 @@ Feedback" forum topic of the UzSU Germany leadership team chat.
 
 1. In the leadership team group, enable Topics and create a topic named
    "Internal Feedback".
-2. Add the bot as a member, then promote it to admin. It needs no special
-   admin rights; admin status lets it read the replies to its prompts.
+2. Add the bot as a member, then promote it to admin with the "Delete
+   messages" right. Admin status lets it read the replies to its prompts;
+   the delete right lets it remove its prompt and the reviewer's answer once
+   the answer is saved, and its short hints after 30 seconds. Without the
+   delete right these messages simply stay in the topic: the attempt fails
+   silently and nothing else changes.
 3. Put the group's chat id into `team.chatId` and the topic id into
    `team.topicId` (see "Finding chat and topic ids" below). Both are
    required; the bot refuses to start without a topic id.
@@ -203,6 +208,15 @@ Being in the group does not authorize anyone: only the Telegram ids in
 `PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
 message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
 Global instead", in `globalReviewers`).
+
+### Commands and profile texts
+
+Nothing is set by hand in BotFather. At every start the bot reads its
+private-chat command menu (/new, /status, /privacy, /myid, /cancel), its
+short description and its description, and writes each one only when it
+differs from the text in `src/copy.ts`. A failure is logged by name and code
+(`commands_sync_failed`, `short_description_sync_failed`,
+`description_sync_failed`) and the bot starts anyway.
 
 ### Reviewer ids
 
@@ -222,7 +236,10 @@ the Chairperson's id. The same id may appear in several lists.
 If a private-chat card or a notice under it (an added detail, a withdrawal,
 another reviewer's action) cannot be delivered, most often because the
 reviewer has not started the bot or blocked it, the bot keeps that item
-pending for that reviewer and retries it in the hourly batch. At startup it
+pending for that reviewer and retries it in the hourly batch. The batch
+holds nothing back: every case and every submitter action, named or
+anonymous, is delivered at once, and the batch only retries deliveries that
+failed. Retention runs as a separate daily job. At startup the bot
 logs the counts:
 
 ```text
@@ -239,10 +256,21 @@ the team chat admins and by the reviewers. When the retention job deletes a
 case, it also tries to delete every current copy of its card, but Telegram
 lets a bot delete a message only within 48 hours of sending it. For a case
 closed 12 months earlier the attempt therefore normally fails (it is logged
-as `card_delete_failed`), and the copies stay. Earlier cards, forced-reply
-prompts, notices and the reviewers' own messages are never deleted by the
-bot. Clear them by hand, or set Telegram's "Auto-delete messages" timer on
-the team chat and on each reviewer's private chat with the bot.
+as `card_delete_failed`), and the copies stay. Earlier cards, notices and the
+reviewers' other messages are never deleted by the bot. Clear them by hand,
+or set Telegram's "Auto-delete messages" timer on the team chat and on each
+reviewer's private chat with the bot.
+
+Forced-reply prompts are the exception. Once a reviewer's answer is saved,
+the bot deletes its prompt and the answer, and a prompt left unanswered for
+24 hours is deleted on the next one-minute purge. Short hints ("Please reply
+with text.", "Use the buttons under the case to reply or add a note.") are
+deleted after 30 seconds. In a private chat the bot may always do this; in
+the team topic it needs the "Delete messages" admin right (see above).
+Without it, or after the 48-hour window, the delete fails silently and the
+message stays. Prompts are held in memory: after a restart the bot can no
+longer delete prompts it sent before, and a reviewer presses the card button
+again.
 
 Reviewers act from their own accounts. Replies sent as an anonymous group
 admin are refused.

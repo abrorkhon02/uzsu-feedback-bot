@@ -55,17 +55,16 @@ CREATE TABLE "submitters" (
 CREATE TABLE "case_events" (
     "id" UUID NOT NULL,
     "case_id" UUID NOT NULL,
-    "seq" INTEGER,
-    "pending_order" INTEGER,
+    "seq" INTEGER NOT NULL,
     "kind" "CaseEventKind" NOT NULL,
     "text" TEXT,
     "from_status" "CaseStatus",
     "to_status" "CaseStatus",
     "actor_reviewer_id" BIGINT,
+    "actor_name" VARCHAR(64),
     "occurred_on" DATE NOT NULL,
     "occurred_at" TIMESTAMPTZ(3),
     "delivery_pending" BOOLEAN NOT NULL DEFAULT false,
-    "superseded" BOOLEAN NOT NULL DEFAULT false,
     "push_pending" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "case_events_pkey" PRIMARY KEY ("id")
@@ -89,7 +88,6 @@ CREATE TABLE "case_card_notices" (
     "id" UUID NOT NULL,
     "card_id" UUID NOT NULL,
     "event_id" UUID NOT NULL,
-    "actor_name" VARCHAR(64),
     "delivery_pending" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "case_card_notices_pkey" PRIMARY KEY ("id")
@@ -120,9 +118,6 @@ CREATE INDEX "case_events_push_pending_idx" ON "case_events"("push_pending");
 CREATE UNIQUE INDEX "case_events_case_id_seq_key" ON "case_events"("case_id", "seq");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "case_events_case_id_pending_order_key" ON "case_events"("case_id", "pending_order");
-
--- CreateIndex
 CREATE INDEX "case_cards_delivery_pending_idx" ON "case_cards"("delivery_pending");
 
 -- CreateIndex
@@ -149,7 +144,7 @@ ALTER TABLE "case_card_notices" ADD CONSTRAINT "case_card_notices_card_id_fkey" 
 -- AddForeignKey
 ALTER TABLE "case_card_notices" ADD CONSTRAINT "case_card_notices_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "case_events"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- Anonymity and ordering constraints (hand-written; Prisma does not model
+-- Anonymity constraints (hand-written; Prisma does not model
 -- CHECK constraints or triggers but preserves them).
 
 -- A case carries a submitter row and a submission time if and only if it is
@@ -159,27 +154,12 @@ ALTER TABLE "cases" ADD CONSTRAINT "cases_identity_matches_anonymity" CHECK (
     OR (NOT "anonymous" AND "submitter_id" IS NOT NULL AND "submitted_at" IS NOT NULL)
 );
 
--- Reviewer actions carry the reviewer's Telegram id and a full timestamp.
--- Submitter actions never carry an actor id.
+-- Reviewer actions carry the reviewer's Telegram id, display name and a full
+-- timestamp. Submitter actions never carry an actor id or name.
 ALTER TABLE "case_events" ADD CONSTRAINT "case_events_actor_matches_kind" CHECK (
-    ("kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN') AND "actor_reviewer_id" IS NULL)
+    ("kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN') AND "actor_reviewer_id" IS NULL AND "actor_name" IS NULL)
     OR ("kind" IN ('STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE')
-        AND "actor_reviewer_id" IS NOT NULL AND "occurred_at" IS NOT NULL)
-);
-
--- An event has either a seq or, while it is a pending anonymous submitter
--- action, a pending_order. A row without seq carries no time of day.
-ALTER TABLE "case_events" ADD CONSTRAINT "case_events_seq_or_pending_order" CHECK (
-    ("seq" IS NOT NULL AND "pending_order" IS NULL)
-    OR ("seq" IS NULL AND "pending_order" IS NOT NULL
-        AND "delivery_pending"
-        AND "kind" IN ('SUBMITTER_ADDITION', 'WITHDRAWN')
-        AND "occurred_at" IS NULL)
-);
-
--- Only a withdrawal can be superseded, and a superseded one is settled.
-ALTER TABLE "case_events" ADD CONSTRAINT "case_events_superseded_withdrawal" CHECK (
-    NOT "superseded" OR ("kind" = 'WITHDRAWN' AND "seq" IS NOT NULL AND NOT "delivery_pending")
+        AND "actor_reviewer_id" IS NOT NULL AND "actor_name" IS NOT NULL AND "occurred_at" IS NOT NULL)
 );
 
 -- Only status changes and public replies are pushed to a submitter.
@@ -188,9 +168,8 @@ ALTER TABLE "case_events" ADD CONSTRAINT "case_events_push_kind" CHECK (
 );
 
 -- Submitter actions on an anonymous case are stored with a date only, a
--- named submitter's actions always carry a time (so a row without seq, which
--- has no time, always belongs to an anonymous case), and an anonymous case
--- is never flagged for a push.
+-- named submitter's actions always carry a time, and an anonymous case is
+-- never flagged for a push.
 CREATE FUNCTION "case_events_anonymous_date_only"() RETURNS trigger AS $$
 DECLARE
     case_is_anonymous BOOLEAN;
@@ -245,7 +224,7 @@ ALTER TABLE "case_cards" ADD CONSTRAINT "case_cards_chat_matches_kind" CHECK (
 );
 
 -- Only the copies the route calls for, and only after the case has been
--- released to reviewers (an anonymous case at its hourly batch):
+-- released to reviewers (at creation, or by the hourly retry after a failure):
 --   team route:              TEAM_CARD
 --   sensitive or global route: DM_CARD only; nothing reaches the team chat
 CREATE FUNCTION "case_cards_match_route"() RETURNS trigger AS $$
@@ -299,20 +278,15 @@ CREATE TRIGGER "cases_route_is_fixed"
     BEFORE UPDATE ON "cases"
     FOR EACH ROW EXECUTE FUNCTION "cases_route_is_fixed"();
 
--- A notice belongs to a delivered copy of the same case and to an event
--- already released to reviewers (it has a seq; an anonymous submitter action
--- gets one only at the hourly batch). Notices about a reviewer action carry
--- that reviewer's first name; notices about the submitter carry none.
+-- A notice belongs to a delivered copy of the same case.
 CREATE FUNCTION "case_card_notices_match"() RETURNS trigger AS $$
 DECLARE
     card_case UUID;
     card_message INTEGER;
     event_case UUID;
-    event_seq INTEGER;
-    event_kind "CaseEventKind";
 BEGIN
     SELECT "case_id", "message_id" INTO card_case, card_message FROM "case_cards" WHERE "id" = NEW."card_id";
-    SELECT "case_id", "seq", "kind" INTO event_case, event_seq, event_kind FROM "case_events" WHERE "id" = NEW."event_id";
+    SELECT "case_id" INTO event_case FROM "case_events" WHERE "id" = NEW."event_id";
     IF card_case IS NULL OR event_case IS NULL THEN
         RETURN NEW; -- The foreign keys report a missing row.
     END IF;
@@ -322,14 +296,6 @@ BEGIN
     END IF;
     IF card_message IS NULL THEN
         RAISE EXCEPTION 'a notice needs a delivered card copy'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    IF event_seq IS NULL THEN
-        RAISE EXCEPTION 'a notice needs an event released to reviewers'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    IF (event_kind IN ('STATUS_CHANGE', 'PUBLIC_REPLY', 'INTERNAL_NOTE')) <> (NEW."actor_name" IS NOT NULL) THEN
-        RAISE EXCEPTION 'a notice names the actor only for reviewer actions'
             USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
