@@ -41,8 +41,9 @@ export interface TeamDeps {
  *   is not open, /whatsup, /vibecheck and /help leave a 15-second note in the
  *   topic asking the manager to start the bot; the state commands post
  *   nothing in the group.
- * - Added to any group or channel other than the team chat, the bot leaves
- *   at once without posting, and logs only that it did.
+ * - On any update from a group or channel other than the team chat (being
+ *   added, a command, a button press on an old card), the bot leaves it at
+ *   once without posting or handling it, and logs only that it did.
  */
 export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   const { routing, cases, delivery, settings, logger, api } = deps;
@@ -50,10 +51,14 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
 
-  composer.on('my_chat_member', async (ctx, next) => {
-    const { chat, new_chat_member: member } = ctx.myChatMember;
-    if (chat.type === 'private' || chat.id === routing.team.chatId) return next();
-    if (member.status === 'left' || member.status === 'kicked') return;
+  // Any update from a group or channel other than the configured team chat
+  // (an old team chat, or one the bot was added to by mistake): the bot
+  // leaves it at once, answers nothing there, and handles no command from it.
+  composer.use(async (ctx, next) => {
+    const chat = ctx.chat;
+    if (!chat || chat.type === 'private' || chat.id === routing.team.chatId) return next();
+    const status = ctx.myChatMember?.new_chat_member.status;
+    if (status === 'left' || status === 'kicked') return; // Already out.
     try {
       await api.leaveChat(chat.id);
       logger.info({ event: 'left_unknown_chat' }, 'left unknown chat');

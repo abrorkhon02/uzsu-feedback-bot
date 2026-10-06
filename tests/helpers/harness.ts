@@ -95,6 +95,8 @@ export interface Harness {
   /** This harness's own copy of the routing config, safe to change. */
   routing: RoutingConfig;
   now: { value: Date };
+  /** Every wait the app asked for, in ms (tests never actually wait). */
+  sleeps: number[];
   send(update: Update): Promise<void>;
 }
 
@@ -115,6 +117,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
   const tg = new TelegramStub();
+  const sleeps: number[] = [];
   const app = createApp({
     token: TEST_TOKEN,
     routing,
@@ -122,7 +125,10 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
     logger,
     clock: () => now.value,
     botInfo: BOT_INFO,
-    sleep: () => Promise.resolve(),
+    sleep: (ms) => {
+      sleeps.push(ms);
+      return Promise.resolve();
+    },
     transport: tg.transformer,
     schedule: (job, ms) => tg.scheduled.push({ job, ms }),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
@@ -147,7 +153,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
     // And no inline keyboard may carry an empty row.
     expect(tg.markupErrors).toEqual([]);
   };
-  return { app, tg, store, logs, logger, routing, now, send };
+  return { app, tg, store, logs, logger, routing, now, sleeps, send };
 }
 
 export interface CaseSpec {

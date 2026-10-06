@@ -13,6 +13,7 @@ import { Settings } from './services/settings';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, type Sleep } from './text';
+import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { CaseService, type CaseServiceOptions } from './services/caseService';
 import { Delivery } from './services/delivery';
 import { runRetention } from './services/retention';
@@ -28,7 +29,7 @@ export interface AppOptions {
   /** Set in tests so the bot never calls getMe. */
   botInfo?: UserFromGetMe;
   caseOptions?: CaseServiceOptions;
-  /** Delay function for retries; tests pass one that does not wait. */
+  /** Delay function for retries (and 429 waits); tests pass one that does not wait. */
   sleep?: Sleep;
   /** Runs a job later (hint deletion); tests capture the jobs instead. */
   schedule?: Schedule;
@@ -77,6 +78,15 @@ export function createApp(options: AppOptions): App {
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
   const settings = new Settings(options.store);
   if (options.transport) bot.api.config.use(options.transport);
+  // Flood control (429): wait as Telegram asks and repeat the call, so
+  // messages keep their order instead of one being skipped.
+  bot.api.config.use(
+    rateLimitRetry({
+      maxRetryAttempts: MAX_RETRY_ATTEMPTS,
+      maxDelaySeconds: MAX_RETRY_DELAY_SECONDS,
+      sleep: options.sleep ?? realSleep,
+    }),
+  );
   bot.api.config.use(htmlParseMode);
   // /quiet: every message to the team chat goes out without a notification,
   // unless the call already chose (prompts and hints are always silent).

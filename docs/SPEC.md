@@ -222,8 +222,13 @@ translation later is a copy change.
   own copy is behind, their prompt and answer stay in the chat and they get
   "Saved. The card will update shortly."; both are deleted once the batch
   updates that copy (held in memory, so a restart leaves them in place). A
-  card message that no longer exists is given up on and logged as
+  card message that no longer exists, or a chat the bot may no longer write
+  to (403: the reviewer blocked the bot), is given up on and logged as
   `card_edit_gave_up`.
+- Telegram's flood control (429 with a wait time) is waited out and the
+  call repeated, at most 3 times and only for waits up to 30 seconds, so
+  messages keep their order; anything longer counts as a failure for the
+  hourly batch.
 - A reviewer, managers included, must have started the bot (`/start`)
   before it can send them a private message. At startup the bot logs only the number of failing
   reviewer copies and notices and of reviewers concerned, never their ids.
@@ -325,9 +330,15 @@ Commands, sent in the "Internal Feedback" topic by a user in `managers`:
 - `/takeanap`: new team cards, and notices to team cards (added details,
   withdrawals), are held as pending instead of posted. Members are not
   affected and still receive their key; confidential cases in private chats
-  are never held. `/wakeup` posts what was held, in the order it was held,
-  and the hourly batch retries anything that fails. The hold order is kept
-  in memory only; after a restart during a pause the held items post by
+  are never held. Edits of team cards wait too: a card already posted keeps
+  its old text until `/wakeup`, and a manager acting on it meanwhile gets
+  "Saved. The card will update shortly.". `/wakeup` posts what was held, in
+  the order it was held, and applies the waiting edits. It touches team
+  cases only: confidential deliveries still waiting for a retry stay with
+  the hourly batch and are not counted in the confirmation. It stops at the
+  first failure, so a later case never overtakes an earlier one, and the
+  hourly batch posts the rest in the same order. The hold order is kept in
+  memory only; after a restart during a pause the held items post by
   submission date. A manager may still act on cards already posted, and
   `/case` still posts a card on request.
 - `/shutup`: every bot message to the team chat is sent without a
@@ -348,13 +359,18 @@ Commands, sent in the "Internal Feedback" topic by a user in `managers`:
   topic. A manager who never started the bot gets an alert on the button:
   "Open @<bot username> and press Start first". Seen and In progress answer
   with a toast and edit the card; nothing is posted.
+- `/case` from a manager in the topic is answered in their private chat
+  only; if that fails, the topic gets the 15-second note asking them to
+  start the bot, never the answer.
 - A manager's text reply to a card in the topic gets the hint "Use the
   buttons under the case to reply or add a note" in their private chat (in
   the topic for 30 seconds if the private chat is not open). In the team
   chat the bot ignores every other message.
-- Added to any group or channel other than the configured team chat, the
-  bot leaves at once without posting, and logs only that it did, never the
-  chat id.
+- On any update from a group or channel other than the configured team chat
+  (being added, a command, a button press on an old card, a message), the
+  bot leaves it at once without posting or handling the update, and logs
+  only that it did, never the chat id. This covers an old team chat after
+  a move.
 
 ## Runtime
 

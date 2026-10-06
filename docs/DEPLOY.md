@@ -236,7 +236,7 @@ ignored without an answer.
 | Command | What it does |
 |---|---|
 | `/takeanap` | Pause posting new cases to the team topic. New team cards and notices to team cards are held; members still get their key, and private-chat cases are never held. |
-| `/wakeup` | Resume, posting the held cases in the order they were held, for example "Awake. 3 held cases posted." Anything that fails is retried by the hourly batch. |
+| `/wakeup` | Resume, posting the held cases in the order they were held and applying the card edits that waited, for example "Awake. 3 held cases posted." Team cases only: confidential retries stay with the hourly batch and are not counted. It stops at the first failure; the hourly batch posts the rest in order. |
 | `/shutup` | Silent mode: every bot message to the team chat arrives without a notification sound. |
 | `/speak` | Notifications back on (the default). Edits, prompts and hints stay silent. |
 | `/whatsup` | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
@@ -249,6 +249,10 @@ Hidden aliases keep working without appearing in the menu: `/pause`,
 `/speak`; `/cases` for `/whatsup`; `/settings` for `/vibecheck`; `/halp` for
 `/help`. `/case UZ-XXXX` still reposts a card, also while napping.
 
+- While napping, team cards already posted are not edited either: a
+  manager acting on one gets "Saved. The card will update shortly.", and
+  the card shows the change after `/wakeup`.
+
 - The settings are stored in the `bot_settings` table and survive a
   restart. The order of held items is kept in memory: after a restart
   during a nap they post by submission date.
@@ -256,6 +260,7 @@ Hidden aliases keep working without appearing in the menu: `/pause`,
   leave a short note in the topic asking them to start the bot, deleted
   after 15 seconds; `/takeanap`, `/wakeup`, `/shutup` and `/speak` take
   effect and post nothing in the group (`manager_dm_failed` in the log).
+  `/case` gets the same note on failure, never its answer.
 - Implemented, Declined, Reply and Note on a team card answer the button
   with "Check your private chat with the bot" and ask for the text there.
   The answer updates the card in the topic. A manager who never started the
@@ -264,8 +269,9 @@ Hidden aliases keep working without appearing in the menu: `/pause`,
 - In the team chat the bot ignores everything except managers' commands in
   the topic and a manager's direct reply to a card, which gets the hint "Use
   the buttons under the case to reply or add a note" in the private chat.
-- Added to any other group or channel, the bot leaves at once without
-  posting and logs only `left_unknown_chat`.
+- On any update from another group or channel (being added, a command, a
+  button press on an old card, a message), the bot leaves at once without
+  posting or handling it, and logs only `left_unknown_chat`.
 
 `PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
 message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
@@ -342,9 +348,13 @@ stays. Prompts are held in memory: after a restart the bot can no
 longer delete prompts it sent before, and a reviewer presses the card button
 again.
 
-If Telegram refuses a card edit (for example a rate limit or a network
-error), the copy is marked and the hourly batch edits it again
-(`card_edit_failed` in the log, `refreshes` in the "batch retried" line).
+Telegram's flood control (429 with a wait time) is waited out and the call
+repeated, at most 3 times and for waits up to 30 seconds, so a long
+`/wakeup` keeps its order. If Telegram still refuses a card edit (for
+example a longer rate limit or a network error), the copy is marked and the
+hourly batch edits it again (`card_edit_failed` in the log, `refreshes` in
+the "batch retried" line). A 403 (the reviewer blocked the bot) is given up
+on at once (`card_edit_gave_up`), like a deleted card message.
 While the acting reviewer's own copy is behind, their prompt and answer stay
 in the chat with the hint "Saved. The card will update shortly.", and are
 deleted once the batch has updated that copy.
@@ -401,15 +411,16 @@ Team chat or topic:
 
 - Cases store a route key (`team`, `sensitive`, `global`), not a chat, so
   moving the team chat or topic moves the open idea and feedback cases too.
-- Cards in the previous chat or topic stop accepting actions, and the bot
-  sends nothing more there. The next time something happens on a case, the
+- Cards in the previous topic stop accepting actions, and the bot sends
+  nothing more there. In a previous chat, the first update the bot receives
+  from it (a button press, a command) makes it leave that chat. The next time something happens on a case, the
   bot posts a fresh card in the new topic and sends the update there.
 - Managers can call up any case at once with `/case UZ-XXXX` in the new
   topic.
 - Put the new chat id into the config and restart before adding the bot to
   the new group; a running bot leaves any group that is not the configured
-  team chat. After moving, the bot stays in the old group until removed by
-  hand.
+  team chat, and leaves the old group on the next update it gets from
+  there.
 
 Departments and regions are labels on the case. Adding or renaming one
 changes what members can choose; a removed department's open cases keep

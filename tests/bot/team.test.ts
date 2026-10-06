@@ -332,3 +332,170 @@ describe('round 9: command menus', () => {
     expect(h.tg.profile.commands.all_private_chats!.map((c) => c.command)).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
   });
 });
+
+/** The text of the bot's last answer to a button press. */
+function lastToast(): string {
+  return String(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text);
+}
+
+const BLOCKED = 'Forbidden: bot was blocked by the user';
+
+describe('round 10: /wakeup handles team items only', () => {
+  it('neither sends nor counts a pending confidential delivery', async () => {
+    const { secGen: blocked } = PEOPLE;
+    h.tg.failNext('sendMessage', 403, BLOCKED, blocked.id);
+    const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Confidential.' });
+    expect(cardsTo(h, blocked.id)).toEqual([]);
+    expect((await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending)).toHaveLength(1);
+
+    await command(manager, '/takeanap');
+    const before = h.tg.calls.length;
+    await command(manager, '/wakeup');
+    expect(h.tg.lastTextTo(manager.id)).toBe('Awake. Nothing was waiting.');
+    // /wakeup sent nothing to the reviewer and left the copy to the batch.
+    expect(h.tg.calls.slice(before).filter((c) => c.payload.chat_id === blocked.id)).toEqual([]);
+    expect((await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending)).toHaveLength(1);
+    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(cardsTo(h, blocked.id)).toHaveLength(1);
+  });
+});
+
+describe('round 10: team card edits wait while napping', () => {
+  it('leaves the team card behind until /wakeup, and keeps editing private-chat cards', async () => {
+    const result = await submitCase(h, alice, idea('Edit later.'));
+    const confidential = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Edit now.' });
+    await command(manager, '/takeanap');
+    const teamEdits = () => h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team);
+
+    await press(h, manager, 'seen', result.caseId);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
+    expect(lastToast()).toBe('Saved. The card will update shortly.');
+    expect(teamEdits()).toEqual([]);
+    expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(true);
+    // The batch does not edit it either while napping.
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+    expect(teamEdits()).toEqual([]);
+
+    // Private-chat cards are not affected.
+    await press(h, secGen, 'seen', confidential.caseId);
+    expect(lastToast()).toBe('Status set to Seen.');
+    expect(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === secGen.id)).toHaveLength(1);
+
+    await command(manager, '/wakeup');
+    expect(teamEdits()).toHaveLength(1);
+    expect(plainText(String(teamEdits()[0]!.payload.text))).toContain('Status: Seen');
+    expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
+    expect(h.tg.lastTextTo(manager.id)).toBe('Awake. Nothing was waiting.');
+  });
+});
+
+describe('round 10: /case never answers in the topic', () => {
+  it('falls back to the start-bot note only when the private chat fails', async () => {
+    h.tg.failNext('sendMessage', 403, BLOCKED, manager.id);
+    await command(manager, '/case UZ-ZZZZ');
+    expect(teamTexts()).toEqual([
+      'The bot could not answer in your private chat. Open @feedback_test_bot and press Start, then send the command again.',
+    ]);
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(15000);
+    expect(teamTexts().join('\n')).not.toContain('No case with that reference');
+  });
+});
+
+describe('round 10: flood control', () => {
+  it('waits as Telegram asks and posts the card on the retry', async () => {
+    h.tg.rateLimitNext('sendMessage', 2, 1, CHATS.team);
+    const result = await submitCase(h, alice, idea('Rate limited.'));
+    expect(h.sleeps).toContain(2000);
+    const sends = h.tg.calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.team);
+    expect(sends.map((c) => c.failed)).toEqual([true, false]);
+    expect(plainText(String(cardsTo(h, CHATS.team)[0]!.payload.text))).toContain(result.reference);
+  });
+
+  it('passes the error on when the wait is too long or the retries run out', async () => {
+    h.tg.rateLimitNext('sendMessage', 31, 1, CHATS.team);
+    await submitCase(h, alice, idea('Too long a wait.'));
+    expect(h.sleeps).not.toContain(31000);
+    h.tg.rateLimitNext('sendMessage', 1, 4, CHATS.team);
+    await submitCase(h, alice, idea('Too many refusals.'));
+    expect(h.sleeps.filter((ms) => ms === 1000)).toHaveLength(3);
+    expect(cardsTo(h, CHATS.team).filter((c) => !c.failed)).toEqual([]);
+    expect(await h.app.runBatch()).toMatchObject({ copies: 2 });
+  });
+
+  it('stops /wakeup at the first failure, so a later case never overtakes an earlier one', async () => {
+    await command(manager, '/takeanap');
+    const first = await submitCase(h, alice, idea('First held.'));
+    const second = await submitCase(h, alice, idea('Second held.'));
+    const third = await submitCase(h, alice, idea('Third held.'));
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', CHATS.team, 'Second held.');
+    await command(manager, '/wakeup');
+    const posted = () =>
+      cardsTo(h, CHATS.team)
+        .filter((c) => !c.failed)
+        .map((c) => /UZ-[0-9A-Z]{4}/.exec(plainText(String(c.payload.text)))?.[0]);
+    expect(posted()).toEqual([first.reference]);
+    expect(h.tg.lastTextTo(manager.id)).toBe('Awake. 1 held case posted.');
+    expect(await h.app.runBatch()).toMatchObject({ copies: 2 });
+    expect(posted()).toEqual([first.reference, second.reference, third.reference]);
+  });
+});
+
+describe('round 10: a blocked reviewer', () => {
+  it('gives up the card edit on 403 instead of retrying it every hour', async () => {
+    const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Blocked edit.' });
+    h.tg.failNext('editMessageText', 403, BLOCKED, PEOPLE.deputy.id);
+    await press(h, secGen, 'seen', result.caseId);
+    const deputyCopy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === PEOPLE.deputy.id)!;
+    expect(deputyCopy.refreshPending).toBe(false);
+    expect(h.logs.join('')).toContain('card_edit_gave_up');
+    const edits = h.tg.callsOf('editMessageText').length;
+    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+    expect(h.tg.callsOf('editMessageText')).toHaveLength(edits);
+  });
+});
+
+describe('round 10: old groups', () => {
+  it('leaves on any update from a group that is not the team chat, and handles nothing from it', async () => {
+    const result = await submitCase(h, alice, idea('Old group.'));
+    const before = h.tg.calls.length;
+    await h.send(groupText(manager, CHATS.other, '/takeanap', { threadId: TEAM_TOPIC }));
+    await h.send(groupText(manager, CHATS.other, `/case ${result.reference}`));
+    await h.send(groupText(outsider, CHATS.other, 'Just chatting.'));
+    const calls = h.tg.calls.slice(before);
+    expect(calls.map((c) => [c.method, c.payload.chat_id])).toEqual([
+      ['leaveChat', CHATS.other],
+      ['leaveChat', CHATS.other],
+      ['leaveChat', CHATS.other],
+    ]);
+    expect(await h.app.settings.isPaused()).toBe(false);
+    const logs = h.logs.join('');
+    expect(logs).toContain('left unknown chat');
+    for (const id of [CHATS.other, manager.id, outsider.id]) expect(logs).not.toContain(String(id));
+  });
+});
+
+describe('round 10: held order survives a prune that overlaps a new hold', () => {
+  it('keeps a case held while the prune looks up pending deliveries', async () => {
+    await command(manager, '/takeanap');
+    const first = await submitCase(h, alice, idea('Held before the batch.'));
+    let second: Awaited<ReturnType<typeof submitCase>> | undefined;
+    const store = h.store;
+    const lookup = store.listCaseIdsWithPendingDelivery.bind(store);
+    let calls = 0;
+    store.listCaseIdsWithPendingDelivery = async () => {
+      calls += 1;
+      const ids = await lookup();
+      // The batch's second lookup is the prune: a new case is held meanwhile.
+      if (calls === 2) second = await submitCase(h, alice, idea('Held during the prune.'));
+      return ids;
+    };
+    await h.app.runBatch();
+    store.listCaseIdsWithPendingDelivery = lookup;
+    expect(calls).toBe(2);
+    const third = await submitCase(h, alice, idea('Held after the batch.'));
+
+    await command(manager, '/wakeup');
+    const posted = teamTexts().map((t) => /UZ-[0-9A-Z]{4}/.exec(t)?.[0]);
+    expect(posted).toEqual([first.reference, second!.reference, third.reference]);
+  });
+});

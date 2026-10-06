@@ -290,9 +290,12 @@ describe('item 7: the team topic moved, reviewers changed', () => {
       [NEW_TEAM_CHAT, NEW_TEAM_TOPIC, posted[0]!.messageId],
     ]);
 
-    // The old card no longer accepts actions; the new topic does.
+    // The old card no longer accepts actions: the bot leaves the old chat.
+    // The new topic does accept them.
+    const before = h.tg.calls.length;
     await h.send(groupCallback(reviewer, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC));
-    expect(h.tg.calls.at(-1)!.payload.text).toBe('You are not authorized to act on this case.');
+    expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.team]]);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
     await h.send(groupCallback(reviewer, NEW_TEAM_CHAT, `r:seen:${result.caseId}`, NEW_TEAM_TOPIC));
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     const edits = h.tg.calls.filter((c) => c.method === 'editMessageText');

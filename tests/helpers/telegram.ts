@@ -128,6 +128,7 @@ export class TelegramStub {
     description: string;
     chatId?: number;
     textIncludes?: string;
+    retryAfter?: number;
   }[] = [];
 
   private gate: { chatId: number; started: () => void; released: Promise<void> } | null = null;
@@ -157,6 +158,22 @@ export class TelegramStub {
       ...(chatId === undefined ? {} : { chatId }),
       ...(textIncludes === undefined ? {} : { textIncludes }),
     });
+  }
+
+  /**
+   * The next `times` calls of `method` (to `chatId`, when given) are refused
+   * by flood control: 429 with `retry_after` seconds.
+   */
+  rateLimitNext(method: string, retryAfter: number, times = 1, chatId?: number): void {
+    for (let i = 0; i < times; i += 1) {
+      this.failures.push({
+        method,
+        code: 429,
+        description: `Too Many Requests: retry after ${retryAfter}`,
+        retryAfter,
+        ...(chatId === undefined ? {} : { chatId }),
+      });
+    }
   }
 
   readonly transformer: Transformer = async (_prev, method, payload) => {
@@ -193,7 +210,12 @@ export class TelegramStub {
     if (failureIndex >= 0) {
       call.failed = true;
       const [failure] = this.failures.splice(failureIndex, 1);
-      return { ok: false, error_code: failure!.code, description: failure!.description } as never;
+      return {
+        ok: false,
+        error_code: failure!.code,
+        description: failure!.description,
+        ...(failure!.retryAfter === undefined ? {} : { parameters: { retry_after: failure!.retryAfter } }),
+      } as never;
     }
     const result = this.result(method, plain);
     if (method === 'sendMessage') call.messageId = (result as { message_id: number }).message_id;

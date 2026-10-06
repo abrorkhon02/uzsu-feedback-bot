@@ -166,6 +166,20 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
   }
 
+  /**
+   * An answer to a manager's /case in the topic: sent to their private chat
+   * only. When that fails, the topic gets the note asking them to start the
+   * bot (deleted after START_NOTE_TTL_MS), never the answer itself.
+   */
+  async function managerAnswer(ctx: BotContext, text: string): Promise<void> {
+    try {
+      await selfDeleting(ctx.from!.id, text, HINT_TTL_MS);
+    } catch (error) {
+      logError(logger, error, 'manager_dm_failed');
+      await selfDeleting(routing.team.chatId, reviewer.startBotNote(ctx.me.username), START_NOTE_TTL_MS, routing.team.topicId);
+    }
+  }
+
   /** Released to reviewers: not a case whose first delivery failed and awaits the retry. */
   function visible(record: CaseRecord | null): record is CaseRecord {
     return record !== null && !record.deliveryPending;
@@ -287,16 +301,17 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   });
 
   // /case UZ-XXXX reposts a card where the sender may act on it. In the
-  // team chat only a manager in the topic is answered, and the command
-  // message is removed; elsewhere any other request gets the same answer,
-  // so it reveals nothing about the case.
+  // team chat only a manager in the topic is answered, privately, and the
+  // command message is removed; in a private chat any other request gets
+  // the same answer, so it reveals nothing about the case. Other groups
+  // never get here: the bot leaves them (see team.ts).
   composer.command('case', async (ctx) => {
     const inTeamChat = ctx.chat.id === routing.team.chatId;
     if (inTeamChat) {
       if (!isManagerInTopic(ctx)) return;
       await quietDelete(ctx.chat.id, ctx.msg.message_id);
     }
-    const answer = (text: string) => (inTeamChat ? managerHint(ctx, text) : ctx.reply(text).then(() => undefined));
+    const answer = (text: string) => (inTeamChat ? managerAnswer(ctx, text) : ctx.reply(text).then(() => undefined));
     const reference = normalizeReference(ctx.match);
     if (!reference) return answer(reviewer.caseUsage);
     const record = await cases.findByReference(reference);

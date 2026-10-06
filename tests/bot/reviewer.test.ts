@@ -363,9 +363,11 @@ describe('reviewer authorization', () => {
 
   it('refuses a manager outside the team topic', async () => {
     const result = await namedIdea();
-    // Another group, the team chat without the topic, another topic, and a DM.
+    // Another group: the bot leaves it and answers nothing there.
+    const before = h.tg.calls.length;
     await h.send(groupCallback(manager, CHATS.other, `r:seen:${result.caseId}`));
-    expect(lastAnswer()).toBe('You are not authorized to act on this case.');
+    expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.other]]);
+    // The team chat without the topic, another topic, and a DM.
     await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`));
     expect(lastAnswer()).toBe('You are not authorized to act on this case.');
     await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC + 1));
@@ -492,8 +494,10 @@ describe('/case', () => {
   it('gives one answer to everyone who may not see the case', async () => {
     const result = await namedIdea();
     const person = await namedPerson();
+    // In another group the bot answers nothing and leaves.
+    const otherBefore = h.tg.calls.length;
     await h.send(groupText(manager, CHATS.other, `/case ${result.reference}`));
-    expect(h.tg.lastTextTo(CHATS.other)).toBe('No case with that reference is available here.');
+    expect(h.tg.calls.slice(otherBefore).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.other]]);
     await h.send(privateText(manager, `/case ${person.reference}`));
     expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
     // In the team topic a manager gets the answer privately, and the command is removed.

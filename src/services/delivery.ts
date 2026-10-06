@@ -55,13 +55,15 @@ function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
 }
 
-/** The card message is gone or can never be edited again; retrying cannot help. */
+/**
+ * The card message is gone or can never be edited again, or the bot may no
+ * longer write to the chat (403: blocked by the reviewer, or removed from the
+ * group); retrying cannot help.
+ */
 function isGone(error: unknown): boolean {
-  return (
-    error instanceof GrammyError &&
-    error.error_code === 400 &&
-    /message to edit not found|message can't be edited/i.test(error.description)
-  );
+  if (!(error instanceof GrammyError)) return false;
+  if (error.error_code === 403) return true;
+  return error.error_code === 400 && /message to edit not found|message can't be edited/i.test(error.description);
 }
 
 /** Chats whose copy of a case does not show the current state yet. */
@@ -84,8 +86,8 @@ export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
   /**
-   * Cases with team cards or team notices held by /pause, in the order the
-   * first item of each was held, so /resume posts them in that order. Held
+   * Cases with team cards or team notices held by /takeanap, in the order the
+   * first item of each was held, so /wakeup posts them in that order. Held
    * in memory only: after a restart the held items post by submission date.
    */
   private held: string[] = [];
@@ -232,7 +234,11 @@ export class Delivery {
    * only after Telegram accepted it; on a failure the rest wait for the
    * hourly batch, which keeps them in order. Returns the number sent.
    */
-  private async drainNotices(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<number> {
+  private async drainNotices(
+    record: CaseRecord,
+    copy: CardCopy,
+    events: CaseEventRecord[],
+  ): Promise<{ sent: number; failed: boolean }> {
     let sent = 0;
     for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
       const event = events.find((e) => e.id === notice.eventId);
@@ -242,30 +248,30 @@ export class Delivery {
           await this.replyTo(copy, text);
         } catch (error) {
           logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_notice_failed' : 'team_notice_failed');
-          break;
+          return { sent, failed: true };
         }
       }
       if ((await this.cases.store.markNoticeDelivered(notice.id)) && text !== null) sent += 1;
     }
-    return sent;
+    return { sent, failed: false };
   }
 
   /**
    * Sends every pending copy and every pending notice of the given copies.
-   * Failures stay pending for the hourly batch. Must run under the case's
-   * card lock.
+   * Failures stay pending for the hourly batch, and `failed` reports that
+   * one happened. Must run under the case's card lock.
    */
   private async settleCopies(
     record: CaseRecord,
     copies: CardCopy[],
     events: CaseEventRecord[],
-  ): Promise<{ cards: number; notices: number }> {
-    const result = { cards: 0, notices: 0 };
+  ): Promise<{ cards: number; notices: number; failed: boolean }> {
+    const result = { cards: 0, notices: 0, failed: false };
     const paused = (await this.settings?.isPaused()) ?? false;
     for (const original of copies) {
       let copy = original;
       if (paused && copy.kind === 'TEAM_CARD') {
-        // /pause holds the team card and its notices; private-chat copies go on.
+        // /takeanap holds the team card and its notices; private-chat copies go on.
         if (copy.deliveryPending || (await this.cases.store.listPendingNotices(copy.id)).length > 0) {
           if (!this.held.includes(record.id)) this.held.push(record.id);
         }
@@ -279,10 +285,13 @@ export class Delivery {
           result.cards += 1;
         } catch (error) {
           logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_card_failed' : 'team_card_failed');
+          result.failed = true;
           continue;
         }
       }
-      result.notices += await this.drainNotices(record, copy, events);
+      const drained = await this.drainNotices(record, copy, events);
+      result.notices += drained.sent;
+      if (drained.failed) result.failed = true;
     }
     return result;
   }
@@ -311,8 +320,10 @@ export class Delivery {
    * Edits the given delivered copies to the current state. A copy's
    * refresh flag is cleared once Telegram accepts the edit (or the card is
    * already current, or its message is gone for good); otherwise it stays
-   * set for the hourly batch. Must run under the case's card lock. Returns
-   * the chats whose copy is still behind, and how many copies were edited.
+   * set for the hourly batch. While /takeanap is on, team card edits wait
+   * too: the flag stays set and /wakeup or the batch applies them. Must run
+   * under the case's card lock. Returns the chats whose copy is still
+   * behind, and how many copies were edited.
    */
   private async editCopies(
     record: CaseRecord,
@@ -321,8 +332,13 @@ export class Delivery {
   ): Promise<{ failedChatIds: number[]; edited: number }> {
     const failedChatIds: number[] = [];
     let edited = 0;
+    const paused = (await this.settings?.isPaused()) ?? false;
     for (const copy of copies) {
       if (copy.messageId === null) continue;
+      if (paused && copy.kind === 'TEAM_CARD') {
+        failedChatIds.push(copy.chatId);
+        continue;
+      }
       try {
         await this.api.editMessageText(copy.chatId, copy.messageId, this.renderCardText(record, events), {
           reply_markup: this.cardKeyboard(record),
@@ -345,20 +361,25 @@ export class Delivery {
 
   /**
    * Sends the pending copies and pending notices of a released case, and
-   * retries the edit of copies whose refresh was refused. Returns how many
-   * of each were sent.
+   * retries the edit of copies whose refresh was refused. With `teamOnly`,
+   * only the team card is touched. Returns how many of each were sent, and
+   * whether a send failed.
    */
-  syncCards(caseId: string): Promise<{ cards: number; notices: number; refreshes: number }> {
+  syncCards(
+    caseId: string,
+    options: { teamOnly?: boolean } = {},
+  ): Promise<{ cards: number; notices: number; refreshes: number; failed: boolean }> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
-        const copies = await this.reconcile(record);
+        const all = await this.reconcile(record);
+        const copies = options.teamOnly ? all.filter((c) => c.kind === 'TEAM_CARD') : all;
         const behind = copies.filter((c) => c.refreshPending && !c.deliveryPending);
         const { edited } = await this.editCopies(record, behind, events);
         return { ...(await this.settleCopies(record, copies, events)), refreshes: edited };
       },
-      { cards: 0, notices: 0, refreshes: 0 },
+      { cards: 0, notices: 0, refreshes: 0, failed: false },
     );
   }
 
@@ -567,9 +588,10 @@ export class Delivery {
 
   /**
    * Cases in the order their held or failed items should post: first the
-   * order in which /pause held them, then by submission date and reference.
+   * order in which /takeanap held them, then by submission date and reference.
+   * With `teamOnly`, only team-route cases.
    */
-  private async postingOrder(caseIds: string[]): Promise<string[]> {
+  private async postingOrder(caseIds: string[], options: { teamOnly?: boolean } = {}): Promise<string[]> {
     const rank = (id: string) => {
       const index = this.held.indexOf(id);
       return index === -1 ? Number.POSITIVE_INFINITY : index;
@@ -578,6 +600,7 @@ export class Delivery {
       caseIds.map(async (id) => ({ id, record: await this.cases.findById(id) })),
     );
     return keyed
+      .filter((k) => !options.teamOnly || k.record?.routeKey === TEAM_ROUTE)
       .sort(
         (a, b) =>
           rank(a.id) - rank(b.id) ||
@@ -587,26 +610,36 @@ export class Delivery {
       .map((k) => k.id);
   }
 
-  /** Forgets held cases whose team items have all been posted. */
+  /**
+   * Forgets held cases whose team items have all been posted. Only ids held
+   * before the lookup are candidates: a case held while it runs stays.
+   */
   private async pruneHeld(): Promise<void> {
     if (this.held.length === 0) return;
+    const checked = new Set(this.held);
     const pending = new Set(await this.cases.store.listCaseIdsWithPendingDelivery());
-    this.held = this.held.filter((id) => pending.has(id));
+    this.held = this.held.filter((id) => !checked.has(id) || pending.has(id));
   }
 
   /**
-   * Posts what /pause held, in order, after /resume. Items that fail stay
-   * pending for the hourly batch. Returns how many cards and notices went out.
+   * Posts what /takeanap held, in order, after /wakeup: team-route cases and
+   * their team card only. Confidential retries stay with the hourly batch
+   * and are neither sent nor counted here. Stops at the first failure, so a
+   * later case never overtakes an earlier one; the rest wait for the batch.
+   * Returns how many team cards and team notices went out.
    */
   async postHeld(): Promise<{ cards: number; notices: number }> {
     const result = { cards: 0, notices: 0 };
-    for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
+    const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), { teamOnly: true });
+    for (const caseId of ids) {
       try {
-        const sent = await this.syncCards(caseId);
+        const sent = await this.syncCards(caseId, { teamOnly: true });
         result.cards += sent.cards;
         result.notices += sent.notices;
+        if (sent.failed) break;
       } catch (error) {
         logError(this.logger, error, 'resume_item_failed');
+        break;
       }
     }
     await this.pruneHeld();
