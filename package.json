@@ -15,7 +15,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:db": "vitest run --config vitest.db.config.mts",
-    "start": "node --env-file=.env dist/main.js"
+    "start": "node --env-file=.env dist/main.js",
+    "smoke": "node --env-file=.env dist/smoke.js"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

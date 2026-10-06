@@ -163,6 +163,36 @@ Logs: `pm2 logs uzsu-feedback-bot`. Log lines carry event names, counts, and
 error names and codes only. Install `pm2-logrotate` if it is not already
 active on the host.
 
+### Smoke check
+
+A few seconds after the restart, still as `feedbackbot` in `~/app`:
+
+```sh
+npm run smoke
+```
+
+The check is read-only: it asks Telegram and the database questions and
+changes nothing. It sends, edits, pins and deletes no message, writes no
+command menu and runs no SQL other than `SELECT`. It reads `BOT_TOKEN` and
+`DATABASE_URL` from `.env` and the routing from `config/routing.json`, as the
+bot does, prints one `PASS` or `FAIL` line per check and exits non-zero when
+any check fails. It never prints the token or the database URL, error
+messages included.
+
+| Check | Passes when |
+|---|---|
+| `getMe` | Telegram accepts the token |
+| `bot rights in the team chat` | the bot is an administrator (or the owner) of the team chat with the right to pin and delete messages |
+| `team topic id` | `team.topicId` is set in `config/routing.json` |
+| `command menu: ...` | each menu on Telegram equals the one in `src/copy.ts`: private chats, the team chat, the team chat administrators, and each manager's private chat (labelled "manager 1 of N", never by id) |
+| `database reachable` | `SELECT 1` answers |
+| `database migrations` | every directory of `prisma/migrations` is finished in `_prisma_migrations`; a pending, half-applied or unknown migration fails |
+
+A failing menu check right after a restart usually means the bot has not
+finished starting; run the check again after a few seconds. A `FAIL` on the
+migrations line means `npx prisma migrate deploy` has not run for this
+release.
+
 ## 4. Backups
 
 `scripts/backup.sh` writes `~/backups/uzsu_feedback-YYYY-MM-DD.sql.gz` with
@@ -475,3 +505,16 @@ pg_ctl -D /tmp/feedbackbot-pg stop
 
 On macOS, prefix `initdb` and `pg_ctl` with `LANG=C LC_ALL=C` if the server
 refuses to start. Tests block all outbound HTTP, so they never reach Telegram.
+
+`tests/bot/journeys.test.ts` holds the end-to-end journeys: a named idea from
+submission to closing, an anonymous idea, confidential and global cases, nap
+and wake up, silent mode, and (database run only) a restart on the same
+database. Each journey feeds updates into the real app on the stubbed
+Telegram API and asserts every message, button, card edit and board edit
+along the way. `tests/unit/smoke.test.ts` covers the checks behind
+`npm run smoke`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
+request: `npm ci`, lint, typecheck, build, `npm test`, then `npm run test:db`
+against a `postgres:14` service container. It uses no secrets and deploys
+nothing.
