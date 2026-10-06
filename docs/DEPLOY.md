@@ -211,67 +211,76 @@ Feedback" forum topic of the UzSU Germany leadership team chat.
    bot before adding it. Both are required; the bot refuses to start
    without a topic id. A running bot added to a group that is not the
    configured team chat leaves it at once.
-3. Add the bot as a member, then promote it to admin with the "Delete
-   messages" right. Admin status lets it see managers' commands and replies
-   in the topic; the delete right lets it remove a manager's command message
-   and its own short notes there. Without the delete right these messages
-   simply stay in the topic: the attempt fails silently and nothing else
-   changes.
+3. Add the bot as a member, then promote it to admin with the "Pin
+   messages" and "Delete messages" rights. Admin status lets it see the
+   commands and replies in the topic. "Pin messages" keeps the open-cases
+   board pinned; without it the board stays an ordinary message, and
+   `/whatsup` posts the list once instead (deleted after 2 minutes).
+   "Delete messages" lets it remove command messages and its own short
+   notes; without it these messages simply stay in the topic: the attempt
+   fails silently and nothing else changes.
 4. Each manager opens a private chat with the bot and presses Start once.
-   Everything the bot says in answer to one manager (text prompts, command
-   answers, hints) goes to that private chat, never to the group.
+   Manager commands are used there, and everything the bot says in answer
+   to one manager (text prompts, command answers, hints) goes there, never
+   to the group.
 
 Being in the group does not authorize anyone: only the Telegram ids in
 `managers` may act on cards in the topic, and only from that topic.
 
 ### Managing the bot in the team chat
 
-Managers send these commands in the "Internal Feedback" topic. The command
-message is deleted (with the "Delete messages" right) and the answer comes
-in the manager's private chat with the bot, deleting itself after 30
-seconds (`/whatsup` after 2 minutes). Anyone not in `managers`, a command
-outside the topic, and a command sent as an anonymous group admin are
-ignored without an answer.
+Most manager commands are sent in the manager's private chat with the bot,
+and the answers stay there, deleting themselves after 30 seconds
+(`/whatsup` after 2 minutes). Only ids in `managers` are answered; anyone
+else sending them in a private chat gets the member menu hint.
 
-| Command | What it does |
-|---|---|
-| `/takeanap` | Pause posting new cases to the team topic. New team cards and notices to team cards are held; members still get their key, and private-chat cases are never held. |
-| `/wakeup` | Resume, posting the held cases in the order they were held and applying the card edits that waited, for example "Awake. 3 held cases posted." Team cases only: confidential retries stay with the hourly batch and are not counted. It stops at the first failure; the hourly batch posts the rest in order. |
-| `/shutup` | Silent mode: every bot message to the team chat arrives without a notification sound. |
-| `/speak` | Notifications back on (the default). Edits, prompts and hints stay silent. |
-| `/whatsup` | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
-| `/vibecheck` | Current settings: napping or not, silent or not, and the number of open team cases. |
-| `/help` | List the commands. |
+| Command | Where | What it does |
+|---|---|---|
+| `/whatsup` | Private chat | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
+| `/whatsup` | Team topic, anyone | The command is deleted and the pinned open-cases board is refreshed and pinned again. Nothing new is posted. |
+| `/takeanap` | Private chat | Pause posting new cases to the team topic. New team cards, notices to team cards, card edits and board updates are held; members still get their key, and private-chat cases are never held. |
+| `/wakeup` | Private chat | Resume, posting the held cases in the order they were held, applying the card edits that waited and updating the board, for example "Awake. 3 held cases posted." Team cases only: confidential retries stay with the hourly batch and are not counted. It stops at the first failure; the hourly batch posts the rest in order. |
+| `/shutup` | Private chat, or team topic (managers) | Silent mode: every bot message to the team chat arrives without a notification sound. In the topic the command is deleted and a confirmation shows for 15 seconds. |
+| `/speak` | Private chat, or team topic (managers) | Notifications back on (the default). Edits, prompts, hints and the board stay silent. |
+| `/vibecheck` | Private chat | Current settings: napping or not, silent or not, and the number of open team cases. |
+| `/case UZ-XXXX` | Private chat | Post a case card again: a team card in the team topic, a confidential card in the reviewer's own private chat. Works while napping too. |
+| `/help` | Both | In the private chat: the manager commands. In the topic: the commands usable there, for 30 seconds. |
 
-Hidden aliases keep working without appearing in the menu: `/pause`,
+Hidden aliases keep working without appearing in any menu: `/pause`,
 `/nap` and `/takeawalk` for `/takeanap`; `/resume` and `/gmvietnam` for
 `/wakeup`; `/quiet` and `/shh` for `/shutup`; `/loud` and `/megaphone` for
 `/speak`; `/cases` for `/whatsup`; `/settings` for `/vibecheck`; `/halp` for
-`/help`. `/case UZ-XXXX` still reposts a card, also while napping.
+`/help`.
 
-- While napping, team cards already posted are not edited either: a
-  manager acting on one gets "Saved. The card will update shortly.", and
-  the card shows the change after `/wakeup`.
-
+- In the team topic, `/takeanap`, `/wakeup`, `/vibecheck` and `/case` are
+  not available: the command is deleted and a manager gets "Use this in
+  your private chat with the bot." privately. `/shutup` and `/speak` from
+  anyone but a manager, and every command outside the topic, are ignored.
+- The open-cases board is one pinned bot message in the topic: "📋 Open
+  cases (N)", a line per open team case, and "Updated <date, time>". The
+  bot edits that same message when a team case is released, changes status
+  or closes, and posts a new one only when it was deleted. Its chat and
+  message id are stored in `bot_settings`. To move it, delete the board
+  message; the next change or `/whatsup` posts and pins a new one.
+- While napping, team cards already posted and the board are not edited: a
+  manager acting on a card gets "Saved. The card will update shortly.",
+  and the card and board show the change after `/wakeup`.
 - The settings are stored in the `bot_settings` table and survive a
   restart. The order of held items is kept in memory: after a restart
   during a nap they post by submission date.
-- If a manager has not pressed Start, `/whatsup`, `/vibecheck` and `/help`
-  leave a short note in the topic asking them to start the bot, deleted
-  after 15 seconds; `/takeanap`, `/wakeup`, `/shutup` and `/speak` take
-  effect and post nothing in the group (`manager_dm_failed` in the log).
-  `/case` gets the same note on failure, never its answer.
 - Implemented, Declined, Reply and Note on a team card answer the button
   with "Check your private chat with the bot" and ask for the text there.
   The answer updates the card in the topic. A manager who never started the
   bot gets an alert on the button: "Open @<bot username> and press Start
   first". Seen and In progress only edit the card.
-- In the team chat the bot ignores everything except managers' commands in
-  the topic and a manager's direct reply to a card, which gets the hint "Use
-  the buttons under the case to reply or add a note" in the private chat.
+- A manager's direct reply to a card in the topic gets the hint "Use the
+  buttons under the case to reply or add a note" in the private chat. The
+  bot ignores every other message in the team chat.
 - On any update from another group or channel (being added, a command, a
   button press on an old card, a message), the bot leaves at once without
   posting or handling it, and logs only `left_unknown_chat`.
+- Log events: `board_update_failed` (retried by the hourly batch),
+  `board_pin_failed`, `manager_dm_failed`, `team_message_failed`.
 
 `PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
 message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
@@ -279,15 +288,24 @@ Global instead", in `globalReviewers`).
 
 ### Commands and profile texts
 
-Nothing is set by hand in BotFather. At every start the bot reads its
-private-chat command menu (/new, /status, /privacy, /myid, /cancel), the
-manager command menu shown to the team chat's admins (/takeanap, /wakeup,
-/shutup, /speak, /whatsup, /vibecheck, /help), its short description and its
-description, and writes each one only when it differs from the text in
-`src/copy.ts`. The manager menu is visible to every admin of the team chat;
-only ids in `managers` get an answer. A failure is logged by name and code
-(`commands_sync_failed`, `team_commands_sync_failed`,
-`short_description_sync_failed`, `description_sync_failed`) and the bot
+Nothing is set by hand in BotFather. At every start the bot reads these
+command menus and writes each one only when it differs from `src/copy.ts`:
+
+- every private chat: /new, /status, /privacy, /myid, /cancel;
+- each manager's private chat, one menu per id in `managers`: /whatsup,
+  /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case, /help, then the
+  member commands;
+- the team chat, for everyone: /whatsup, /help;
+- the team chat, for its admins: /whatsup, /shutup, /speak, /help.
+
+The same holds for its short description and description. A menu only
+shows commands; only ids in `managers` get an answer. Telegram may refuse a
+manager's menu until that manager has pressed Start; a restart after they
+do sets it. A menu of an id removed from `managers` stays until it is cleared
+by hand (its commands no longer answer). A failure is logged by name and
+code, never with an id (`commands_sync_failed`, `group_commands_sync_failed`,
+`admin_commands_sync_failed`, `manager_commands_sync_failed`,
+`short_description_sync_failed`, `description_sync_failed`), and the bot
 starts anyway.
 
 ### Reviewer ids
@@ -415,8 +433,10 @@ Team chat or topic:
   nothing more there. In a previous chat, the first update the bot receives
   from it (a button press, a command) makes it leave that chat. The next time something happens on a case, the
   bot posts a fresh card in the new topic and sends the update there.
-- Managers can call up any case at once with `/case UZ-XXXX` in the new
-  topic.
+- Managers can call up any case at once with `/case UZ-XXXX` in their
+  private chat; the card is posted in the new topic.
+- The open-cases board is stored with its chat: after a move the next
+  change posts and pins a new board in the new topic.
 - Put the new chat id into the config and restart before adding the bot to
   the new group; a running bot leaves any group that is not the configured
   team chat, and leaves the old group on the next update it gets from

@@ -1,6 +1,6 @@
 import { Composer, type Api } from 'grammy';
 import { allowedActors, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { MAX_REVIEWER_TEXT, PROMPT_MARKER, reviewer } from '../copy';
+import { MAX_REVIEWER_TEXT, PROMPT_MARKER, reviewer, team } from '../copy';
 import { normalizeReference } from '../domain/keys';
 import { checkReviewerTransition, type ReviewerTargetStatus } from '../domain/status';
 import type { CaseRecord } from '../domain/types';
@@ -13,8 +13,6 @@ import { reviewerName } from './names';
 const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 /** Short hints in a reviewer chat are deleted after this long. */
 export const HINT_TTL_MS = 30 * 1000;
-/** A note in the team chat asking a manager to start the bot is deleted after this long. */
-export const START_NOTE_TTL_MS = 15 * 1000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID})$`);
 
@@ -77,11 +75,12 @@ function failureText(reason: ReviewerFailure): string {
 
 /**
  * Reviewer flow. Authorization is by allowlist and by place:
- * - a team-route case (IDEA, FEEDBACK): buttons and /case only in the team
- *   topic, by a user in `managers`;
- * - a sensitive or global case: only in the acting reviewer's own private
- *   chat with the bot, by a user in `sensitiveReviewers` or
- *   `globalReviewers`.
+ * - a team-route case (IDEA, FEEDBACK): buttons only in the team topic, by
+ *   a user in `managers`; /case from a manager's private chat reposts the
+ *   card in the topic;
+ * - a sensitive or global case: buttons and /case only in the acting
+ *   reviewer's own private chat with the bot, by a user in
+ *   `sensitiveReviewers` or `globalReviewers`.
  *
  * Nothing the bot says to one reviewer is posted in the team chat. Text
  * actions (Implemented, Declined, Reply, Note) ask for the text by forced
@@ -163,20 +162,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     } catch (error) {
       logError(logger, error, 'manager_dm_failed');
       await hint(ctx, text);
-    }
-  }
-
-  /**
-   * An answer to a manager's /case in the topic: sent to their private chat
-   * only. When that fails, the topic gets the note asking them to start the
-   * bot (deleted after START_NOTE_TTL_MS), never the answer itself.
-   */
-  async function managerAnswer(ctx: BotContext, text: string): Promise<void> {
-    try {
-      await selfDeleting(ctx.from!.id, text, HINT_TTL_MS);
-    } catch (error) {
-      logError(logger, error, 'manager_dm_failed');
-      await selfDeleting(routing.team.chatId, reviewer.startBotNote(ctx.me.username), START_NOTE_TTL_MS, routing.team.topicId);
     }
   }
 
@@ -300,26 +285,29 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await ctx.answerCallbackQuery({ text: record.routeKey === TEAM_ROUTE ? reviewer.checkPrivateChat : reviewer.promptSent });
   });
 
-  // /case UZ-XXXX reposts a card where the sender may act on it. In the
-  // team chat only a manager in the topic is answered, privately, and the
-  // command message is removed; in a private chat any other request gets
-  // the same answer, so it reveals nothing about the case. Other groups
-  // never get here: the bot leaves them (see team.ts).
-  composer.command('case', async (ctx) => {
-    const inTeamChat = ctx.chat.id === routing.team.chatId;
-    if (inTeamChat) {
-      if (!isManagerInTopic(ctx)) return;
-      await quietDelete(ctx.chat.id, ctx.msg.message_id);
-    }
-    const answer = (text: string) => (inTeamChat ? managerAnswer(ctx, text) : ctx.reply(text).then(() => undefined));
+  // /case UZ-XXXX, in a reviewer's private chat only (in the team topic
+  // team.ts points managers here; other groups are left). A sensitive or
+  // global case is reposted in that private chat; a team case is reposted
+  // in the team topic, where it may be acted on, for a manager. Any other
+  // request from a reviewer gets the same answer, so it reveals nothing
+  // about the case. Anyone who reviews nothing gets the member flow.
+  composer.chatType('private').command('case', async (ctx, next) => {
+    const from = ctx.from.id;
+    const reviews = [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(from);
+    if (!reviews) return next();
     const reference = normalizeReference(ctx.match);
-    if (!reference) return answer(reviewer.caseUsage);
+    if (!reference) return void (await ctx.reply(reviewer.caseUsage));
     const record = await cases.findByReference(reference);
-    if (!visible(record) || ctx.msg.sender_chat || !isAuthorized(ctx, record)) return answer(reviewer.caseNotHere);
-    const threadId = ctx.msg.is_topic_message ? (ctx.msg.message_thread_id ?? null) : null;
-    if (!(await delivery.repostCard(record.id, { chatId: ctx.chat.id, threadId }))) {
-      await answer(reviewer.caseNotHere);
+    if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
+      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
+      if (await delivery.repostCard(record.id, place)) {
+        await ctx.reply(team.caseReposted(record.reference));
+        return;
+      }
+    } else if (visible(record) && isAuthorized(ctx, record)) {
+      if (await delivery.repostCard(record.id, { chatId: ctx.chat.id, threadId: null })) return;
     }
+    await ctx.reply(reviewer.caseNotHere);
   });
 
   // In the team chat: a manager's text reply to a card or to an old prompt

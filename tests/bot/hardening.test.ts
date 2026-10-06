@@ -16,7 +16,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
-import { groupCallback, groupText, plainText, privateReply, privateText, user } from '../helpers/telegram';
+import { groupCallback, plainText, privateReply, privateText, user } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -647,7 +647,8 @@ describe('round 5: notices to card copies are durable per copy', () => {
   it('reposts a team card in the topic with its details', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await addDetail(result.key, 'Team detail.');
-    await h.send(groupText(reviewer, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    // From the manager's private chat; the card goes to the team topic.
+    await h.send(privateText(reviewer, `/case ${result.reference}`));
     const texts = h.tg.textsTo(CHATS.team);
     expect(texts.filter((t) => t.includes('Team detail.'))).toHaveLength(2);
     const last = teamMessages(h).at(-1)!;

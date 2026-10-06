@@ -182,7 +182,9 @@ describe('round 7: the menu and the hint', () => {
   it('sets the command menu and profile texts at startup, and skips them when unchanged', async () => {
     expect(await h.app.syncProfile()).toEqual({
       commands: true,
-      teamCommands: true,
+      groupCommands: true,
+      adminCommands: true,
+      managerMenus: 2,
       shortDescription: true,
       description: true,
     });
@@ -198,11 +200,17 @@ describe('round 7: the menu and the hint', () => {
     const before = h.tg.calls.length;
     expect(await h.app.syncProfile()).toEqual({
       commands: false,
-      teamCommands: false,
+      groupCommands: false,
+      adminCommands: false,
+      managerMenus: 0,
       shortDescription: false,
       description: false,
     });
+    // Five menus are read (private, team chat, team admins, two managers); none is written.
     expect(h.tg.calls.slice(before).map((c) => c.method).sort()).toEqual([
+      'getMyCommands',
+      'getMyCommands',
+      'getMyCommands',
       'getMyCommands',
       'getMyCommands',
       'getMyDescription',
@@ -213,7 +221,9 @@ describe('round 7: the menu and the hint', () => {
     h.tg.profile.description = 'Old text';
     expect(await h.app.syncProfile()).toEqual({
       commands: false,
-      teamCommands: false,
+      groupCommands: false,
+      adminCommands: false,
+      managerMenus: 0,
       shortDescription: false,
       description: true,
     });

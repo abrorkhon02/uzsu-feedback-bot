@@ -16,6 +16,8 @@ import {
   BOT_INFO,
   TelegramStub,
   buttonFor,
+  plainText,
+  type ApiCall,
   TEST_TOKEN,
   groupCallback,
   privateCallback,
@@ -117,6 +119,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
   const tg = new TelegramStub();
+  tg.background = isBoardCall;
   const sleeps: number[] = [];
   const app = createApp({
     token: TEST_TOKEN,
@@ -258,7 +261,24 @@ export async function act(h: Harness, who: User, action: string, caseId: string,
   await answerPrompt(h, who, text);
 }
 
-/** Messages the bot sent to the team chat (delivered, any topic). */
+/**
+ * A call that posts, edits or pins the open-cases board. The stub keeps
+ * these out of `calls`, so card tests see cards only; board tests read them
+ * with boardCalls().
+ */
+export function isBoardCall(call: ApiCall): boolean {
+  if (call.method === 'pinChatMessage') return true;
+  if (call.method !== 'sendMessage' && call.method !== 'editMessageText') return false;
+  const text = call.payload.text;
+  return typeof text === 'string' && plainText(text).startsWith('📋 Open cases');
+}
+
+/** Board calls, failed attempts included (each has `failed`). */
+export function boardCalls(h: Harness): ApiCall[] {
+  return h.tg.allCalls.filter(isBoardCall);
+}
+
+/** Messages the bot sent to the team chat (delivered, any topic; the board excluded). */
 export function teamMessages(h: Harness) {
   return h.tg.messagesTo(CHATS.team);
 }

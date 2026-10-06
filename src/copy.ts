@@ -168,19 +168,37 @@ export const memberCommands = [
 ];
 
 /**
- * Commands for managers in the team chat, as the menu shows them to the
- * chat's admins. Only the ids in `managers` may use them, and only in the
- * topic. Each also answers to hidden aliases that are not in the menu.
+ * Manager commands, as the menu in each manager's private chat shows them
+ * (followed there by the member commands). Only the ids in `managers` may
+ * use them. Each also answers to hidden aliases that are not in the menu.
  */
-export const teamCommands = [
+export const managerCommands = [
+  { command: 'whatsup', description: 'open cases' },
   { command: 'takeanap', description: 'pause posting new cases to the team topic' },
   { command: 'wakeup', description: 'resume, posting the held cases' },
-  { command: 'shutup', description: 'silent mode' },
+  { command: 'shutup', description: 'silent mode in the team chat' },
   { command: 'speak', description: 'notifications back on' },
-  { command: 'whatsup', description: 'open cases' },
   { command: 'vibecheck', description: 'current settings' },
+  { command: 'case', description: 'post a case card again: /case UZ-XXXX' },
   { command: 'help', description: 'list the commands' },
 ];
+
+/** The team chat's menu for every member of the chat. */
+export const groupCommands = [
+  { command: 'whatsup', description: 'refresh the pinned open-cases board' },
+  { command: 'help', description: 'list the commands' },
+];
+
+/** The team chat's menu for its admins (/shutup and /speak still need `managers`). */
+export const groupAdminCommands = [
+  { command: 'whatsup', description: 'refresh the pinned open-cases board' },
+  { command: 'shutup', description: 'silent mode in the team chat' },
+  { command: 'speak', description: 'notifications back on' },
+  { command: 'help', description: 'list the commands' },
+];
+
+/** Commands usable in the team topic; every other manager command belongs in the private chat. */
+export const groupCommandNames = ['whatsup', 'shutup', 'speak', 'help'];
 
 /** Hidden aliases of the manager commands, mapped to the menu names. */
 export const teamCommandAliases: Record<string, string> = {
@@ -200,7 +218,7 @@ export const teamCommandAliases: Record<string, string> = {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Answers to manager commands, sent to the manager's private chat. */
+/** Answers to manager commands, and the open-cases board in the team topic. */
 export const team = {
   paused: 'Taking a nap. New cases wait until /wakeup. Private-chat cases are not affected.',
   alreadyPaused: 'Already napping. Send /wakeup to post what is waiting.',
@@ -221,16 +239,29 @@ export const team = {
     `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusLabel[status]} | ${age}`,
   age: (days: number) => (days <= 0 ? 'today' : days === 1 ? '1 day' : `${days} days`),
   more: (n: number) => `and ${n} more`,
+  boardTitle: (n: number) => bold(`📋 Open cases (${n})`),
+  boardUpdated: (when: string) => `Updated ${when}`,
+  usePrivateChat: 'Use this in your private chat with the bot.',
+  caseReposted: (reference: string) => `Card ${code(reference)} posted again in the team topic.`,
   settings: (paused: boolean, quiet: boolean, open: number) =>
     `${bold('Vibe check')}\n` +
     `${field('Napping (new cases held)', paused ? 'yes' : 'no')}\n` +
     `${field('Silent mode (no sounds)', quiet ? 'yes' : 'no')}\n` +
     `${field('Open cases', String(open))}`,
+  /** /help in a manager's private chat. */
   help: () =>
     `${bold('Manager commands')}\n` +
-    'Send them in the team topic. The answers come here, in your private chat with the bot.\n\n' +
-    teamCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
-    '\n\nAlso: /case UZ-XXXX posts a case card again.',
+    'Send them here, in your private chat with the bot.\n\n' +
+    managerCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
+    '\n\nIn the team topic: /whatsup refreshes the pinned board, /shutup and /speak switch silent mode, /help lists these.',
+  /** /help in the team topic: only what works there. */
+  groupHelp: () =>
+    `${bold('Commands here')}\n` +
+    '/whatsup: refresh the pinned open-cases board\n' +
+    '/shutup: silent mode (managers)\n' +
+    '/speak: notifications back on (managers)\n' +
+    '/help: this list\n\n' +
+    'Managers use the other commands in their private chat with the bot.',
 };
 
 /** The bot's profile texts (plain text, set through the Bot API). */
@@ -387,9 +418,6 @@ export const reviewer = {
   checkPrivateChat: 'Check your private chat with the bot',
   /** Alert when the bot cannot write to a manager who never started it (plain text). */
   startBotFirst: (username: string) => `Open @${username} and press Start first`,
-  /** Short note in the team topic when a command answer could not reach the manager's private chat. */
-  startBotNote: (username: string) =>
-    `The bot could not answer in your private chat. Open @${esc(username)} and press Start, then send the command again.`,
   /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */
   cardBehind: 'Saved. The card will update shortly.',
   saved: 'Saved. The card shows it.',

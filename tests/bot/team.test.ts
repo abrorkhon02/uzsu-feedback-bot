@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { teamCommandAliases, teamCommands } from '../../src/copy';
+import { groupAdminCommands, groupCommands, managerCommands, memberCommands, teamCommandAliases } from '../../src/copy';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
   CHATS,
@@ -7,6 +7,7 @@ import {
   SENSITIVE,
   TEAM_TOPIC,
   act,
+  boardCalls,
   cardsTo,
   createHarness,
   press,
@@ -22,7 +23,7 @@ import { botMembership, groupText, plainText, privateText, scopeKey, user } from
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
 const { manager, manager2, secGen, outsider } = PEOPLE;
-const MENU = ['takeanap', 'wakeup', 'shutup', 'speak', 'whatsup', 'vibecheck', 'help'];
+const MANAGER_MENU = ['whatsup', 'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'help'];
 
 let h: Harness;
 beforeEach(async () => {
@@ -39,7 +40,12 @@ function command(who = manager, text: string, threadId: number | null = TEAM_TOP
   return h.send(groupText(who, CHATS.team, text, threadId === null ? {} : { threadId }));
 }
 
-/** Everything the bot sent to the team chat, as the reader sees it. */
+/** A command in a private chat with the bot. */
+function dm(who: typeof manager, text: string) {
+  return h.send(privateText(who, text));
+}
+
+/** Everything the bot sent to the team chat, as the reader sees it (the board excluded). */
 function teamTexts(): string[] {
   return h.tg.textsTo(CHATS.team);
 }
@@ -48,9 +54,8 @@ describe('round 9: /takeanap and /wakeup', () => {
   it('holds new team cards and notices, and posts them in order on /wakeup', async () => {
     const early = await submitCase(h, alice, idea('Before the nap.'));
     const teamBefore = teamMessages(h).length;
-    await command(manager, '/takeanap');
-    // The command is removed from the topic and confirmed privately.
-    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
+    await dm(manager, '/takeanap');
+    // Confirmed in the private chat; nothing in the topic.
     expect(h.tg.lastTextTo(manager.id)).toBe('Taking a nap. New cases wait until /wakeup. Private-chat cases are not affected.');
     expect(teamMessages(h)).toHaveLength(teamBefore);
 
@@ -67,7 +72,7 @@ describe('round 9: /takeanap and /wakeup', () => {
     expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(teamMessages(h)).toHaveLength(teamBefore);
 
-    await command(manager2, '/wakeup');
+    await dm(manager2, '/wakeup');
     // In the order they were held: the three cards, then the detail.
     const posted = teamTexts().slice(teamBefore);
     expect(posted.map((t) => /UZ-[0-9A-Z]{4}/.exec(t)?.[0])).toEqual([
@@ -84,17 +89,17 @@ describe('round 9: /takeanap and /wakeup', () => {
   });
 
   it('leaves a card that fails on /wakeup to the next batch', async () => {
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const held = await submitCase(h, alice, idea('Held.'));
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', CHATS.team);
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     expect(cardsTo(h, CHATS.team)).toEqual([]);
     expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
     expect(plainText(String(cardsTo(h, CHATS.team)[0]!.payload.text))).toContain(held.reference);
   });
 
   it('never holds confidential cases in private chats', async () => {
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Private.' });
     for (const r of SENSITIVE) expect(cardsTo(h, r.id)).toHaveLength(1);
     await act(h, secGen, 'note', result.caseId, 'Note while the team naps.');
@@ -103,16 +108,16 @@ describe('round 9: /takeanap and /wakeup', () => {
   });
 
   it('answers a repeated command plainly, and works through every alias', async () => {
-    await command(manager, '/takeanap');
-    await command(manager, '/pause');
+    await dm(manager, '/takeanap');
+    await dm(manager, '/pause');
     expect(h.tg.lastTextTo(manager.id)).toBe('Already napping. Send /wakeup to post what is waiting.');
-    await command(manager, '/gmvietnam');
+    await dm(manager, '/gmvietnam');
     expect(h.tg.lastTextTo(manager.id)).toBe('Awake. Nothing was waiting.');
-    await command(manager, '/resume');
+    await dm(manager, '/resume');
     expect(h.tg.lastTextTo(manager.id)).toBe('Already awake. Nothing is waiting.');
     for (const [alias, name] of Object.entries(teamCommandAliases)) {
       const before = h.tg.messagesTo(manager.id).length;
-      await command(manager, `/${alias}`);
+      await dm(manager, `/${alias}`);
       expect(h.tg.messagesTo(manager.id).length, `/${alias} answers like /${name}`).toBe(before + 1);
     }
     expect(teamMessages(h)).toEqual([]);
@@ -124,8 +129,15 @@ describe('round 9: /shutup and /speak', () => {
     const loud = await submitCase(h, alice, idea('Loud card.'));
     expect(cardsTo(h, CHATS.team)[0]!.payload.disable_notification).toBeUndefined();
 
+    // In the topic: the command is removed and a 15-second confirmation is posted, silently.
     await command(manager, '/shutup');
-    expect(h.tg.lastTextTo(manager.id)).toBe('Silent mode on: no notification sounds in the team chat.');
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
+    expect(teamMessages(h).at(-1)!.payload).toMatchObject({
+      text: 'Silent mode on: no notification sounds in the team chat.',
+      message_thread_id: TEAM_TOPIC,
+      disable_notification: true,
+    });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(15_000);
     await submitCase(h, alice, idea('Quiet card.'));
     expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(true);
     await h.send(privateText(alice, `/status ${loud.key}`));
@@ -133,7 +145,11 @@ describe('round 9: /shutup and /speak', () => {
     await h.send(privateText(alice, 'Quiet detail.'));
     expect(teamMessages(h).at(-1)!.payload.disable_notification).toBe(true);
 
-    await command(manager, '/speak');
+    // From the private chat it works the same, answered there.
+    await dm(manager, '/speak');
+    expect(h.tg.lastTextTo(manager.id)).toBe(
+      'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
+    );
     await submitCase(h, alice, idea('Loud again.'));
     expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
     // Edits never notify, and prompts and hints are always silent.
@@ -143,52 +159,80 @@ describe('round 9: /shutup and /speak', () => {
   });
 });
 
-describe('round 9: who may use the commands', () => {
-  it('ignores everyone but managers in the topic, without a word', async () => {
+describe('round 11: who may use which command where', () => {
+  it('ignores commands outside the topic, and /shutup or /speak from non-managers, without a word', async () => {
     for (const [who, threadId] of [
-      [outsider, TEAM_TOPIC],
-      [secGen, TEAM_TOPIC],
       [manager, null],
       [manager, TEAM_TOPIC + 1],
     ] as const) {
-      for (const name of [...MENU, 'pause']) {
-        const before = h.tg.calls.length;
+      for (const name of [...MANAGER_MENU, 'pause']) {
+        const before = h.tg.allCalls.length;
         await command(who, `/${name}`, threadId);
-        expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id]), `/${name} by ${who.first_name} in ${threadId}`).toEqual([]);
+        expect(h.tg.allCalls.slice(before), `/${name} in ${threadId}`).toEqual([]);
       }
     }
-    expect(await h.app.settings.isPaused()).toBe(false);
+    for (const who of [outsider, secGen]) {
+      for (const name of ['shutup', 'speak', 'shh', 'megaphone']) {
+        const before = h.tg.allCalls.length;
+        await command(who, `/${name}`);
+        expect(h.tg.allCalls.slice(before), `/${name} by ${who.first_name}`).toEqual([]);
+      }
+    }
+    expect(await h.app.settings.isQuiet()).toBe(false);
     // Plain chatter in the team chat gets no answer either.
-    const before = h.tg.calls.length;
+    const before = h.tg.allCalls.length;
     await command(outsider, 'hello everyone');
     await command(manager, 'just chatting');
-    expect(h.tg.calls.length).toBe(before);
+    expect(h.tg.allCalls.length).toBe(before);
   });
 
-  it('answers in the manager\'s private chat, and leaves a 15-second note in the topic when that fails', async () => {
-    for (const name of ['whatsup', 'vibecheck', 'help']) {
-      h.tg.failNext('sendMessage', 403, "Forbidden: bot can't initiate conversation with a user", manager.id);
-      const before = teamMessages(h).length;
+  it('removes private-chat commands from the topic, and points managers to the private chat', async () => {
+    for (const name of ['takeanap', 'wakeup', 'vibecheck', 'case UZ-ZZZZ', 'pause', 'nap', 'gmvietnam', 'settings']) {
+      const before = h.tg.calls.length;
       await command(manager, `/${name}`);
-      const note = teamMessages(h).slice(before);
-      expect(note).toHaveLength(1);
-      expect(plainText(String(note[0]!.payload.text))).toBe(
-        'The bot could not answer in your private chat. Open @feedback_test_bot and press Start, then send the command again.',
-      );
-      expect(note[0]!.payload).toMatchObject({ message_thread_id: TEAM_TOPIC, disable_notification: true });
-      expect(h.tg.scheduled.at(-1)!.ms).toBe(15_000);
+      expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id]), `/${name}`).toEqual([
+        ['deleteMessage', CHATS.team],
+        ['sendMessage', manager.id],
+      ]);
+      expect(h.tg.lastTextTo(manager.id)).toBe('Use this in your private chat with the bot.');
+      // Anyone else: the command is removed, nothing is said.
+      const otherBefore = h.tg.calls.length;
+      await command(outsider, `/${name}`);
+      expect(h.tg.calls.slice(otherBefore).map((c) => c.method), `/${name} by a member`).toEqual(['deleteMessage']);
     }
-    // The state commands still apply, but post nothing in the group.
-    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', manager.id);
-    const before = teamMessages(h).length;
-    await command(manager, '/takeanap');
-    expect(teamMessages(h)).toHaveLength(before);
-    expect(await h.app.settings.isPaused()).toBe(true);
-    expect(h.logs.join('')).not.toContain(String(manager.id));
+    expect(await h.app.settings.isPaused()).toBe(false);
+    expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('gives a non-manager the usual member answer for manager commands in a private chat', async () => {
+    for (const name of ['takeanap', 'wakeup', 'shutup', 'speak', 'whatsup', 'vibecheck', 'help', 'pause']) {
+      await dm(outsider, `/${name}`);
+      expect(h.tg.lastTextTo(outsider.id), `/${name}`).toBe(
+        'Use the menu below to send a new case or check one. You can also paste your access key here.',
+      );
+    }
+    expect(await h.app.settings.isPaused()).toBe(false);
+    expect(await h.app.settings.isQuiet()).toBe(false);
+  });
+
+  it('shows the commands usable in the topic with /help there, for 30 seconds', async () => {
+    await command(outsider, '/help');
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
+    const help = teamTexts().at(-1)!;
+    expect(help.split('\n')).toEqual([
+      'Commands here',
+      '/whatsup: refresh the pinned open-cases board',
+      '/shutup: silent mode (managers)',
+      '/speak: notifications back on (managers)',
+      '/help: this list',
+      '',
+      'Managers use the other commands in their private chat with the bot.',
+    ]);
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(30_000);
   });
 });
 
-describe('round 9: /whatsup, /vibecheck and /help', () => {
+describe('round 9: /whatsup, /vibecheck and /help in a manager\'s private chat', () => {
   it('lists open team cases only, without identity, privately, for two minutes', async () => {
     const named = await submitCase(h, alice, idea('Named idea.'));
     const anonymous = await submitCase(h, anon, { ...idea('Anonymous idea.'), anonymous: true });
@@ -199,7 +243,7 @@ describe('round 9: /whatsup, /vibecheck and /help', () => {
     h.now.value = new Date('2026-10-05T09:00:00.000Z');
     const teamBefore = teamMessages(h).length;
 
-    await command(manager, '/whatsup');
+    await dm(manager, '/whatsup');
     expect(teamMessages(h)).toHaveLength(teamBefore);
     const list = h.tg.lastTextTo(manager.id);
     expect(list.split('\n')).toEqual([
@@ -228,7 +272,7 @@ describe('round 9: /whatsup, /vibecheck and /help', () => {
       );
       await h.app.delivery.deliverCase(record);
     }
-    await command(manager, '/cases');
+    await dm(manager, '/cases');
     const lines = h.tg.lastTextTo(manager.id).split('\n');
     expect(lines[0]).toBe('Open cases (32)');
     expect(lines.filter((l) => /^UZ-/.test(l))).toHaveLength(30);
@@ -237,20 +281,20 @@ describe('round 9: /whatsup, /vibecheck and /help', () => {
 
   it('shows the settings and lists the commands', async () => {
     await submitCase(h, alice, idea('Open.'));
-    await command(manager, '/vibecheck');
+    await dm(manager, '/vibecheck');
     expect(h.tg.lastTextTo(manager.id)).toBe(
       'Vibe check\nNapping (new cases held): no\nSilent mode (no sounds): no\nOpen cases: 1',
     );
     expect(h.tg.scheduled.at(-1)!.ms).toBe(30_000);
-    await command(manager, '/takeanap');
-    await command(manager, '/shutup');
-    await command(manager, '/settings');
+    await dm(manager, '/takeanap');
+    await dm(manager, '/shutup');
+    await dm(manager, '/settings');
     expect(h.tg.lastTextTo(manager.id)).toContain('Napping (new cases held): yes\nSilent mode (no sounds): yes');
 
-    await command(manager, '/help');
+    await dm(manager, '/help');
     const help = h.tg.lastTextTo(manager.id);
-    for (const c of teamCommands) expect(help).toContain(`/${c.command}: ${c.description}`);
-    expect(help).toContain('/case UZ-XXXX');
+    for (const c of managerCommands) expect(help).toContain(`/${c.command}: ${c.description}`);
+    expect(help).toContain('/case: post a case card again: /case UZ-XXXX');
     expect(teamMessages(h).filter((m) => !String(m.payload.text).includes('UZ-'))).toEqual([]);
   });
 });
@@ -304,7 +348,7 @@ describe('round 9: unknown groups and channels', () => {
 
 describe('round 9: settings survive a restart', () => {
   it('reads the pause and silent settings back from the database', async () => {
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     await command(manager, '/shutup');
     // A new process: a new app and, for PostgreSQL, a new store instance on the same database.
     const restarted = await createHarness({ store: usingPrisma() ? new PrismaCaseStore(testPrisma()) : h.store });
@@ -313,23 +357,49 @@ describe('round 9: settings survive a restart', () => {
     expect(await h.app.settings.isQuiet()).toBe(true);
     await submitCase(h, alice, idea('After the restart.'));
     expect(teamMessages(h)).toEqual([]);
-    await command(manager, '/vibecheck');
+    await dm(manager, '/vibecheck');
     expect(h.tg.lastTextTo(manager.id)).toContain('Napping (new cases held): yes\nSilent mode (no sounds): yes');
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     expect(cardsTo(h, CHATS.team)[0]!.payload.disable_notification).toBe(true);
   });
 });
 
-describe('round 9: command menus', () => {
-  it('shows the manager commands to the team chat admins and the member commands in private chats', async () => {
+describe('round 11: command menus', () => {
+  it('sets the team chat, team admin, per-manager and private menus', async () => {
     await h.app.syncProfile();
     const scopes = h.tg.callsOf('setMyCommands').map((c) => scopeKey(c.payload.scope));
-    expect(scopes).toEqual(['all_private_chats', `chat_administrators:${CHATS.team}`]);
-    const managerMenu = h.tg.profile.commands[`chat_administrators:${CHATS.team}`]!;
-    expect(managerMenu.map((c) => c.command)).toEqual(MENU);
-    expect(managerMenu.find((c) => c.command === 'takeanap')!.description).toBe('pause posting new cases to the team topic');
-    for (const alias of Object.keys(teamCommandAliases)) expect(managerMenu.map((c) => c.command)).not.toContain(alias);
-    expect(h.tg.profile.commands.all_private_chats!.map((c) => c.command)).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
+    expect(scopes).toEqual([
+      'all_private_chats',
+      `chat:${CHATS.team}`,
+      `chat_administrators:${CHATS.team}`,
+      `chat:${manager.id}`,
+      `chat:${manager2.id}`,
+    ]);
+    const menu = (key: string) => h.tg.profile.commands[key]!.map((c) => c.command);
+    expect(menu('all_private_chats')).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
+    expect(menu(`chat:${CHATS.team}`)).toEqual(['whatsup', 'help']);
+    expect(menu(`chat_administrators:${CHATS.team}`)).toEqual(['whatsup', 'shutup', 'speak', 'help']);
+    for (const id of [manager.id, manager2.id]) {
+      expect(menu(`chat:${id}`)).toEqual([...MANAGER_MENU, 'new', 'status', 'privacy', 'myid', 'cancel']);
+    }
+    expect(h.tg.profile.commands[`chat:${manager.id}`]).toEqual([...managerCommands, ...memberCommands]);
+    expect(h.tg.profile.commands[`chat:${CHATS.team}`]).toEqual(groupCommands);
+    expect(h.tg.profile.commands[`chat_administrators:${CHATS.team}`]).toEqual(groupAdminCommands);
+    // No hidden alias appears in any menu.
+    for (const commands of Object.values(h.tg.profile.commands)) {
+      for (const alias of Object.keys(teamCommandAliases)) expect(commands.map((c) => c.command)).not.toContain(alias);
+    }
+  });
+
+  it('logs a failing manager menu by name only and syncs the rest', async () => {
+    h.tg.failNext('setMyCommands', 400, 'Bad Request: chat not found', undefined);
+    h.tg.profile.commands = {};
+    const result = await h.app.syncProfile();
+    expect(result.commands).toBe(false);
+    expect(result).toMatchObject({ groupCommands: true, adminCommands: true, managerMenus: 2 });
+    const logs = h.logs.join('');
+    expect(logs).toContain('commands_sync_failed');
+    for (const id of [manager.id, manager2.id, CHATS.team]) expect(logs).not.toContain(String(id));
   });
 });
 
@@ -348,9 +418,9 @@ describe('round 10: /wakeup handles team items only', () => {
     expect(cardsTo(h, blocked.id)).toEqual([]);
     expect((await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending)).toHaveLength(1);
 
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const before = h.tg.calls.length;
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     expect(h.tg.lastTextTo(manager.id)).toBe('Awake. Nothing was waiting.');
     // /wakeup sent nothing to the reviewer and left the copy to the batch.
     expect(h.tg.calls.slice(before).filter((c) => c.payload.chat_id === blocked.id)).toEqual([]);
@@ -364,7 +434,7 @@ describe('round 10: team card edits wait while napping', () => {
   it('leaves the team card behind until /wakeup, and keeps editing private-chat cards', async () => {
     const result = await submitCase(h, alice, idea('Edit later.'));
     const confidential = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Edit now.' });
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const teamEdits = () => h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team);
 
     await press(h, manager, 'seen', result.caseId);
@@ -381,23 +451,11 @@ describe('round 10: team card edits wait while napping', () => {
     expect(lastToast()).toBe('Status set to Seen.');
     expect(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === secGen.id)).toHaveLength(1);
 
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     expect(teamEdits()).toHaveLength(1);
     expect(plainText(String(teamEdits()[0]!.payload.text))).toContain('Status: Seen');
     expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
     expect(h.tg.lastTextTo(manager.id)).toBe('Awake. Nothing was waiting.');
-  });
-});
-
-describe('round 10: /case never answers in the topic', () => {
-  it('falls back to the start-bot note only when the private chat fails', async () => {
-    h.tg.failNext('sendMessage', 403, BLOCKED, manager.id);
-    await command(manager, '/case UZ-ZZZZ');
-    expect(teamTexts()).toEqual([
-      'The bot could not answer in your private chat. Open @feedback_test_bot and press Start, then send the command again.',
-    ]);
-    expect(h.tg.scheduled.at(-1)!.ms).toBe(15000);
-    expect(teamTexts().join('\n')).not.toContain('No case with that reference');
   });
 });
 
@@ -423,12 +481,12 @@ describe('round 10: flood control', () => {
   });
 
   it('stops /wakeup at the first failure, so a later case never overtakes an earlier one', async () => {
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const first = await submitCase(h, alice, idea('First held.'));
     const second = await submitCase(h, alice, idea('Second held.'));
     const third = await submitCase(h, alice, idea('Third held.'));
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', CHATS.team, 'Second held.');
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     const posted = () =>
       cardsTo(h, CHATS.team)
         .filter((c) => !c.failed)
@@ -476,7 +534,7 @@ describe('round 10: old groups', () => {
 
 describe('round 10: held order survives a prune that overlaps a new hold', () => {
   it('keeps a case held while the prune looks up pending deliveries', async () => {
-    await command(manager, '/takeanap');
+    await dm(manager, '/takeanap');
     const first = await submitCase(h, alice, idea('Held before the batch.'));
     let second: Awaited<ReturnType<typeof submitCase>> | undefined;
     const store = h.store;
@@ -494,8 +552,191 @@ describe('round 10: held order survives a prune that overlaps a new hold', () =>
     expect(calls).toBe(2);
     const third = await submitCase(h, alice, idea('Held after the batch.'));
 
-    await command(manager, '/wakeup');
+    await dm(manager, '/wakeup');
     const posted = teamTexts().map((t) => /UZ-[0-9A-Z]{4}/.exec(t)?.[0]);
     expect(posted).toEqual([first.reference, second!.reference, third.reference]);
+  });
+});
+
+describe('round 11: the open-cases board', () => {
+  const live = (method: string) => boardCalls(h).filter((c) => c.method === method && !c.failed);
+  const boardTexts = () =>
+    boardCalls(h)
+      .filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText') && !c.failed)
+      .map((c) => plainText(String(c.payload.text)));
+  const lastBoard = () => boardTexts().at(-1)!;
+  const IT = 'IT (website, apps, Verify)';
+
+  it('posts and pins one board silently, then edits that message on every change', async () => {
+    const first = await submitCase(h, alice, idea('First on the board.'));
+    expect(live('sendMessage')).toHaveLength(1);
+    const posted = live('sendMessage')[0]!;
+    expect(posted.payload).toMatchObject({ chat_id: CHATS.team, message_thread_id: TEAM_TOPIC, disable_notification: true });
+    expect(live('pinChatMessage').map((c) => c.payload)).toEqual([
+      { chat_id: CHATS.team, message_id: posted.messageId, disable_notification: true },
+    ]);
+    expect(await h.app.settings.board()).toEqual({ chatId: CHATS.team, messageId: posted.messageId });
+    expect(lastBoard().split('\n')).toEqual([
+      '📋 Open cases (1)',
+      `${first.reference} | Idea | ${IT} | Received | today`,
+      '',
+      'Updated 3 Oct 2026, 14:34',
+    ]);
+
+    const second = await submitCase(h, anon, { ...idea('Second on the board.'), anonymous: true });
+    await press(h, manager, 'seen', first.caseId);
+    await act(h, manager2, 'decl', second.caseId, 'Not now.');
+    const edits = live('editMessageText');
+    expect(edits).toHaveLength(3);
+    expect(edits.every((c) => c.payload.message_id === posted.messageId && c.payload.chat_id === CHATS.team)).toBe(true);
+    expect(lastBoard().split('\n').slice(0, 2)).toEqual([
+      '📋 Open cases (1)',
+      `${first.reference} | Idea | ${IT} | Seen | today`,
+    ]);
+    // A note changes nothing on the board, so the board is not edited.
+    await act(h, manager, 'note', first.caseId, 'Internal.');
+    expect(live('editMessageText')).toHaveLength(3);
+    // Never a second board while the stored one exists.
+    expect(live('sendMessage')).toHaveLength(1);
+    expect(teamMessages(h).map((m) => String(m.payload.text))).not.toContain(expect.stringContaining('Open cases'));
+  });
+
+  it('posts and pins a new board when the stored message is gone', async () => {
+    await submitCase(h, alice, idea('One.'));
+    const old = (await h.app.settings.board())!;
+    h.tg.failNext('editMessageText', 400, 'Bad Request: message to edit not found', CHATS.team, '📋 Open cases');
+    await submitCase(h, alice, idea('Two.'));
+    const sends = live('sendMessage');
+    expect(sends).toHaveLength(2);
+    const fresh = (await h.app.settings.board())!;
+    expect(fresh.messageId).toBe(sends[1]!.messageId);
+    expect(fresh.messageId).not.toBe(old.messageId);
+    expect(live('pinChatMessage').at(-1)!.payload).toEqual({
+      chat_id: CHATS.team,
+      message_id: fresh.messageId,
+      disable_notification: true,
+    });
+    expect(lastBoard()).toContain('📋 Open cases (2)');
+  });
+
+  it('retries a refused board edit in the hourly batch', async () => {
+    await submitCase(h, alice, idea('One.'));
+    h.tg.failNext('editMessageText', 502, 'Bad Gateway', CHATS.team, '📋 Open cases');
+    await submitCase(h, alice, idea('Two.'));
+    expect(lastBoard()).toContain('📋 Open cases (1)');
+    expect(h.logs.join('')).toContain('board_update_failed');
+    await h.app.runBatch();
+    expect(lastBoard()).toContain('📋 Open cases (2)');
+    expect(live('sendMessage')).toHaveLength(1);
+  });
+
+  it('refreshes and pins the board again on /whatsup from anyone in the topic, posting nothing new', async () => {
+    const result = await submitCase(h, alice, idea('Refresh me.'));
+    h.now.value = new Date('2026-10-05T16:04:00.000Z');
+    const before = h.tg.allCalls.length;
+    await command(outsider, '/whatsup');
+    const calls = h.tg.allCalls.slice(before);
+    expect(calls.map((c) => [c.method, c.payload.chat_id])).toEqual([
+      ['deleteMessage', CHATS.team],
+      ['editMessageText', CHATS.team],
+      ['pinChatMessage', CHATS.team],
+    ]);
+    expect(calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
+    expect(lastBoard().split('\n')).toEqual([
+      '📋 Open cases (1)',
+      `${result.reference} | Idea | ${IT} | Received | 2 days`,
+      '',
+      'Updated 5 Oct 2026, 18:04',
+    ]);
+    // The alias works the same.
+    const aliasBefore = h.tg.allCalls.length;
+    await command(manager, '/cases');
+    expect(h.tg.allCalls.slice(aliasBefore).map((c) => c.method)).toEqual(['deleteMessage', 'editMessageText', 'pinChatMessage']);
+  });
+
+  it('posts the list once for 2 minutes when the board cannot be pinned', async () => {
+    await submitCase(h, alice, idea('Unpinned.'));
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to manage pinned messages in the chat');
+    const stored = await h.app.settings.board();
+    await command(outsider, '/whatsup');
+    const sends = live('sendMessage');
+    expect(sends).toHaveLength(2);
+    expect(sends[1]!.payload).toMatchObject({ chat_id: CHATS.team, message_thread_id: TEAM_TOPIC, disable_notification: true });
+    expect(plainText(String(sends[1]!.payload.text))).toContain('📋 Open cases (1)');
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(120_000);
+    // The list is not the board: the stored board stays.
+    expect(await h.app.settings.board()).toEqual(stored);
+    expect(h.logs.join('')).toContain('board_pin_failed');
+  });
+
+  it('lists open team cases only: never a confidential case, never a submitter', async () => {
+    const named = await submitCase(h, alice, idea('Named.'));
+    const anonymous = await submitCase(h, anon, { ...idea('Anonymous.'), anonymous: true });
+    const confidential = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: true, body: 'Secret.' });
+    const global = await submitCase(h, anon, { type: 'COMPLIANCE', route: 'global', anonymous: false, body: 'Global.' });
+    // Rendered again after the confidential cases exist.
+    await command(outsider, '/whatsup');
+    expect(live('editMessageText').length).toBeGreaterThan(0);
+    const all = boardTexts().join('\n');
+    expect(lastBoard()).toContain('📋 Open cases (2)');
+    expect(lastBoard()).toContain(named.reference);
+    expect(lastBoard()).toContain(anonymous.reference);
+    for (const absent of [
+      confidential.reference,
+      global.reference,
+      'Secret.',
+      'Global.',
+      'Alice',
+      'alice_member',
+      'Hidden',
+      'hidden_member',
+      String(alice.id),
+      String(anon.id),
+    ]) {
+      expect(all).not.toContain(absent);
+    }
+  });
+
+  it('holds board updates while napping and applies them on /wakeup', async () => {
+    const first = await submitCase(h, alice, idea('Before the nap.'));
+    await dm(manager, '/takeanap');
+    const editsBefore = live('editMessageText').length;
+    const held = await submitCase(h, anon, { ...idea('During the nap.'), anonymous: true });
+    await press(h, manager, 'seen', first.caseId);
+    expect(live('editMessageText')).toHaveLength(editsBefore);
+    // /whatsup in the topic does not show it either.
+    const before = h.tg.allCalls.length;
+    await command(outsider, '/whatsup');
+    expect(h.tg.allCalls.slice(before).map((c) => c.method)).toEqual(['deleteMessage']);
+    await h.app.runBatch();
+    expect(live('editMessageText')).toHaveLength(editsBefore);
+    expect(lastBoard()).not.toContain(held.reference);
+
+    await dm(manager, '/wakeup');
+    // Same day: ordered by reference, never by submission time.
+    const lines = lastBoard().split('\n');
+    expect(lines[0]).toBe('📋 Open cases (2)');
+    expect(lines.slice(1, 3).sort()).toEqual(
+      [`${first.reference} | Idea | ${IT} | Seen | today`, `${held.reference} | Idea | ${IT} | Received | today`].sort(),
+    );
+    // The board follows the held card, never the other way round.
+    const order = h.tg.allCalls.filter((c) => !c.failed);
+    const heldCard = order.findIndex(
+      (c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.team && plainText(String(c.payload.text)).includes('During the nap.'),
+    );
+    const boardEdit = order.findIndex((c, i) => i > heldCard && c.method === 'editMessageText' && plainText(String(c.payload.text)).startsWith('📋'));
+    expect(heldCard).toBeGreaterThan(-1);
+    expect(boardEdit).toBeGreaterThan(heldCard);
+    expect(live('sendMessage')).toHaveLength(1);
+  });
+
+  it('keeps editing the same board after a restart', async () => {
+    await submitCase(h, alice, idea('Before the restart.'));
+    const stored = (await h.app.settings.board())!;
+    h = await createHarness({ store: usingPrisma() ? new PrismaCaseStore(testPrisma()) : h.store });
+    await submitCase(h, alice, idea('After the restart.'));
+    expect(live('sendMessage')).toEqual([]);
+    expect(live('editMessageText').map((c) => c.payload.message_id)).toEqual([stored.messageId]);
+    expect(lastBoard()).toContain('📋 Open cases (2)');
   });
 });

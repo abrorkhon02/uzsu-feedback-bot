@@ -417,8 +417,9 @@ describe('reviewer authorization', () => {
         senderChat: true,
       }),
     );
+    // A private-chat command is only removed from the topic.
     await h.send(groupText(user(1087968824, 'Group'), CHATS.team, '/nap', { threadId: TEAM_TOPIC, senderChat: true }));
-    expect(h.tg.calls.length).toBe(before);
+    expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['deleteMessage', CHATS.team]]);
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
   });
 
@@ -466,10 +467,12 @@ describe('push to named submitters only', () => {
 });
 
 describe('/case', () => {
-  it('reposts a team card in the team topic and points the copy at it', async () => {
+  it('reposts a team card in the team topic from a manager\'s private chat and points the copy at it', async () => {
     const result = await namedIdea();
-    await h.send(groupText(manager, CHATS.team, `/case ${result.reference.toLowerCase()}`, { threadId: TEAM_TOPIC }));
+    await h.send(privateText(manager, `/case ${result.reference.toLowerCase()}`));
+    expect(h.tg.lastTextTo(manager.id)).toBe(`Card ${result.reference} posted again in the team topic.`);
     const reposted = teamMessages(h).at(-1)!;
+    expect(teamMessages(h)).toHaveLength(2);
     expect(String(reposted.payload.text)).toContain(result.reference);
     expect(reposted.payload.message_thread_id).toBe(TEAM_TOPIC);
     const [copy] = await h.store.listCards(result.caseId);
@@ -484,10 +487,10 @@ describe('/case', () => {
     const copy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === deputy.id)!;
     expect(copy.messageId).toBe(reposted.messageId);
 
-    // In the team chat a non-manager is ignored.
+    // In the team topic /case is not available: the command is only removed.
     const before = h.tg.calls.length;
     await h.send(groupText(deputy, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
-    expect(h.tg.calls.length).toBe(before);
+    expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['deleteMessage', CHATS.team]]);
     expect(teamMessages(h)).toEqual([]);
   });
 
@@ -500,16 +503,23 @@ describe('/case', () => {
     expect(h.tg.calls.slice(otherBefore).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.other]]);
     await h.send(privateText(manager, `/case ${person.reference}`));
     expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
-    // In the team topic a manager gets the answer privately, and the command is removed.
-    const teamBefore = teamMessages(h).length;
-    await h.send(groupText(manager, CHATS.team, '/case UZ-ZZZZ', { threadId: TEAM_TOPIC }));
+    await h.send(privateText(manager, '/case UZ-ZZZZ'));
     expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
+    // In the team topic the command is removed, and a manager is pointed to the private chat.
+    const teamBefore = teamMessages(h).length;
+    await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    expect(h.tg.lastTextTo(manager.id)).toBe('Use this in your private chat with the bot.');
     expect(teamMessages(h)).toHaveLength(teamBefore);
     expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
-    // Anyone else in the team chat gets nothing at all.
+    // Anyone else in the team chat: the command is removed, nothing is said.
     const before = h.tg.calls.length;
     await h.send(groupText(outsider, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
-    expect(h.tg.calls.length).toBe(before);
+    expect(h.tg.calls.slice(before).map((c) => c.method)).toEqual(['deleteMessage']);
+    // Someone who reviews nothing gets the member flow's usual answer in a private chat.
+    await h.send(privateText(outsider, `/case ${result.reference}`));
+    expect(h.tg.lastTextTo(outsider.id)).toBe(
+      'Use the menu below to send a new case or check one. You can also paste your access key here.',
+    );
   });
 
   it('does not reveal a case whose first delivery failed until the retry releases it', async () => {
@@ -518,7 +528,7 @@ describe('/case', () => {
       { type: 'IDEA', department: 'IT', region: null, sentiment: null, body: 'Pending case.', solution: 'Wait.', routeKey: 'team' },
       null,
     );
-    await h.send(groupText(manager, CHATS.team, `/case ${record.reference}`, { threadId: TEAM_TOPIC }));
+    await h.send(privateText(manager, `/case ${record.reference}`));
     expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
     expect(teamMessages(h)).toEqual([]);
     expect(await h.app.runBatch()).toMatchObject({ cards: 1 });

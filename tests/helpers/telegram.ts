@@ -105,7 +105,16 @@ function replyKeyboard(markup: unknown): string[] | null {
 }
 
 export class TelegramStub {
+  /** Every call except background ones, in order. */
   readonly calls: ApiCall[] = [];
+  /** Every call, background ones included, in order. */
+  readonly allCalls: ApiCall[] = [];
+  /**
+   * Calls kept out of `calls` and its query helpers. The harness sets it to
+   * the open-cases board, so card tests see cards only; board tests read
+   * `allCalls`.
+   */
+  background: (call: ApiCall) => boolean = () => false;
   origin: number | null = null;
   private nextMessageId = 1000;
   /** Messages by "<chatId>:<messageId>", as the chat currently shows them. */
@@ -185,7 +194,8 @@ export class TelegramStub {
       await gate.released;
     }
     const call: ApiCall = { method, payload: plain, origin: this.origin, failed: false };
-    this.calls.push(call);
+    this.allCalls.push(call);
+    if (!this.background(call)) this.calls.push(call);
     const rows = (plain.reply_markup as { inline_keyboard?: unknown[][] } | undefined)?.inline_keyboard;
     if (rows?.some((row) => row.length === 0)) this.markupErrors.push(`${method}: empty keyboard row`);
     if ((method === 'sendMessage' || method === 'editMessageText') && typeof plain.text === 'string') {
@@ -353,6 +363,7 @@ export class TelegramStub {
 
   reset(): void {
     this.calls.length = 0;
+    this.allCalls.length = 0;
   }
 
   /** Calls of one method, failed attempts excluded. */

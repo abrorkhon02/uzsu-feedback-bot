@@ -10,6 +10,7 @@ import { realSchedule, reviewerFlow, type Schedule } from './bot/reviewer';
 import { syncProfile, type ProfileSyncResult } from './bot/profile';
 import { teamComposer } from './bot/team';
 import { Settings } from './services/settings';
+import { Board } from './services/board';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, type Sleep } from './text';
@@ -55,6 +56,8 @@ export interface App {
   /** Sets the command menus and profile texts where they differ. */
   syncProfile: () => Promise<ProfileSyncResult>;
   settings: Settings;
+  /** The pinned open-cases board in the team topic. */
+  board: Board;
 }
 
 /** Methods whose text is sent in HTML parse mode. */
@@ -102,7 +105,8 @@ export function createApp(options: AppOptions): App {
     }
     return prev(method, payload, signal);
   });
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings);
+  const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
+  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board);
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -117,6 +121,7 @@ export function createApp(options: AppOptions): App {
       cases,
       delivery,
       settings,
+      board,
       logger: options.logger,
       api: bot.api,
       now,
@@ -162,7 +167,8 @@ export function createApp(options: AppOptions): App {
     reportPendingDms: () => delivery.reportPendingDms(),
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),
-    syncProfile: () => syncProfile(bot.api, options.logger, options.routing.team.chatId),
+    syncProfile: () => syncProfile(bot.api, options.logger, options.routing),
     settings,
+    board,
   };
 }

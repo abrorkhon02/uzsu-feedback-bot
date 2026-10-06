@@ -6,6 +6,7 @@ import {
   SENSITIVE,
   TEAM_TOPIC,
   act,
+  boardCalls,
   cardsTo,
   createHarness,
   press,
@@ -98,12 +99,12 @@ afterAll(async () => {
 
 /** Every API call aimed at the probe's chat that the probe did not cause. */
 function unpromptedCallsToProbe() {
-  return h.tg.calls.filter((c) => c.payload.chat_id === PROBE_ID && c.origin !== PROBE_ID);
+  return h.tg.allCalls.filter((c) => c.payload.chat_id === PROBE_ID && c.origin !== PROBE_ID);
 }
 
-/** Every API call aimed at the team chat that mentions a case reference. */
+/** Every API call aimed at the team chat that mentions a case reference (the board included). */
 function teamCallsMentioning(reference: string) {
-  return h.tg.calls.filter((c) => c.payload.chat_id === CHATS.team && JSON.stringify(c.payload).includes(reference));
+  return h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team && JSON.stringify(c.payload).includes(reference));
 }
 
 async function withdraw(key: string): Promise<void> {
@@ -350,6 +351,18 @@ describe('anonymity guarantee', () => {
     expect((await scanDatabase(prisma)).hits).toEqual([]);
     expect(unpromptedCallsToProbe()).toEqual([]);
 
+    // The open-cases board: posted, pinned and edited, it lists the
+    // anonymous team case and never the submitter or a confidential case.
+    const board = boardCalls(h).filter((c) => !c.failed && typeof c.payload.text === 'string');
+    expect(board.length).toBeGreaterThan(1);
+    expect(boardCalls(h).some((c) => c.method === 'pinChatMessage')).toBe(true);
+    expect(board.some((c) => String(c.payload.text).includes(caseA.reference))).toBe(true);
+    for (const call of board) {
+      const text = JSON.stringify(call.payload);
+      for (const needle of NEEDLES) expect(text).not.toContain(needle);
+      for (const ref of [caseB.reference, caseD.reference]) expect(text).not.toContain(ref);
+    }
+
     // Log scan: everything the logger emitted during the test.
     const logs = h.logs.join('');
     for (const marker of ['batch retried', '"name":"GrammyError","code":400', 'push_failed', 'retention run']) {
@@ -406,8 +419,12 @@ describe('anonymity guarantee', () => {
       expect(texts).toContain(result.reference);
       for (const needle of NEEDLES) expect(texts).not.toContain(needle);
     }
-    // In the team topic the manager's command is answered in their private chat.
+    // In the team topic /case is not available: the manager is pointed to the private chat,
+    // and there a confidential case gets the uniform answer.
+    expect(h.tg.lastTextTo(reviewer.id)).toBe('Use this in your private chat with the bot.');
+    await h.send(privateText(reviewer, `/case ${result.reference}`));
     expect(h.tg.lastTextTo(reviewer.id)).toBe('No case with that reference is available here.');
+    for (const needle of NEEDLES) expect(h.tg.textsTo(reviewer.id).join('\n')).not.toContain(needle);
     expect(h.tg.textsTo(CHATS.team)).toEqual([]);
     expect(teamCallsMentioning(result.reference)).toEqual([]);
     expect(teamCallsMentioning('Receipts are missing')).toEqual([]);

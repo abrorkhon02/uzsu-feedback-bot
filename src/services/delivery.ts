@@ -8,6 +8,7 @@ import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewC
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from './caseService';
+import type { Board } from './board';
 import type { Settings } from './settings';
 import { renderCard } from './card';
 
@@ -99,7 +100,13 @@ export class Delivery {
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
     private readonly settings?: Settings,
+    private readonly board?: Board,
   ) {}
+
+  /** The open-cases board follows every change to a team case. */
+  private async boardChanged(routeKey: string | null): Promise<void> {
+    if (routeKey === TEAM_ROUTE) await this.board?.update();
+  }
 
   /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
   onCardRefreshed(listener: CardRefreshedListener): void {
@@ -313,6 +320,7 @@ export class Delivery {
     const copies = this.desiredCopies(record).map((c) => ({ ...c, id: newId() }));
     const released = await this.cases.store.releaseCase(record.id, copies);
     await this.syncCards(record.id);
+    await this.boardChanged(record.routeKey);
     return released;
   }
 
@@ -386,13 +394,15 @@ export class Delivery {
   /**
    * Shows the current state on every copy, sending anything pending too.
    * Every delivered copy is first marked as behind, so a refused edit is
-   * retried by the hourly batch. Returns the chats whose copy is still
-   * behind.
+   * retried by the hourly batch. For a team case the open-cases board
+   * follows. Returns the chats whose copy is still behind.
    */
-  refreshCards(caseId: string): Promise<RefreshResult> {
-    return this.withCards(
+  async refreshCards(caseId: string): Promise<RefreshResult> {
+    let routeKey: string | null = null;
+    const result = await this.withCards(
       caseId,
       async (record) => {
+        routeKey = record.routeKey;
         const events = await this.cases.listEvents(caseId);
         const copies = await this.reconcile(record);
         await this.cases.store.markRefreshPending(caseId);
@@ -402,6 +412,8 @@ export class Delivery {
       },
       { failedChatIds: [] },
     );
+    await this.boardChanged(routeKey);
+    return result;
   }
 
   /**
@@ -643,6 +655,7 @@ export class Delivery {
       }
     }
     await this.pruneHeld();
+    if (this.board?.isPending) await this.board.update();
     return result;
   }
 
@@ -710,6 +723,8 @@ export class Delivery {
     }
 
     await this.pruneHeld();
+    // A board update that was refused, or held while napping.
+    if (this.board?.isPending) await this.board.update();
 
     const pushCaseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
     for (const caseId of pushCaseIds) {
