@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { Api } from 'grammy';
 import { ConfigError, loadRouting, parseEnv, type RoutingConfig } from './config';
-import { groupAdminCommands, groupCommands, managerCommands, memberCommands } from './copy';
+import { privateMenus } from './bot/profile';
+import { groupAdminCommands, groupCommands, memberCommands } from './copy';
 
 // Read-only check to run on the server after a deploy and restart:
 //
@@ -202,15 +203,18 @@ export interface ExpectedMenu {
 
 export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
   const teamChat = routing.team.chatId;
+  const personal = privateMenus(routing);
+  const count = (role: string) => personal.filter((m) => m.role === role).length;
+  const seen = { manager: 0, reviewer: 0 };
   return [
     { label: 'private chats', scope: { type: 'all_private_chats' }, commands: memberCommands },
     { label: 'team chat', scope: { type: 'chat', chat_id: teamChat }, commands: groupCommands },
     { label: 'team chat administrators', scope: { type: 'chat_administrators', chat_id: teamChat }, commands: groupAdminCommands },
-    ...routing.managers.map((id, index): ExpectedMenu => ({
-      label: `manager ${index + 1} of ${routing.managers.length}`,
-      // A manager's private chat id is their user id.
-      scope: { type: 'chat', chat_id: id },
-      commands: [...managerCommands, ...memberCommands],
+    // The same per-person menus syncProfile writes; a private chat id is its user's id.
+    ...personal.map((menu): ExpectedMenu => ({
+      label: `${menu.role} ${(seen[menu.role] += 1)} of ${count(menu.role)}`,
+      scope: { type: 'chat', chat_id: menu.chatId },
+      commands: menu.commands,
     })),
   ];
 }

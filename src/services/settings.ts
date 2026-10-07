@@ -1,8 +1,12 @@
 import type { CaseStore } from '../store/types';
 
-const PAUSED = 'team_paused';
-const QUIET = 'team_quiet';
+/** Before switches were kept per chat, these keys held the team chat's switches. */
+const LEGACY_TEAM_PAUSED = 'team_paused';
+const LEGACY_TEAM_QUIET = 'team_quiet';
 const BOARD = 'team_board';
+
+const pausedKey = (chatId: number) => `paused:${chatId}`;
+const quietKey = (chatId: number) => `quiet:${chatId}`;
 
 /** Where the open-cases board lives: its chat and message. */
 export interface BoardMessage {
@@ -11,15 +15,23 @@ export interface BoardMessage {
 }
 
 /**
- * Bot-wide settings that managers change, and the open-cases board's
- * message. Stored in the bot_settings table, so they survive a restart;
- * read once per process and then served from memory, since this process is
- * the only writer.
+ * The per-chat switches (nap and silent mode) and the open-cases board's
+ * message. Each switch is kept per chat: the team chat is one chat, and
+ * each reviewer's private chat with the bot is its own. Stored in the
+ * bot_settings table, so they survive a restart; read once per process and
+ * then served from memory, since this process is the only writer.
+ *
+ * The team chat's switches were once stored under `team_paused` and
+ * `team_quiet`. Those rows are read as the team chat's value for as long as
+ * the per-chat key has never been written, so the state carries over.
  */
 export class Settings {
   private readonly cache = new Map<string, string | null>();
 
-  constructor(private readonly store: CaseStore) {}
+  constructor(
+    private readonly store: CaseStore,
+    private readonly teamChatId: number,
+  ) {}
 
   private async read(key: string): Promise<string | null> {
     if (!this.cache.has(key)) this.cache.set(key, await this.store.getSetting(key));
@@ -31,22 +43,30 @@ export class Settings {
     this.cache.set(key, value);
   }
 
-  /** While paused, new team cards and team notices are held. */
-  async isPaused(): Promise<boolean> {
-    return (await this.read(PAUSED)) === 'true';
+  /** A switch of one chat; the team chat falls back to its legacy key. */
+  private async flag(key: string, chatId: number, legacyTeamKey: string): Promise<boolean> {
+    const value = await this.read(key);
+    if (value !== null) return value === 'true';
+    if (chatId !== this.teamChatId) return false;
+    return (await this.read(legacyTeamKey)) === 'true';
   }
 
-  setPaused(paused: boolean): Promise<void> {
-    return this.write(PAUSED, String(paused));
+  /** While a chat naps, new cards and notices to that chat are held. */
+  isPaused(chatId: number): Promise<boolean> {
+    return this.flag(pausedKey(chatId), chatId, LEGACY_TEAM_PAUSED);
   }
 
-  /** While quiet, every bot message in the team chat is sent without a notification. */
-  async isQuiet(): Promise<boolean> {
-    return (await this.read(QUIET)) === 'true';
+  setPaused(chatId: number, paused: boolean): Promise<void> {
+    return this.write(pausedKey(chatId), String(paused));
   }
 
-  setQuiet(quiet: boolean): Promise<void> {
-    return this.write(QUIET, String(quiet));
+  /** While a chat is quiet, every bot message to it is sent without a notification. */
+  isQuiet(chatId: number): Promise<boolean> {
+    return this.flag(quietKey(chatId), chatId, LEGACY_TEAM_QUIET);
+  }
+
+  setQuiet(chatId: number, quiet: boolean): Promise<void> {
+    return this.write(quietKey(chatId), String(quiet));
   }
 
   /** The board message, or null when none was posted (or the value is unreadable). */

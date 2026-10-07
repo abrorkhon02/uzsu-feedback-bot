@@ -93,8 +93,19 @@ describe('command menus', () => {
       'team chat administrators',
       'manager 1 of 2',
       'manager 2 of 2',
+      'reviewer 1 of 3',
+      'reviewer 2 of 3',
+      'reviewer 3 of 3',
     ]);
     for (const m of menus) expect(m.label).not.toMatch(/\d{5,}/);
+    // Sensitive and global reviewers who are not managers: the switches, then the member commands, once each.
+    const reviewerIds = [...new Set([...ROUTING.sensitiveReviewers, ...ROUTING.globalReviewers])];
+    expect(menus.slice(5).map((m) => m.scope)).toEqual(reviewerIds.map((id) => ({ type: 'chat', chat_id: id })));
+    for (const m of menus.slice(5)) {
+      expect(m.commands.map((c) => c.command)).toEqual([
+        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'new', 'status', 'privacy', 'myid', 'cancel',
+      ]);
+    }
   });
 
   it('passes right after syncProfile, and fails for a changed, missing or unreadable menu', async () => {
@@ -104,11 +115,12 @@ describe('command menus', () => {
     await syncProfile(api, createLogger('silent'), ROUTING);
 
     const results = await checkMenus(api, ROUTING, []);
-    expect(results.map((r) => r.ok)).toEqual([true, true, true, true, true]);
+    expect(results.map((r) => r.ok)).toEqual([true, true, true, true, true, true, true, true]);
     expect(results[0]!.detail).toBe(`${memberCommands.length} commands`);
 
     tg.profile.commands[`chat:${ROUTING.managers[0]}`] = tg.profile.commands[`chat:${ROUTING.managers[0]}`]!.slice(1);
     tg.profile.commands[`chat:${ROUTING.team.chatId}`] = [];
+    tg.profile.commands[`chat:${ROUTING.sensitiveReviewers[1]}`] = tg.profile.commands[`chat:${ROUTING.sensitiveReviewers[1]}`]!.slice(0, -1);
     tg.profile.commands[scopeKey({ type: 'all_private_chats' })]![0]!.description = 'Something else';
     const broken = await checkMenus(api, ROUTING, []);
     expect(broken.map((r) => [r.name, r.ok])).toEqual([
@@ -117,7 +129,11 @@ describe('command menus', () => {
       ['command menu: team chat administrators', true],
       ['command menu: manager 1 of 2', false],
       ['command menu: manager 2 of 2', true],
+      ['command menu: reviewer 1 of 3', true],
+      ['command menu: reviewer 2 of 3', false],
+      ['command menu: reviewer 3 of 3', true],
     ]);
+    expect(broken[6]!.detail).toBe('missing /cancel');
     expect(broken[1]!.detail).toBe('no menu is set');
     expect(broken[3]!.detail).toBe('missing /whatsup');
 
@@ -221,9 +237,12 @@ describe('runSmoke', () => {
       'PASS team topic id: set',
       'PASS command menu: private chats: 5 commands',
       'PASS command menu: team chat: 2 commands',
-      'PASS command menu: team chat administrators: 4 commands',
+      'PASS command menu: team chat administrators: 7 commands',
       'PASS command menu: manager 1 of 2: 13 commands',
       'PASS command menu: manager 2 of 2: 13 commands',
+      'PASS command menu: reviewer 1 of 3: 10 commands',
+      'PASS command menu: reviewer 2 of 3: 10 commands',
+      'PASS command menu: reviewer 3 of 3: 10 commands',
       'PASS database reachable: answered',
       'PASS database migrations: 3 applied, none pending',
     ]);
@@ -252,6 +271,7 @@ describe('runSmoke', () => {
       `menu chat:${ROUTING.team.chatId}`,
       `menu chat_administrators:${ROUTING.team.chatId}`,
       ...ROUTING.managers.map((id) => `menu chat:${id}`),
+      ...[...new Set([...ROUTING.sensitiveReviewers, ...ROUTING.globalReviewers])].map((id) => `menu chat:${id}`),
     ]);
   });
 
@@ -267,7 +287,7 @@ describe('runSmoke', () => {
     expect(lines[0]).toMatch(/^FAIL getMe: Error: Network request failed/);
     expect(lines[1]).toBe('FAIL bot rights in the team chat: skipped, getMe failed');
     expect(lines[2]).toBe('PASS team topic id: set');
-    expect(lines.filter((l) => l.startsWith('PASS command menu'))).toHaveLength(5);
+    expect(lines.filter((l) => l.startsWith('PASS command menu'))).toHaveLength(8);
     expect(lines.at(-2)).toMatch(/^FAIL database reachable: Error: Can't reach database server/);
     expect(lines.at(-1)).toBe('FAIL database migrations: skipped, database not reachable');
     const output = lines.join('\n');

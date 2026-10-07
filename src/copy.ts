@@ -168,20 +168,38 @@ export const memberCommands = [
 ];
 
 /**
+ * The per-chat switches. Each acts on the chat it is sent in: in the team
+ * topic (managers only) on the team chat, in a private chat on that chat
+ * alone (managers, sensitive reviewers and global reviewers).
+ */
+export const switchCommands = [
+  { command: 'takeanap', description: 'hold new cases and updates in this chat' },
+  { command: 'wakeup', description: 'post what this chat held' },
+  { command: 'shutup', description: 'silent mode in this chat' },
+  { command: 'speak', description: 'notifications back on in this chat' },
+  { command: 'vibecheck', description: 'settings of this chat' },
+];
+
+/** The switch command names, as typed (aliases map onto them). */
+export const switchCommandNames = switchCommands.map((c) => c.command);
+
+/**
  * Manager commands, as the menu in each manager's private chat shows them
  * (followed there by the member commands). Only the ids in `managers` may
  * use them. Each also answers to hidden aliases that are not in the menu.
  */
 export const managerCommands = [
   { command: 'whatsup', description: 'open cases' },
-  { command: 'takeanap', description: 'pause posting new cases to the team topic' },
-  { command: 'wakeup', description: 'resume, posting the held cases' },
-  { command: 'shutup', description: 'silent mode in the team chat' },
-  { command: 'speak', description: 'notifications back on' },
-  { command: 'vibecheck', description: 'current settings' },
+  ...switchCommands,
   { command: 'case', description: 'post a case card again: /case UZ-XXXX' },
   { command: 'help', description: 'list the commands' },
 ];
+
+/**
+ * The menu in the private chat of each sensitive or global reviewer who is
+ * not a manager (followed there by the member commands).
+ */
+export const reviewerCommands = [...switchCommands];
 
 /** The team chat's menu for every member of the chat. */
 export const groupCommands = [
@@ -189,16 +207,15 @@ export const groupCommands = [
   { command: 'help', description: 'list the commands' },
 ];
 
-/** The team chat's menu for its admins (/shutup and /speak still need `managers`). */
+/** The team chat's menu for its admins (the switches still need `managers`). */
 export const groupAdminCommands = [
   { command: 'whatsup', description: 'refresh the pinned open-cases board' },
-  { command: 'shutup', description: 'silent mode in the team chat' },
-  { command: 'speak', description: 'notifications back on' },
+  ...switchCommands,
   { command: 'help', description: 'list the commands' },
 ];
 
-/** Commands usable in the team topic; every other manager command belongs in the private chat. */
-export const groupCommandNames = ['whatsup', 'shutup', 'speak', 'help'];
+/** Commands usable in the team topic; /case belongs in the private chat. */
+export const groupCommandNames = ['whatsup', ...switchCommandNames, 'help'];
 
 /** Hidden aliases of the manager commands, mapped to the menu names. */
 export const teamCommandAliases: Record<string, string> = {
@@ -220,7 +237,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** Answers to manager commands, and the open-cases board in the team topic. */
 export const team = {
-  paused: 'Taking a nap. New cases wait until /wakeup. Private-chat cases are not affected.',
+  paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
+  pausedHere: 'Taking a nap. New cases and updates in this chat wait until /wakeup. Other reviewers still receive theirs.',
   alreadyPaused: 'Already napping. Send /wakeup to post what is waiting.',
   resumed: (cards: number, notices: number) => {
     if (cards + notices === 0) return 'Awake. Nothing was waiting.';
@@ -232,6 +250,7 @@ export const team = {
   },
   notPaused: 'Already awake. Nothing is waiting.',
   quiet: 'Silent mode on: no notification sounds in the team chat.',
+  quietHere: 'Silent mode on: no notification sounds in this chat.',
   loud: 'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
   casesTitle: (n: number) => bold(`Open cases (${n})`),
   noCases: 'No open cases.',
@@ -243,25 +262,43 @@ export const team = {
   boardUpdated: (when: string) => `Updated ${when}`,
   usePrivateChat: 'Use this in your private chat with the bot.',
   caseReposted: (reference: string) => `Card ${code(reference)} posted again in the team topic.`,
+  /** /vibecheck in the team topic. */
   settings: (paused: boolean, quiet: boolean, open: number) =>
     `${bold('Vibe check')}\n` +
     `${field('Napping (new cases held)', paused ? 'yes' : 'no')}\n` +
     `${field('Silent mode (no sounds)', quiet ? 'yes' : 'no')}\n` +
     `${field('Open cases', String(open))}`,
+  /** /vibecheck in a private chat: this chat, and for a manager the team topic too. */
+  chatSettings: (here: { paused: boolean; quiet: boolean }, teamTopic?: { paused: boolean; quiet: boolean; open: number }) =>
+    `${bold('Vibe check')}\n` +
+    `${bold('This chat')}\n` +
+    `${field('Napping (new cases held)', here.paused ? 'yes' : 'no')}\n` +
+    `${field('Silent mode (no sounds)', here.quiet ? 'yes' : 'no')}` +
+    (teamTopic
+      ? `\n\n${bold('Team topic')}\n` +
+        `${field('Napping (new cases held)', teamTopic.paused ? 'yes' : 'no')}\n` +
+        `${field('Silent mode (no sounds)', teamTopic.quiet ? 'yes' : 'no')}\n` +
+        `${field('Open cases', String(teamTopic.open))}`
+      : ''),
   /** /help in a manager's private chat. */
   help: () =>
     `${bold('Manager commands')}\n` +
     'Send them here, in your private chat with the bot.\n\n' +
     managerCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
-    '\n\nIn the team topic: /whatsup refreshes the pinned board, /shutup and /speak switch silent mode, /help lists these.',
+    '\n\nThe switches (/takeanap, /wakeup, /shutup, /speak, /vibecheck) act on the chat they are sent in: ' +
+    'here on this chat, in the team topic on the team chat. In the team topic /whatsup refreshes the pinned board ' +
+    'and /help lists what works there.',
   /** /help in the team topic: only what works there. */
   groupHelp: () =>
     `${bold('Commands here')}\n` +
     '/whatsup: refresh the pinned open-cases board\n' +
+    '/takeanap: hold new cases and updates here (managers)\n' +
+    '/wakeup: post what was held (managers)\n' +
     '/shutup: silent mode (managers)\n' +
     '/speak: notifications back on (managers)\n' +
+    '/vibecheck: settings of this chat (managers)\n' +
     '/help: this list\n\n' +
-    'Managers use the other commands in their private chat with the bot.',
+    'Managers use /case in their private chat with the bot.',
 };
 
 /** The bot's profile texts (plain text, set through the Bot API). */

@@ -1,6 +1,6 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
-import type { RoutingConfig } from './config';
+import { isSwitchUser, type RoutingConfig } from './config';
 import { DAILY_CASE_LIMIT, toast } from './copy';
 import { systemClock, type Clock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
@@ -74,12 +74,17 @@ export const htmlParseMode: Transformer = (prev, method, payload, signal) => {
   return prev(method, payload, signal);
 };
 
+/** The chats whose switches can be set: the team chat and every reviewer's private chat. */
+function mayBeQuiet(routing: RoutingConfig, chatId: number): boolean {
+  return chatId === routing.team.chatId || isSwitchUser(routing, chatId);
+}
+
 export function createApp(options: AppOptions): App {
   const clock = options.clock ?? systemClock;
   const config: BotConfig<BotContext> = options.botInfo ? { botInfo: options.botInfo } : {};
   const bot = new Bot<BotContext>(options.token, config);
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
-  const settings = new Settings(options.store);
+  const settings = new Settings(options.store, options.routing.team.chatId);
   if (options.transport) bot.api.config.use(options.transport);
   // Flood control (429): wait as Telegram asks and repeat the call, so
   // messages keep their order instead of one being skipped.
@@ -91,15 +96,19 @@ export function createApp(options: AppOptions): App {
     }),
   );
   bot.api.config.use(htmlParseMode);
-  // /quiet: every message to the team chat goes out without a notification,
-  // unless the call already chose (prompts and hints are always silent).
+  // /shutup is kept per chat: every message to a quiet chat (the team chat,
+  // or a reviewer's private chat) goes out without a notification, unless
+  // the call already chose (prompts and hints are always silent). Member
+  // chats are never quiet, so their messages skip the lookup.
   bot.api.config.use(async (prev, method, payload, signal) => {
+    const chatId = payload ? (payload as { chat_id?: unknown }).chat_id : undefined;
     if (
       method === 'sendMessage' &&
       payload &&
-      (payload as { chat_id?: unknown }).chat_id === options.routing.team.chatId &&
+      typeof chatId === 'number' &&
       !('disable_notification' in payload) &&
-      (await settings.isQuiet())
+      mayBeQuiet(options.routing, chatId) &&
+      (await settings.isQuiet(chatId))
     ) {
       return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
     }

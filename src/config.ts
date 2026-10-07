@@ -140,3 +140,16 @@ export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly
   if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
   return [];
 }
+
+/**
+ * Users whose private chat with the bot has its own switches (/takeanap,
+ * /wakeup, /shutup, /speak, /vibecheck): managers, sensitive reviewers and
+ * global reviewers. A private chat id is the user's id.
+ */
+export function isSwitchUser(routing: RoutingConfig, userId: number): boolean {
+  return (
+    routing.managers.includes(userId) ||
+    routing.sensitiveReviewers.includes(userId) ||
+    routing.globalReviewers.includes(userId)
+  );
+}

@@ -17,7 +17,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
-import { plainText, privateText, user, type ApiCall } from '../helpers/telegram';
+import { groupText, plainText, privateText, user, type ApiCall } from '../helpers/telegram';
 
 // Whole-lifecycle journeys. Each test walks one path from the member's first
 // message to the end state and asserts what every party saw at every step.
@@ -50,6 +50,11 @@ const idea = (body: string, extra: { anonymous?: boolean; department?: string; r
 /** A command in a private chat with the bot. */
 function dm(who: typeof manager, text: string) {
   return h.send(privateText(who, text));
+}
+
+/** A command in the team topic. */
+function inTopic(who: typeof manager, text: string) {
+  return h.send(groupText(who, CHATS.team, text, { threadId: TEAM_TOPIC }));
 }
 
 /** The card as the chat shows it now, for the copy held in `chatId`. */
@@ -346,10 +351,16 @@ describe('journey: nap and wake up', () => {
   it('holds a new team case and the board edit until /wakeup', async () => {
     const first = await submitCase(h, alice, idea('Posted before the nap.'));
     const boardEdits = live('editMessageText').length;
-    const teamCardsBefore = teamMessages(h).length;
 
-    await dm(manager, '/takeanap');
-    expect(h.tg.lastTextTo(manager.id)).toBe('Taking a nap. New cases wait until /wakeup. Private-chat cases are not affected.');
+    // In the topic: the command is deleted and the confirmation removes itself after 15 seconds.
+    await inTopic(manager, '/takeanap');
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
+    expect(h.tg.textsTo(CHATS.team).at(-1)).toBe(
+      'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
+    );
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(15_000);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    const teamCardsBefore = teamMessages(h).length;
 
     // The member is unaffected; the team chat and the board are not touched.
     const held = await submitCase(h, anon, idea('Arrives during the nap.', { anonymous: true }));
@@ -363,11 +374,11 @@ describe('journey: nap and wake up', () => {
     expect(teamMessages(h)).toHaveLength(teamCardsBefore);
 
     // /wakeup posts the held card, then catches the board up.
-    await dm(manager2, '/wakeup');
-    expect(h.tg.lastTextTo(manager2.id)).toBe('Awake. 1 held case posted.');
-    expect(teamMessages(h)).toHaveLength(teamCardsBefore + 1);
+    await inTopic(manager2, '/wakeup');
+    expect(h.tg.textsTo(CHATS.team).at(-1)).toBe('Awake. 1 held case posted.');
+    expect(teamMessages(h)).toHaveLength(teamCardsBefore + 2);
     const card = await shownCard(held.caseId, CHATS.team);
-    expect(plainText(String(teamMessages(h).at(-1)!.payload.text))).toContain('Arrives during the nap.');
+    expect(plainText(String(teamMessages(h).at(-2)!.payload.text))).toContain('Arrives during the nap.');
     expect(card.buttons).toEqual(['seen', 'prog', 'impl', 'decl', 'reply', 'note']);
     expect(live('editMessageText')).toHaveLength(boardEdits + 1);
     const lines = (await shownBoard()).split('\n');
@@ -385,8 +396,8 @@ describe('journey: silent mode', () => {
     await submitCase(h, alice, idea('Default is loud.'));
     expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
 
-    await dm(manager, '/shutup');
-    expect(h.tg.lastTextTo(manager.id)).toBe('Silent mode on: no notification sounds in the team chat.');
+    await inTopic(manager, '/shutup');
+    expect(h.tg.textsTo(CHATS.team).at(-1)).toBe('Silent mode on: no notification sounds in the team chat.');
     const quiet = await submitCase(h, alice, idea('Quiet card.'));
     expect(cardsTo(h, CHATS.team)).toHaveLength(2);
     expect(cardsTo(h, CHATS.team).at(-1)!.payload).toMatchObject({
@@ -395,8 +406,12 @@ describe('journey: silent mode', () => {
     });
     expect(plainText(String(cardsTo(h, CHATS.team).at(-1)!.payload.text))).toContain(quiet.reference);
 
-    await dm(manager2, '/speak');
-    expect(h.tg.lastTextTo(manager2.id)).toBe(
+    // A confidential case reaches the reviewers' private chats with sound: the topic's switch is the topic's alone.
+    await submitCase(h, alice, { type: 'COMPLIANCE', route: 'sensitive', anonymous: true, body: 'Loud in private.' });
+    for (const r of SENSITIVE) expect(cardsTo(h, r.id).at(-1)!.payload.disable_notification).toBeUndefined();
+
+    await inTopic(manager2, '/speak');
+    expect(h.tg.textsTo(CHATS.team).at(-1)).toBe(
       'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
     );
     await submitCase(h, alice, idea('Loud again.'));
@@ -404,7 +419,93 @@ describe('journey: silent mode', () => {
     expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
     // Every card was delivered to the topic, and the setting is stored.
     expect(cardsTo(h, CHATS.team).every((c) => c.payload.message_thread_id === TEAM_TOPIC)).toBe(true);
-    expect(await h.app.settings.isQuiet()).toBe(false);
+    expect(await h.app.settings.isQuiet(CHATS.team)).toBe(false);
+  });
+
+  it('silences a reviewer\'s private chat on /shutup there, and no other chat', async () => {
+    await dm(deputy, '/shutup');
+    expect(h.tg.lastTextTo(deputy.id)).toBe('Silent mode on: no notification sounds in this chat.');
+    const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Quiet for one.' });
+    expect(cardsTo(h, deputy.id)[0]!.payload.disable_notification).toBe(true);
+    for (const r of [secGen, chair]) expect(cardsTo(h, r.id)[0]!.payload.disable_notification).toBeUndefined();
+    // Relays to the quiet chat are silent too; the acting reviewer's prompt was always silent.
+    await act(h, secGen, 'note', result.caseId, 'A quiet relay.');
+    const relay = h.tg.messagesTo(deputy.id).at(-1)!;
+    expect(plainText(String(relay.payload.text))).toContain('A quiet relay.');
+    expect(relay.payload.disable_notification).toBe(true);
+    expect(h.tg.messagesTo(chair.id).at(-1)!.payload.disable_notification).toBeUndefined();
+    await submitCase(h, alice, idea('A loud team card.'));
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
+  });
+});
+
+describe('journey: a reviewer naps in their private chat', () => {
+  it('holds their compliance copy only, delivers it on /wakeup, and never touches the team chat', async () => {
+    const teamBefore = teamCalls().length;
+    await dm(secGen, '/takeanap');
+    expect(h.tg.lastTextTo(secGen.id)).toBe(
+      'Taking a nap. New cases and updates in this chat wait until /wakeup. Other reviewers still receive theirs.',
+    );
+
+    const result = await submitCase(h, anon, { type: 'COMPLIANCE', route: 'sensitive', anonymous: true, body: 'Held for one.' });
+    // The member is unaffected.
+    expect(h.tg.lastTextTo(anon.id)).toContain(result.key);
+    // The other two reviewers receive it at once; the Secretary-General's copy waits.
+    for (const r of [deputy, chair]) {
+      expect(cardsTo(h, r.id)).toHaveLength(1);
+      expect((await shownCard(result.caseId, r.id)).text).toContain('Held for one.');
+    }
+    expect(cardsTo(h, secGen.id)).toEqual([]);
+    const copies = await h.store.listCards(result.caseId);
+    expect(copies.map((c) => [c.chatId, c.deliveryPending]).sort()).toEqual(
+      [[secGen.id, true], [deputy.id, false], [chair.id, false]].sort(),
+    );
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(cardsTo(h, secGen.id)).toEqual([]);
+
+    // The others act meanwhile; the Secretary-General's card will show it.
+    await press(h, deputy, 'seen', result.caseId);
+    expect(lastAnswer()).toBe('Status set to Seen.');
+
+    await dm(secGen, '/vibecheck');
+    expect(h.tg.lastTextTo(secGen.id).split('\n')).toEqual([
+      'Vibe check',
+      'This chat',
+      'Napping (new cases held): yes',
+      'Silent mode (no sounds): no',
+    ]);
+
+    await dm(secGen, '/wakeup');
+    expect(h.tg.lastTextTo(secGen.id)).toBe('Awake. 1 held case posted.');
+    const card = await shownCard(result.caseId, secGen.id);
+    expect(card.text).toContain('Held for one.');
+    expect(card.text).toContain('Status: Seen');
+    expect(card.buttons).toEqual(['prog', 'impl', 'decl', 'reply', 'note']);
+    expect((await h.store.listCards(result.caseId)).every((c) => !c.deliveryPending)).toBe(true);
+    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+
+    // Nothing reached the team chat at any point.
+    expect(teamCalls()).toHaveLength(teamBefore);
+  });
+
+  it.skipIf(!usingPrisma())('keeps the copy held across a restart and delivers it on /wakeup', async () => {
+    await dm(chair, '/takeanap');
+    const result = await submitCase(h, alice, { type: 'COMPLIANCE', route: 'global', anonymous: false, body: 'Global, held.' });
+    expect(cardsTo(h, chair.id)).toEqual([]);
+
+    // A new process on the same database: a new app, a new store instance and a fresh Telegram stub.
+    h = await createHarness({ store: new PrismaCaseStore(testPrisma()) });
+    expect(await h.app.settings.isPaused(chair.id)).toBe(true);
+    expect((await h.store.listCards(result.caseId)).map((c) => [c.chatId, c.deliveryPending])).toEqual([[chair.id, true]]);
+    expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
+    expect(h.tg.calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
+
+    await dm(chair, '/wakeup');
+    expect((await shownCard(result.caseId, chair.id)).text).toContain('Global, held.');
+    expect(h.tg.lastTextTo(chair.id)).toBe('Awake. 1 held case posted.');
+    // Only the chair's chat received anything: never the team chat, never another reviewer.
+    expect(new Set(h.tg.calls.filter((c) => c.method === 'sendMessage').map((c) => c.payload.chat_id))).toEqual(new Set([chair.id]));
+    expect(teamCalls()).toEqual([]);
   });
 });
 

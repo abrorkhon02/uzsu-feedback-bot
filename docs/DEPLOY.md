@@ -125,8 +125,11 @@ never edited once applied, and each later schema change is its own folder
 under `prisma/migrations`. `20261005120000_card_refresh_pending` adds the
 `case_cards.refresh_pending` flag (default false) behind the card-edit retry.
 `20261005200000_bot_settings` adds the `bot_settings` key/value table that
-keeps the managers' pause and silent mode settings across restarts (empty
-means not paused and not silent). `migrate deploy` applies both before the
+keeps the pause and silent mode settings across restarts (empty means not
+paused and not silent). The settings are kept per chat (`paused:<chat id>`,
+`quiet:<chat id>`) without a schema change; the team chat's older
+`team_paused` and `team_quiet` rows still apply to the team chat until a
+switch is first used there, so a live nap or silent mode carries over. `migrate deploy` applies both before the
 restart.
 
 ## 3. Start and update with PM2
@@ -150,7 +153,8 @@ A restart loses drafts in progress and open forced-reply prompts by design:
 they are held in memory only. A member who presses an old button gets a short
 "That step expired, starting fresh" and the menu (a type button starts a new
 draft at once); reviewers press the card button again. The pause and silent
-mode settings survive a restart; held cases stay held until `/wakeup`.
+mode settings of every chat survive a restart; held cases stay held until
+`/wakeup` in their chat.
 
 The bot receives messages, button presses and its own membership changes
 (`allowed_updates`: `message`, `callback_query`, `my_chat_member`); the last
@@ -261,22 +265,30 @@ Being in the group does not authorize anyone: only the Telegram ids in
 
 ### Managing the bot in the team chat
 
-Most manager commands are sent in the manager's private chat with the bot,
-and the answers stay there, deleting themselves after 30 seconds
-(`/whatsup` after 2 minutes). Only ids in `managers` are answered; anyone
-else sending them in a private chat gets the member menu hint.
+The switches (`/takeanap`, `/wakeup`, `/shutup`, `/speak`, `/vibecheck`)
+act on the chat they are sent in. In the team topic they switch the team
+chat and only managers may use them; in a private chat they switch that
+chat alone and managers, sensitive reviewers and global reviewers may use
+them. `/whatsup` (the list), `/case` and `/help` are manager commands of
+the private chat. Answers in a private chat delete themselves after 30
+seconds (`/whatsup` after 2 minutes); anyone else sending these commands in
+a private chat gets the member menu hint.
 
 | Command | Where | What it does |
 |---|---|---|
-| `/whatsup` | Private chat | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
+| `/whatsup` | Private chat (managers) | Open team cases, one line each: reference, type, department, status, age in days. No submitter, no confidential case; at most 30 lines, then "and N more". |
 | `/whatsup` | Team topic, anyone | The command is deleted and the pinned open-cases board is refreshed and pinned again. Nothing new is posted. |
-| `/takeanap` | Private chat | Pause posting new cases to the team topic. New team cards, notices to team cards, card edits and board updates are held; members still get their key, and private-chat cases are never held. |
-| `/wakeup` | Private chat | Resume, posting the held cases in the order they were held, applying the card edits that waited and updating the board, for example "Awake. 3 held cases posted." Team cases only: confidential retries stay with the hourly batch and are not counted. It stops at the first failure; the hourly batch posts the rest in order. |
-| `/shutup` | Private chat, or team topic (managers) | Silent mode: every bot message to the team chat arrives without a notification sound. In the topic the command is deleted and a confirmation shows for 15 seconds. |
-| `/speak` | Private chat, or team topic (managers) | Notifications back on (the default). Edits, prompts, hints and the board stay silent. |
-| `/vibecheck` | Private chat | Current settings: napping or not, silent or not, and the number of open team cases. |
+| `/takeanap` | Team topic (managers) | Pause posting new cases to the team topic. New team cards, notices to team cards, card edits and board updates are held; members still get their key, and private-chat copies are not affected. |
+| `/takeanap` | Private chat (managers and reviewers) | Hold this chat's new card copies and notices (confidential and global cases). The other reviewers receive theirs at once; nothing is ever moved to another chat. Card edits are not held. |
+| `/wakeup` | Where the nap was set | Resume, posting what that chat held in the order it was held (in the topic also applying the card edits that waited and updating the board), for example "Awake. 3 held cases posted." Other chats' items are neither sent nor counted. It stops at the first failure; the hourly batch posts the rest in order. |
+| `/shutup` | Team topic (managers), or private chat (managers and reviewers) | Silent mode for that chat: every bot message to it arrives without a notification sound. Other chats are not affected. |
+| `/speak` | Same as `/shutup` | Notifications back on in that chat (the default). Edits, prompts, hints and the board stay silent. |
+| `/vibecheck` | Same as `/shutup` | In the topic: the team chat's nap, silent mode and open team cases. In a private chat: this chat's nap and silent mode, and for a manager the team topic's too. |
 | `/case UZ-XXXX` | Private chat | Post a case card again: a team card in the team topic, a confidential card in the reviewer's own private chat. Works while napping too. |
 | `/help` | Both | In the private chat: the manager commands. In the topic: the commands usable there, for 30 seconds. |
+
+In the topic every switch command is deleted and its answer is posted
+silently and deletes itself after 15 seconds.
 
 Hidden aliases keep working without appearing in any menu: `/pause`,
 `/nap` and `/takeawalk` for `/takeanap`; `/resume` and `/gmvietnam` for
@@ -284,22 +296,23 @@ Hidden aliases keep working without appearing in any menu: `/pause`,
 `/speak`; `/cases` for `/whatsup`; `/settings` for `/vibecheck`; `/halp` for
 `/help`.
 
-- In the team topic, `/takeanap`, `/wakeup`, `/vibecheck` and `/case` are
-  not available: the command is deleted and a manager gets "Use this in
-  your private chat with the bot." privately. `/shutup` and `/speak` from
-  anyone but a manager, and every command outside the topic, are ignored.
+- In the team topic, `/case` is not available: the command is deleted and a
+  manager gets "Use this in your private chat with the bot." privately. A
+  switch from anyone but a manager is deleted without an answer. Every
+  command outside the topic is ignored.
 - The open-cases board is one pinned bot message in the topic: "📋 Open
   cases (N)", a line per open team case, and "Updated <date, time>". The
   bot edits that same message when a team case is released, changes status
   or closes, and posts a new one only when it was deleted. Its chat and
   message id are stored in `bot_settings`. To move it, delete the board
   message; the next change or `/whatsup` posts and pins a new one.
-- While napping, team cards already posted and the board are not edited: a
-  manager acting on a card gets "Saved. The card will update shortly.",
-  and the card and board show the change after `/wakeup`.
-- The settings are stored in the `bot_settings` table and survive a
-  restart. The order of held items is kept in memory: after a restart
-  during a nap they post by submission date.
+- While the team chat naps, team cards already posted and the board are not
+  edited: a manager acting on a card gets "Saved. The card will update
+  shortly.", and the card and board show the change after `/wakeup`.
+- The settings are stored per chat in the `bot_settings` table and survive
+  a restart, as do the held items (pending rows). The order of held items
+  is kept in memory: after a restart during a nap they post by submission
+  date.
 - Implemented, Declined, Reply and Note on a team card post a prompt in the
   topic as a reply to the card, with a text mention of the manager who
   pressed the button and a selective force reply, and answer the button with
@@ -331,16 +344,21 @@ command menus and writes each one only when it differs from `src/copy.ts`:
 - each manager's private chat, one menu per id in `managers`: /whatsup,
   /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case, /help, then the
   member commands;
+- each sensitive or global reviewer's private chat who is not a manager,
+  one menu per id: /takeanap, /wakeup, /shutup, /speak, /vibecheck, then
+  the member commands;
 - the team chat, for everyone: /whatsup, /help;
-- the team chat, for its admins: /whatsup, /shutup, /speak, /help.
+- the team chat, for its admins: /whatsup, /takeanap, /wakeup, /shutup,
+  /speak, /vibecheck, /help.
 
 The same holds for its short description and description. A menu only
-shows commands; only ids in `managers` get an answer. Telegram may refuse a
-manager's menu until that manager has pressed Start; a restart after they
-do sets it. A menu of an id removed from `managers` stays until it is cleared
-by hand (its commands no longer answer). A failure is logged by name and
+shows commands; only ids in the routing lists get an answer. Telegram may
+refuse a manager's or reviewer's menu until that person has pressed Start;
+a restart after they do sets it. A menu of an id removed from the routing
+lists stays until it is cleared by hand (its commands no longer answer). A failure is logged by name and
 code, never with an id (`commands_sync_failed`, `group_commands_sync_failed`,
 `admin_commands_sync_failed`, `manager_commands_sync_failed`,
+`reviewer_commands_sync_failed`,
 `short_description_sync_failed`, `description_sync_failed`), and the bot
 starts anyway.
 
@@ -516,8 +534,9 @@ refuses to start. Tests block all outbound HTTP, so they never reach Telegram.
 
 `tests/bot/journeys.test.ts` holds the end-to-end journeys: a named idea from
 submission to closing, an anonymous idea, confidential and global cases, nap
-and wake up, silent mode, and (database run only) a restart on the same
-database. Each journey feeds updates into the real app on the stubbed
+and wake up in the topic, silent mode in the topic and in a private chat, a
+reviewer napping in their private chat, and (database run only) a restart
+on the same database, with and without a private-chat nap. Each journey feeds updates into the real app on the stubbed
 Telegram API and asserts every message, button, card edit and board edit
 along the way. `tests/unit/smoke.test.ts` covers the checks behind
 `npm run smoke`.

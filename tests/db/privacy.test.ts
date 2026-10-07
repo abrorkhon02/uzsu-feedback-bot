@@ -282,9 +282,15 @@ describe('anonymity guarantee', () => {
       expect(events.every((e) => !e.deliveryPending)).toBe(true);
     }
 
-    // A manager's settings row exists, so the scan covers bot_settings too.
-    await h.app.settings.setQuiet(true);
-    await h.app.settings.setQuiet(false);
+    // Settings rows exist for the team chat and a reviewer's private chat, so the scan covers bot_settings too.
+    await h.app.settings.setQuiet(CHATS.team, true);
+    await h.app.settings.setQuiet(CHATS.team, false);
+    await h.send(privateText(reviewer, '/shutup'));
+    await h.send(privateText(reviewer, '/takeanap'));
+    await h.send(privateText(reviewer, '/wakeup'));
+    // The switches are not the probe's: they store nothing keyed to a member's chat.
+    for (const text of ['/shutup', '/takeanap', '/shh', '/vibecheck']) await h.send(privateText(probe, text));
+    expect(await h.app.settings.isQuiet(PROBE_ID)).toBe(false);
 
     // Database scan: every column of every table.
     const { hits, columns } = await scanDatabase(prisma);

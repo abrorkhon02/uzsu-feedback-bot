@@ -35,9 +35,9 @@ function isGone(error: unknown): boolean {
  *
  * The same message is edited whenever a team case is released or changes;
  * a new board is posted only when none is stored or the stored one is gone.
- * The message is kept in bot_settings. While napping, updates wait and are
- * applied on /wakeup, like the team card edits. A failed edit is retried by
- * the hourly batch.
+ * The message is kept in bot_settings. While the team chat naps, updates
+ * wait and are applied on /wakeup there, like the team card edits. A failed
+ * edit is retried by the hourly batch.
  */
 export class Board {
   private readonly lock = new KeyedLock();
@@ -105,7 +105,7 @@ export class Board {
   update(options: { force?: boolean } = {}): Promise<BoardOutcome> {
     return this.lock.run('board', async () => {
       try {
-        if (await this.settings.isPaused()) {
+        if (await this.settings.isPaused(this.routing.team.chatId)) {
           this.pending = true;
           return 'held';
         }

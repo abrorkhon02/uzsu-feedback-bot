@@ -186,6 +186,7 @@ describe('round 7: the menu and the hint', () => {
       groupCommands: true,
       adminCommands: true,
       managerMenus: 2,
+      reviewerMenus: 3,
       shortDescription: true,
       description: true,
     });
@@ -204,11 +205,15 @@ describe('round 7: the menu and the hint', () => {
       groupCommands: false,
       adminCommands: false,
       managerMenus: 0,
+      reviewerMenus: 0,
       shortDescription: false,
       description: false,
     });
-    // Five menus are read (private, team chat, team admins, two managers); none is written.
+    // Eight menus are read (private, team chat, team admins, two managers, three reviewers); none is written.
     expect(h.tg.calls.slice(before).map((c) => c.method).sort()).toEqual([
+      'getMyCommands',
+      'getMyCommands',
+      'getMyCommands',
       'getMyCommands',
       'getMyCommands',
       'getMyCommands',
@@ -225,6 +230,7 @@ describe('round 7: the menu and the hint', () => {
       groupCommands: false,
       adminCommands: false,
       managerMenus: 0,
+      reviewerMenus: 0,
       shortDescription: false,
       description: true,
     });

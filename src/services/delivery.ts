@@ -87,11 +87,14 @@ export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
   /**
-   * Cases with team cards or team notices held by /takeanap, in the order the
-   * first item of each was held, so /wakeup posts them in that order. Held
-   * in memory only: after a restart the held items post by submission date.
+   * Per chat (the team chat, or a reviewer's private chat), the cases with
+   * card copies or notices held by /takeanap there, in the order the first
+   * item of each was held, so /wakeup posts them in that order. The order is
+   * kept in memory only: after a restart the held items post by submission
+   * date. The held items themselves are pending copies and notices in the
+   * database, so they survive a restart.
    */
-  private held: string[] = [];
+  private held = new Map<number, string[]>();
 
   constructor(
     private readonly api: Api,
@@ -274,13 +277,13 @@ export class Delivery {
     events: CaseEventRecord[],
   ): Promise<{ cards: number; notices: number; failed: boolean }> {
     const result = { cards: 0, notices: 0, failed: false };
-    const paused = (await this.settings?.isPaused()) ?? false;
     for (const original of copies) {
       let copy = original;
-      if (paused && copy.kind === 'TEAM_CARD') {
-        // /takeanap holds the team card and its notices; private-chat copies go on.
+      if (await this.isNapping(copy.chatId)) {
+        // /takeanap holds this chat's copy and its notices where they are;
+        // copies in other chats go on.
         if (copy.deliveryPending || (await this.cases.store.listPendingNotices(copy.id)).length > 0) {
-          if (!this.held.includes(record.id)) this.held.push(record.id);
+          this.hold(copy.chatId, record.id);
         }
         continue;
       }
@@ -301,6 +304,17 @@ export class Delivery {
       if (drained.failed) result.failed = true;
     }
     return result;
+  }
+
+  /** Whether /takeanap holds new copies and notices in this chat. */
+  private async isNapping(chatId: number): Promise<boolean> {
+    return (await this.settings?.isPaused(chatId)) ?? false;
+  }
+
+  private hold(chatId: number, caseId: string): void {
+    const list = this.held.get(chatId) ?? [];
+    if (!list.includes(caseId)) list.push(caseId);
+    this.held.set(chatId, list);
   }
 
   private withCards<T>(caseId: string, work: (record: CaseRecord) => Promise<T>, idle: T): Promise<T> {
@@ -328,8 +342,9 @@ export class Delivery {
    * Edits the given delivered copies to the current state. A copy's
    * refresh flag is cleared once Telegram accepts the edit (or the card is
    * already current, or its message is gone for good); otherwise it stays
-   * set for the hourly batch. While /takeanap is on, team card edits wait
-   * too: the flag stays set and /wakeup or the batch applies them. Must run
+   * set for the hourly batch. While the team chat naps, team card edits
+   * wait too: the flag stays set and /wakeup or the batch applies them.
+   * Private-chat card edits never wait: they make no sound. Must run
    * under the case's card lock. Returns the chats whose copy is still
    * behind, and how many copies were edited.
    */
@@ -340,10 +355,10 @@ export class Delivery {
   ): Promise<{ failedChatIds: number[]; edited: number }> {
     const failedChatIds: number[] = [];
     let edited = 0;
-    const paused = (await this.settings?.isPaused()) ?? false;
+    const teamNapping = await this.isNapping(this.routing.team.chatId);
     for (const copy of copies) {
       if (copy.messageId === null) continue;
-      if (paused && copy.kind === 'TEAM_CARD') {
+      if (teamNapping && copy.kind === 'TEAM_CARD') {
         failedChatIds.push(copy.chatId);
         continue;
       }
@@ -369,20 +384,20 @@ export class Delivery {
 
   /**
    * Sends the pending copies and pending notices of a released case, and
-   * retries the edit of copies whose refresh was refused. With `teamOnly`,
-   * only the team card is touched. Returns how many of each were sent, and
-   * whether a send failed.
+   * retries the edit of copies whose refresh was refused. With `chatId`,
+   * only the copy in that chat is touched. Returns how many of each were
+   * sent, and whether a send failed.
    */
   syncCards(
     caseId: string,
-    options: { teamOnly?: boolean } = {},
+    options: { chatId?: number } = {},
   ): Promise<{ cards: number; notices: number; refreshes: number; failed: boolean }> {
     return this.withCards(
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
         const all = await this.reconcile(record);
-        const copies = options.teamOnly ? all.filter((c) => c.kind === 'TEAM_CARD') : all;
+        const copies = options.chatId === undefined ? all : all.filter((c) => c.chatId === options.chatId);
         const behind = copies.filter((c) => c.refreshPending && !c.deliveryPending);
         const { edited } = await this.editCopies(record, behind, events);
         return { ...(await this.settleCopies(record, copies, events)), refreshes: edited };
@@ -600,19 +615,30 @@ export class Delivery {
 
   /**
    * Cases in the order their held or failed items should post: first the
-   * order in which /takeanap held them, then by submission date and reference.
-   * With `teamOnly`, only team-route cases.
+   * order in which /takeanap held them in `chatId` (the team chat when
+   * omitted), then by submission date and reference. With `onlyChat`, only
+   * the cases whose route has a copy in `chatId`: team-route cases for the
+   * team chat, confidential cases sent to that reviewer otherwise.
    */
-  private async postingOrder(caseIds: string[], options: { teamOnly?: boolean } = {}): Promise<string[]> {
+  private async postingOrder(
+    caseIds: string[],
+    options: { chatId?: number; onlyChat?: boolean } = {},
+  ): Promise<string[]> {
+    const chatId = options.chatId ?? this.routing.team.chatId;
+    const order = this.held.get(chatId) ?? [];
     const rank = (id: string) => {
-      const index = this.held.indexOf(id);
+      const index = order.indexOf(id);
       return index === -1 ? Number.POSITIVE_INFINITY : index;
     };
     const keyed = await Promise.all(
       caseIds.map(async (id) => ({ id, record: await this.cases.findById(id) })),
     );
+    const inChat = (routeKey: string | undefined) =>
+      chatId === this.routing.team.chatId
+        ? routeKey === TEAM_ROUTE
+        : routeKey !== undefined && dmRecipients(this.routing, routeKey).includes(chatId);
     return keyed
-      .filter((k) => !options.teamOnly || k.record?.routeKey === TEAM_ROUTE)
+      .filter((k) => !options.onlyChat || inChat(k.record?.routeKey))
       .sort(
         (a, b) =>
           rank(a.id) - rank(b.id) ||
@@ -623,29 +649,38 @@ export class Delivery {
   }
 
   /**
-   * Forgets held cases whose team items have all been posted. Only ids held
+   * Forgets held cases whose items have all been posted. Only ids held
    * before the lookup are candidates: a case held while it runs stays.
    */
   private async pruneHeld(): Promise<void> {
-    if (this.held.length === 0) return;
-    const checked = new Set(this.held);
+    if (this.held.size === 0) return;
+    const checked = new Map([...this.held].map(([chatId, ids]) => [chatId, new Set(ids)]));
     const pending = new Set(await this.cases.store.listCaseIdsWithPendingDelivery());
-    this.held = this.held.filter((id) => !checked.has(id) || pending.has(id));
+    for (const [chatId, ids] of this.held) {
+      const before = checked.get(chatId) ?? new Set<string>();
+      const kept = ids.filter((id) => !before.has(id) || pending.has(id));
+      if (kept.length > 0) this.held.set(chatId, kept);
+      else this.held.delete(chatId);
+    }
   }
 
   /**
-   * Posts what /takeanap held, in order, after /wakeup: team-route cases and
-   * their team card only. Confidential retries stay with the hourly batch
-   * and are neither sent nor counted here. Stops at the first failure, so a
-   * later case never overtakes an earlier one; the rest wait for the batch.
-   * Returns how many team cards and team notices went out.
+   * Posts what /takeanap held in one chat, in order, after /wakeup there:
+   * the copies in that chat only (the team card for the team chat, the
+   * reviewer's own copy for a private chat). Copies in other chats are
+   * neither sent nor counted here. Stops at the first failure, so a later
+   * case never overtakes an earlier one; the rest wait for the batch.
+   * Returns how many cards and notices went out.
    */
-  async postHeld(): Promise<{ cards: number; notices: number }> {
+  async postHeld(chatId: number): Promise<{ cards: number; notices: number }> {
     const result = { cards: 0, notices: 0 };
-    const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), { teamOnly: true });
+    const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), {
+      chatId,
+      onlyChat: true,
+    });
     for (const caseId of ids) {
       try {
-        const sent = await this.syncCards(caseId, { teamOnly: true });
+        const sent = await this.syncCards(caseId, { chatId });
         result.cards += sent.cards;
         result.notices += sent.notices;
         if (sent.failed) break;
@@ -655,7 +690,7 @@ export class Delivery {
       }
     }
     await this.pruneHeld();
-    if (this.board?.isPending) await this.board.update();
+    if (chatId === this.routing.team.chatId && this.board?.isPending) await this.board.update();
     return result;
   }
 
