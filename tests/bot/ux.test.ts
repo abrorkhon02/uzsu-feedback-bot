@@ -8,6 +8,7 @@ import {
   act,
   answerPrompt,
   createHarness,
+  lastPromptFor,
   press,
   submitCase,
   tap,
@@ -471,13 +472,13 @@ describe('addendum: reviewer chats stay clean', () => {
   it('sends no confirmation and deletes the prompt and the answer once captured', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
-    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
+    const prompt = lastPromptFor(h, manager).messageId!;
     const before = teamMessages(h).length;
     const answer = await answerPrompt(h, manager, 'Internal.');
     expect(teamMessages(h)).toHaveLength(before);
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([
-      { chat_id: manager.id, message_id: prompt },
-      { chat_id: manager.id, message_id: answer },
+      { chat_id: CHATS.team, message_id: prompt },
+      { chat_id: CHATS.team, message_id: answer },
     ]);
   });
 
@@ -494,13 +495,13 @@ describe('addendum: reviewer chats stay clean', () => {
   it('deletes a prompt that expired unanswered on the next purge', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'reply', result.caseId);
-    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
+    const prompt = lastPromptFor(h, manager).messageId!;
     advance(23 * 60 * 60 * 1000);
     await h.app.purgeSessions();
     expect(h.tg.callsOf('deleteMessage')).toEqual([]);
     advance(2 * 60 * 60 * 1000);
     await h.app.purgeSessions();
-    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: manager.id, message_id: prompt }]);
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: prompt }]);
   });
 
   it('answers a manager who replies to the card itself with a private hint that removes itself', async () => {
@@ -636,14 +637,15 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
   it('keeps the prompt and the answer, marks the copy, and the batch updates the card and cleans up', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
-    const prompt = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
+    const prompt = lastPromptFor(h, manager).messageId!;
     h.tg.failNext('editMessageText', 502, 'Bad Gateway', CHATS.team);
     const answer = await answerPrompt(h, manager, 'Saved while Telegram was down.');
 
     // Saved, but the card does not show it: nothing is deleted and the copy is marked.
     expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['Saved while Telegram was down.']);
     expect(h.tg.lastTextTo(manager.id)).toBe('Saved. The card will update shortly.');
-    expect(teamMessages(h)).toHaveLength(1);
+    // The card and the prompt are the only messages the bot sent to the topic; the answer is the manager's.
+    expect(teamMessages(h)).toHaveLength(2);
     const hint = h.tg.messagesTo(manager.id).at(-1)!.messageId!;
     expect(h.tg.callsOf('deleteMessage')).toEqual([]);
     expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([true]);

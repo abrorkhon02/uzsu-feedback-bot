@@ -174,14 +174,32 @@ translation later is a copy change.
   Reply and Note.
 - Reviewer names are the first and last name, or the @username when the
   first name is shorter than two characters.
-- Text-requiring actions ask for the text with a forced reply in the
-  reviewer's private chat with the bot, for team cards too (see "Managing
-  the bot in the team chat"); no prompt is ever posted in the team chat.
-  Once the answer is saved the bot deletes its prompt and the reviewer's
-  answer; the card update and the button's short answer are the
-  confirmation, with no further message. A prompt left unanswered for 24
-  hours is deleted. Prompts are held in memory, so after a restart the
-  button is pressed again.
+- Text-requiring actions ask for the text with a forced reply, where the
+  card is:
+  - a `team` card: the prompt is posted in the team topic as a silent reply
+    to the card. It opens with a text mention of the manager who pressed
+    the button and carries a selective force reply, so only that manager
+    gets the reply box. The button answers with a short toast ("Reply to
+    the bot’s message in the topic."). The answer counts only when it is
+    sent in the team chat, in the topic, as a reply to that prompt, by the
+    same manager and while still in `managers`. Text from anyone else
+    replying to the prompt is deleted and ignored, without a message about
+    it. Buttons on a card reposted with `/case` behave the same way. The
+    manager does not need to have started the bot;
+  - a `sensitive` or `global` card: the prompt goes to the reviewer's
+    private chat with the bot, and nothing is posted in the team chat. A
+    reviewer who never started the bot gets an alert on the button.
+  Once the answer is saved and the card shows it, the bot deletes its prompt
+  and the reviewer's answer; the card update and the button's short answer
+  are the confirmation, with no further message, so only the card and the
+  board remain in the topic. An answer that cannot be used (not text, too
+  long, a case that was closed meanwhile) is deleted from the topic and the
+  manager gets a short self-deleting note in their private chat, or in the
+  topic when that chat is closed. A prompt left unanswered for 24 hours is
+  deleted, and an answer to a prompt that expired, or to one lost in a
+  restart, is deleted from the topic too, with a short private note to the
+  manager. Prompts are held in memory, so after a restart the button is
+  pressed again.
 - A text reply to the card itself from someone who may act on it gets the
   hint "Use the buttons under the case to reply or add a note", deleted after
   30 seconds; it changes nothing. Anyone else gets no answer.
@@ -198,8 +216,10 @@ translation later is a copy change.
     `globalReviewers`.
   A press from anyone else, or from anywhere else, gets a short "not
   authorized" answer and changes nothing. A forced-reply answer counts only
-  in the reviewer's own private chat, from a reviewer still allowed to act
-  on the case. In the team chat, card replies and actions from anyone but a
+  where the prompt was posted: for a team card in the topic, from the
+  manager who pressed the button; for a confidential card in the reviewer's
+  own private chat, from a reviewer still allowed to act on the case. In
+  the team chat, card replies and actions from anyone but a
   manager in the topic are ignored without an answer, anonymous group
   admins included.
 - `/case <reference>` works in a reviewer's private chat only. It reposts
@@ -223,8 +243,9 @@ translation later is a copy change.
   action, an added detail, the withdrawal) first marks each delivered copy
   as behind, and each copy is cleared once Telegram accepts its edit. The
   hourly batch retries the copies still behind. While the acting reviewer's
-  own copy is behind, their prompt and answer stay in the chat and they get
-  "Saved. The card will update shortly."; both are deleted once the batch
+  own copy is behind, their prompt and answer stay in the chat (the topic,
+  for a team card) and they get "Saved. The card will update shortly." as a
+  short note in their private chat; both are deleted once the batch
   updates that copy (held in memory, so a restart leaves them in place). A
   card message that no longer exists, or a chat the bot may no longer write
   to (403: the reviewer blocked the bot), is given up on and logged as
@@ -335,7 +356,7 @@ In the team topic (anywhere else in the team chat commands are ignored):
   the command is deleted, and a manager gets "Use this in your private chat
   with the bot." in that private chat.
 - Every other message is ignored, except a manager's direct reply to a
-  card (see Reviewer flow).
+  card or to a prompt (see Reviewer flow).
 
 In a manager's private chat every manager command works, and the answers
 stay there, silent and self-deleting (after 2 minutes for `/whatsup`, after
@@ -405,13 +426,14 @@ Other rules for managers:
 
 - The pause, silent mode and board settings are stored in the
   `bot_settings` table and survive a restart.
-- Text actions on a team card (Implemented, Declined, Reply, Note) answer
-  the button with "Check your private chat with the bot" and ask for the
-  text there, by forced reply. The answer is accepted only in that private
-  chat, from a manager still in `managers`, and updates the card in the
-  topic. A manager who never started the bot gets an alert on the button:
-  "Open @<bot username> and press Start first". Seen and In progress answer
-  with a toast and edit the card; nothing is posted.
+- Text actions on a team card (Implemented, Declined, Reply, Note) are
+  asked for in the topic (see "Reviewer flow"): a silent prompt under the
+  card, addressed to the manager who pressed the button by a text mention,
+  with a selective force reply. The answer is accepted only in the topic,
+  as a reply to that prompt, from the same manager while still in
+  `managers`; the prompt and the answer are deleted once the card shows
+  the change. Seen and In progress answer with a toast and edit the card;
+  nothing is posted.
 - A manager's text reply to a card in the topic gets the hint "Use the
   buttons under the case to reply or add a note" in their private chat (in
   the topic for 30 seconds if the private chat is not open).

@@ -143,25 +143,43 @@ describe('journey: a named idea from submission to closing', () => {
     expect(progressCard.buttons).toEqual(['impl', 'decl', 'reply', 'note']);
     expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | In progress | today`);
 
-    // 7. Reply: the prompt is private, the member receives the signed reply.
+    // 7. Reply: the prompt appears under the card in the topic, for the presser only.
     const teamTextBefore = teamMessages(h).length;
     await press(h, manager, 'reply', result.caseId);
-    expect(lastAnswer()).toBe('Check your private chat with the bot');
-    expect(h.tg.lastTextTo(manager.id)).toBe(
-      `Reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
+    expect(lastAnswer()).toBe('Reply to the bot’s message in the topic.');
+    expect(teamMessages(h)).toHaveLength(teamTextBefore + 1);
+    const replyPrompt = teamMessages(h).at(-1)!;
+    expect(replyPrompt.payload).toMatchObject({
+      message_thread_id: TEAM_TOPIC,
+      reply_parameters: { message_id: card.messageId },
+      reply_markup: { force_reply: true, selective: true },
+      disable_notification: true,
+    });
+    expect(String(replyPrompt.payload.text)).toContain(`<a href="tg://user?id=${manager.id}">Rita</a>`);
+    expect(plainText(String(replyPrompt.payload.text))).toBe(
+      `Rita, reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
     );
-    await answerPrompt(h, manager, 'We will link it from the menu.');
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    const replyAnswer = await answerPrompt(h, manager, 'We will link it from the menu.');
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Reply on your case ${result.reference}:\n\nWe will link it from the menu.\n\nUzSU Germany team`,
     );
     const repliedCard = await shownCard(result.caseId, CHATS.team);
     expect(repliedCard.text).toContain('Public replies:\n3 Oct, Rita: We will link it from the menu.');
     expect(repliedCard.text).toContain('Last action: Public reply by Rita');
-    expect(teamMessages(h)).toHaveLength(teamTextBefore);
+    // The prompt and the answer are gone from the topic once the card shows the reply.
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([
+      { chat_id: CHATS.team, message_id: replyPrompt.messageId },
+      { chat_id: CHATS.team, message_id: replyAnswer },
+    ]);
 
     // 8. Implemented with a result: the member receives it, the card closes.
     const boardEditsBefore = live('editMessageText').length;
-    await act(h, manager2, 'impl', result.caseId, 'The calendar is linked from /start.');
+    await press(h, manager2, 'impl', result.caseId);
+    expect(plainText(String(teamMessages(h).at(-1)!.payload.text))).toBe(
+      `Max, reply to this message with the result for ${result.reference}. The submitter will see it.`,
+    );
+    await answerPrompt(h, manager2, 'The calendar is linked from /start.');
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is linked from /start.\n\nUzSU Germany team`,
     );
@@ -177,13 +195,18 @@ describe('journey: a named idea from submission to closing', () => {
     expect((await shownBoard()).split('\n')).toEqual(['📋 Open cases (0)', 'No open cases.', '', 'Updated 3 Oct 2026, 14:34']);
     expect(live('sendMessage')).toHaveLength(1);
 
-    // 10. The member's own view agrees, and no stray message reached the team chat.
+    // 10. The member's own view agrees; only the card and the board remain in the topic, and nothing was sent to a manager's private chat.
     await h.send(privateText(alice, `/status ${result.key}`));
     const view = h.tg.lastTextTo(alice.id);
     expect(view).toContain('Status: Implemented');
     expect(view).toContain('Reply from the UzSU Germany team: We will link it from the menu.');
     expect(view).toContain('Implemented, result: The calendar is linked from /start.');
-    expect(teamMessages(h)).toHaveLength(1);
+    const board = (await h.app.settings.board())!;
+    const lingering = [...h.tg.shown.values()].filter((m) => m.chatId === CHATS.team && !m.deleted).map((m) => m.messageId);
+    expect(lingering.sort()).toEqual([card.messageId, board.messageId].sort());
+    expect(teamMessages(h).filter((m) => !h.tg.callsOf('deleteMessage').some((d) => d.payload.message_id === m.messageId))).toHaveLength(1);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    expect(h.tg.messagesTo(manager2.id)).toEqual([]);
     const events = await h.store.listEvents(result.caseId);
     expect(events.map((e) => [e.kind, e.toStatus ?? null, e.actorReviewerId])).toEqual([
       ['STATUS_CHANGE', 'SEEN', manager.id],

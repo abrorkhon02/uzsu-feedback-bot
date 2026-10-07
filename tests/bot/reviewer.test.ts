@@ -8,6 +8,7 @@ import {
   answerPrompt,
   cardsTo,
   createHarness,
+  lastPromptFor,
   press,
   submitCase,
   teamMessages,
@@ -83,6 +84,17 @@ function lastPrompt(chatId: number): { messageId: number; text: string; call: Ap
   return { messageId: call.messageId!, text: plainText(String(call.payload.text)), call };
 }
 
+/** The newest prompt sent to `who`, wherever it went: the team topic for a team card, else their private chat. */
+function promptFor(who: typeof manager): { messageId: number; text: string; call: ApiCall } {
+  const call = lastPromptFor(h, who);
+  return { messageId: call.messageId!, text: plainText(String(call.payload.text)), call };
+}
+
+/** A reply to a prompt in the team topic. */
+function replyInTopic(who: typeof manager, prompt: { messageId: number; text: string }, text: string | null) {
+  return h.send(groupText(who, CHATS.team, text, { replyTo: { messageId: prompt.messageId, text: prompt.text }, threadId: TEAM_TOPIC }));
+}
+
 /** Message ids the bot deleted in a chat. */
 function deletedIn(chatId: number): number[] {
   return h.tg.callsOf('deleteMessage').filter((c) => c.payload.chat_id === chatId).map((c) => c.payload.message_id as number);
@@ -145,27 +157,37 @@ describe('team buttons', () => {
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('IN_PROGRESS');
   });
 
-  it('Implemented sends a forced-reply prompt to the manager\'s private chat, and nothing to the team chat', async () => {
+  it('Implemented posts a selective forced-reply prompt under the card in the topic, and saves the answer', async () => {
     const result = await namedIdea();
-    const teamBefore = teamMessages(h).length;
+    const card = teamMessages(h)[0]!;
     await press(h, manager, 'impl', result.caseId);
-    expect(lastAnswer()).toBe('Check your private chat with the bot');
-    expect(teamMessages(h)).toHaveLength(teamBefore);
-    const prompt = lastPrompt(manager.id);
-    expect(prompt.text).toBe(`Reply to this message with the result for ${result.reference}. The submitter will see it.`);
-    expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true });
-    expect(prompt.call.payload.disable_notification).toBe(true);
-    expect(prompt.call.payload.message_thread_id).toBeUndefined();
+    expect(lastAnswer()).toBe('Reply to the bot’s message in the topic.');
+    // One new message in the team chat (the prompt), none in the manager's private chat.
+    expect(teamMessages(h)).toHaveLength(2);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    const prompt = promptFor(manager);
+    expect(prompt.call.payload).toMatchObject({
+      chat_id: CHATS.team,
+      message_thread_id: TEAM_TOPIC,
+      reply_parameters: { message_id: card.messageId, allow_sending_without_reply: true },
+      reply_markup: { force_reply: true, selective: true },
+      disable_notification: true,
+    });
+    // A text mention of the presser, so only they get the reply box.
+    expect(String(prompt.call.payload.text)).toBe(
+      `<a href="tg://user?id=${manager.id}">Rita</a>, reply to this message with the result for <code>${result.reference}</code>. The submitter will see it.`,
+    );
+    expect(prompt.text).toBe(`Rita, reply to this message with the result for ${result.reference}. The submitter will see it.`);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
     const answerId = await answerPrompt(h, manager, 'The calendar is now linked from /start.');
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('IMPLEMENTED');
     expect(record.closedOn).toBe('2026-10-03');
-    // No confirmation and nothing in the team chat: the card shows it, and
-    // the prompt and the answer are removed from the private chat.
-    expect(teamMessages(h)).toHaveLength(teamBefore);
-    expect(deletedIn(manager.id)).toEqual([prompt.messageId, answerId]);
+    // No confirmation: the card shows it, and the prompt and the answer are removed from the topic.
+    expect(teamMessages(h)).toHaveLength(2);
+    expect(deletedIn(CHATS.team)).toEqual([prompt.messageId, answerId]);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
     expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
     expect(lastCardEdit(CHATS.team)).toContain('Last action: Implemented by Rita');
     expect(h.tg.lastTextTo(alice.id)).toBe(
@@ -174,16 +196,19 @@ describe('team buttons', () => {
     expect(buttonTexts(edits(CHATS.team).at(-1)!)).toEqual(['Reply', 'Note']);
   });
 
-  it('Declined asks for a reason in the private chat and refuses an empty or non-text answer', async () => {
+  it('Declined asks for a reason in the topic and refuses an empty or non-text answer', async () => {
     const result = await namedIdea();
     await press(h, manager, 'decl', result.caseId);
-    const prompt = lastPrompt(manager.id);
+    const prompt = promptFor(manager);
     expect(prompt.text).toBe(
-      `Reply to this message with the reason for declining ${result.reference}. The submitter will see it.`,
+      `Rita, reply to this message with the reason for declining ${result.reference}. The submitter will see it.`,
     );
-    const replyTo = { messageId: prompt.messageId, text: prompt.text };
-    await h.send(privateReply(manager, null, replyTo));
+    const stickerId = h.tg.allCalls.length;
+    await replyInTopic(manager, prompt, null);
+    // The unusable answer is removed from the topic; the manager is told privately.
+    expect(deletedIn(CHATS.team)).toHaveLength(1);
     expect(h.tg.lastTextTo(manager.id)).toBe('Please reply with text.');
+    expect(h.tg.allCalls.slice(stickerId).some((c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.team)).toBe(false);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
     // The hint removes itself after 30 seconds; the prompt stays for the real answer.
     const hint = h.tg.messagesTo(manager.id).at(-1)!;
@@ -192,17 +217,18 @@ describe('team buttons', () => {
     h.tg.runScheduled();
     expect(deletedIn(manager.id)).toEqual([hint.messageId]);
 
-    await h.send(privateReply(manager, 'Out of budget this year.', replyTo));
+    await replyInTopic(manager, prompt, 'Out of budget this year.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
     expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nOut of budget this year.');
-    expect(h.tg.calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.team)).toHaveLength(1);
+    expect(lastCardEdit(CHATS.team)).toContain('Reason:\nOut of budget this year.');
+    expect(deletedIn(CHATS.team)).toContain(prompt.messageId);
   });
 
   it('Reply posts a public reply signed by the team and pushes it', async () => {
     const result = await namedIdea();
     await press(h, manager, 'reply', result.caseId);
-    expect(lastPrompt(manager.id).text).toBe(
-      `Reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
+    expect(promptFor(manager).text).toBe(
+      `Rita, reply to this message with the public reply for ${result.reference}. The submitter will see it, signed "UzSU Germany team".`,
     );
     await answerPrompt(h, manager, 'We will add it next week.');
     expect(lastCardEdit(CHATS.team)).toContain('Public replies:\n3 Oct, Rita: We will add it next week.');
@@ -212,18 +238,16 @@ describe('team buttons', () => {
     expect(pushText).not.toContain('Rita');
     const [event] = await h.store.listEvents(result.caseId);
     expect(event).toMatchObject({ kind: 'PUBLIC_REPLY', text: 'We will add it next week.', actorReviewerId: manager.id });
-    expect(teamMessages(h)).toHaveLength(1);
   });
 
   it('Note stores an internal note and never pushes it', async () => {
     const result = await namedIdea();
     const before = h.tg.messagesTo(alice.id).length;
     await press(h, manager, 'note', result.caseId);
-    expect(lastPrompt(manager.id).text).toBe(
-      `Reply to this message with the internal note for ${result.reference}. The submitter never sees it.`,
+    expect(promptFor(manager).text).toBe(
+      `Rita, reply to this message with the internal note for ${result.reference}. The submitter never sees it.`,
     );
     await answerPrompt(h, manager, 'Check with the IT lead first.');
-    expect(teamMessages(h)).toHaveLength(1);
     expect(lastCardEdit(CHATS.team)).toContain('Internal notes:\n3 Oct, Rita: Check with the IT lead first.');
     expect(lastCardEdit(CHATS.team)).toContain('Last action: Internal note by Rita');
     expect(h.tg.messagesTo(alice.id)).toHaveLength(before);
@@ -249,20 +273,40 @@ describe('team buttons', () => {
     expect(h.tg.lastTextTo(manager.id)).toBe('This prompt has expired. Press the button on the case card again.');
   });
 
-  it('shows an alert, and posts nothing, when the manager never started the bot', async () => {
+  it('does not need the private chat: a manager who never started the bot still gets the prompt in the topic', async () => {
     const result = await namedIdea();
-    const teamBefore = teamMessages(h).length;
     for (const action of ['impl', 'decl', 'reply', 'note']) {
       h.tg.failNext('sendMessage', 403, "Forbidden: bot can't initiate conversation with a user", manager.id);
       await press(h, manager, action, result.caseId);
-      const answer = answers().at(-1)!.payload;
-      expect(answer).toMatchObject({ text: 'Open @feedback_test_bot and press Start first', show_alert: true });
+      expect(lastAnswer()).toBe('Reply to the bot’s message in the topic.');
+    }
+    expect(answers().every((c) => c.payload.show_alert === undefined)).toBe(true);
+    expect(teamMessages(h)).toHaveLength(1 + 4);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    expect(h.logs.join('')).not.toContain('prompt_dm_failed');
+  });
+
+  it('answers the button with a toast when the prompt cannot be posted in the topic', async () => {
+    const result = await namedIdea();
+    h.tg.failNext('sendMessage', 400, 'Bad Request: message thread not found', CHATS.team, 'reply to this message');
+    await press(h, manager, 'note', result.caseId);
+    expect(lastAnswer()).toBe('The prompt could not be posted. Press the button again.');
+    expect(teamMessages(h)).toHaveLength(1);
+    expect(h.logs.join('')).toContain('prompt_topic_failed');
+  });
+
+  it('shows an alert, and posts nothing in the team chat, when a confidential reviewer never started the bot', async () => {
+    const result = await namedPerson();
+    const teamBefore = teamMessages(h).length;
+    for (const action of ['impl', 'decl', 'reply', 'note']) {
+      h.tg.failNext('sendMessage', 403, "Forbidden: bot can't initiate conversation with a user", secGen.id);
+      await press(h, secGen, action, result.caseId);
+      expect(answers().at(-1)!.payload).toMatchObject({ text: 'Open @feedback_test_bot and press Start first', show_alert: true });
     }
     expect(teamMessages(h)).toHaveLength(teamBefore);
-    expect(h.tg.messagesTo(manager.id)).toEqual([]);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
     expect(h.logs.join('')).toContain('prompt_dm_failed');
-    expect(h.logs.join('')).not.toContain(String(manager.id));
+    expect(h.logs.join('')).not.toContain(String(secGen.id));
   });
 });
 
@@ -391,17 +435,17 @@ describe('reviewer authorization', () => {
   });
 
   it('refuses a forced reply from someone who is not allowed to act', async () => {
-    const result = await namedIdea();
-    await press(h, manager, 'reply', result.caseId);
-    const prompt = lastPrompt(manager.id);
-    // The prompt lives in the manager's private chat; a reply to it from
-    // anyone else cannot come from there. A manager removed from the config
+    const result = await namedPerson();
+    await press(h, secGen, 'reply', result.caseId);
+    const prompt = lastPrompt(secGen.id);
+    // The prompt lives in the reviewer's private chat; a reply to it from
+    // anyone else cannot come from there. A reviewer removed from the config
     // meanwhile is refused too.
     await h.send(privateReply(outsider, 'Injected reply', { messageId: prompt.messageId, text: prompt.text }));
     expect(h.tg.textsTo(outsider.id)).toEqual(['This prompt has expired. Press the button on the case card again.']);
-    h.routing.managers = [manager2.id];
-    await answerPrompt(h, manager, 'Injected reply');
-    expect(h.tg.lastTextTo(manager.id)).toBe('You are not authorized to act on this case.');
+    h.routing.sensitiveReviewers = [deputy.id, chair.id];
+    await answerPrompt(h, secGen, 'Injected reply');
+    expect(h.tg.lastTextTo(secGen.id)).toBe('You are not authorized to act on this case.');
     expect(await h.store.listEvents(result.caseId)).toEqual([]);
     expect(h.tg.textsTo(alice.id).join('\n')).not.toContain('Injected reply');
   });
@@ -547,6 +591,164 @@ describe('/case', () => {
     const reposted = String(cardsTo(h, CHATS.team).at(-1)!.payload.text);
     expect(reposted).toContain(result.reference);
     for (const value of ['Hidden', 'hidden_member', String(anon.id)]) expect(reposted).not.toContain(value);
+  });
+});
+
+describe('team text actions in the topic', () => {
+  /** Every message the bot sent to the team chat that is still shown, as ids. */
+  function shownInTeam(): number[] {
+    return [...h.tg.shown.values()].filter((m) => m.chatId === CHATS.team && !m.deleted).map((m) => m.messageId);
+  }
+
+  it('mentions only the presser, and escapes the name', async () => {
+    const odd = user(6660009, 'Tom <b> & Co', undefined, 'Ng');
+    h.routing.managers = [...h.routing.managers, odd.id];
+    const result = await namedIdea();
+    await press(h, odd, 'note', result.caseId);
+    expect(String(lastPromptFor(h, odd).payload.text)).toBe(
+      `<a href="tg://user?id=${odd.id}">Tom &lt;b&gt; &amp; Co Ng</a>, reply to this message with the internal note for <code>${result.reference}</code>. The submitter never sees it.`,
+    );
+    await answerPrompt(h, odd, 'Fine.');
+    expect((await h.store.listEvents(result.caseId)).map((e) => e.actorName)).toEqual(['Tom <b> & Co Ng']);
+  });
+
+  it('deletes and ignores an answer from another manager, a non-manager or an anonymous admin, without a word', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'reply', result.caseId);
+    const prompt = promptFor(manager);
+    const sendsBefore = h.tg.calls.filter((c) => c.method === 'sendMessage').length;
+
+    const intruders = [
+      groupText(manager2, CHATS.team, 'From another manager', { replyTo: prompt, threadId: TEAM_TOPIC }),
+      groupText(outsider, CHATS.team, 'From a member of the group', { replyTo: prompt, threadId: TEAM_TOPIC }),
+      groupText(secGen, CHATS.team, 'From a confidential reviewer', { replyTo: prompt, threadId: TEAM_TOPIC }),
+      groupText(user(1087968824, 'Group'), CHATS.team, 'From an anonymous admin', { replyTo: prompt, threadId: TEAM_TOPIC, senderChat: true }),
+    ];
+    for (const update of intruders) {
+      const before = h.tg.callsOf('deleteMessage').length;
+      await h.send(update);
+      expect(h.tg.callsOf('deleteMessage').slice(before).map((c) => c.payload)).toEqual([
+        { chat_id: CHATS.team, message_id: update.message!.message_id },
+      ]);
+    }
+    // Nothing saved, nothing said anywhere, the prompt is still there.
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+    expect(h.tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(sendsBefore);
+    expect(h.tg.textsTo(alice.id).join('\n')).not.toContain('From ');
+    expect(shownInTeam()).toContain(prompt.messageId);
+
+    // The presser can still answer it.
+    await answerPrompt(h, manager, 'The real reply.');
+    expect((await h.store.listEvents(result.caseId)).map((e) => [e.text, e.actorReviewerId])).toEqual([['The real reply.', manager.id]]);
+    expect(shownInTeam()).not.toContain(prompt.messageId);
+  });
+
+  it('deletes the answer of a presser who is no longer a manager, and saves nothing', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'note', result.caseId);
+    const prompt = promptFor(manager);
+    h.routing.managers = [manager2.id];
+    const answerId = await answerPrompt(h, manager, 'Too late.');
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([answerId]);
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+    expect(shownInTeam()).toContain(prompt.messageId);
+  });
+
+  it('takes an answer in the topic only: the same reply outside it is deleted and saves nothing', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'note', result.caseId);
+    const prompt = promptFor(manager);
+    const update = groupText(manager, CHATS.team, 'Wrong place.', { replyTo: prompt });
+    await h.send(update);
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: update.message!.message_id }]);
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+  });
+
+  it('deletes the prompt of the topic when it expires, and an answer to it afterwards', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'note', result.caseId);
+    const prompt = promptFor(manager);
+    h.now.value = new Date(h.now.value.getTime() + 23 * 60 * 60 * 1000);
+    await h.app.purgeSessions();
+    expect(h.tg.callsOf('deleteMessage')).toEqual([]);
+    h.now.value = new Date(h.now.value.getTime() + 2 * 60 * 60 * 1000);
+    await h.app.purgeSessions();
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: prompt.messageId }]);
+
+    // A late answer (the prompt may still be on screen on another client) is deleted, and only the manager hears of it, privately.
+    const teamSends = teamMessages(h).length;
+    const answerId = await answerPrompt(h, manager, 'Late.');
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: CHATS.team, message_id: answerId });
+    expect(teamMessages(h)).toHaveLength(teamSends);
+    expect(h.tg.lastTextTo(manager.id)).toBe('This prompt has expired. Press the button on the case card again.');
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+  });
+
+  it('deletes an answer to an unknown prompt in the topic, as after a restart', async () => {
+    await namedIdea();
+    const stale = { messageId: 99999, text: 'Rita, reply to this message with the result for UZ-AAAA.' };
+    const mine = groupText(manager, CHATS.team, 'Late answer', { replyTo: stale, threadId: TEAM_TOPIC });
+    await h.send(mine);
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: mine.message!.message_id }]);
+    expect(h.tg.lastTextTo(manager.id)).toBe('This prompt has expired. Press the button on the case card again.');
+    // Someone else: deleted, nothing said.
+    const theirs = groupText(outsider, CHATS.team, 'Me too', { replyTo: stale, threadId: TEAM_TOPIC });
+    const sends = h.tg.calls.filter((c) => c.method === 'sendMessage').length;
+    await h.send(theirs);
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: CHATS.team, message_id: theirs.message!.message_id });
+    expect(h.tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(sends);
+  });
+
+  it('refuses a status that is no longer possible, and removes both messages', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'impl', result.caseId);
+    const prompt = promptFor(manager);
+    await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: manager2.id, name: 'Max' }, 'No.');
+    const answerId = await answerPrompt(h, manager, 'Done.');
+    expect(h.tg.lastTextTo(manager.id)).toBe('This case is closed.');
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([prompt.messageId, answerId]);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
+  });
+
+  it('works the same on a card reposted with /case', async () => {
+    const result = await namedIdea();
+    await h.send(privateText(manager, `/case ${result.reference}`));
+    const reposted = teamMessages(h).at(-1)!;
+    expect(reposted.messageId).not.toBe(teamMessages(h)[0]!.messageId);
+    await h.send(groupCallback(manager2, CHATS.team, `r:note:${result.caseId}`, TEAM_TOPIC, reposted.messageId));
+    const prompt = promptFor(manager2);
+    expect(prompt.call.payload).toMatchObject({
+      chat_id: CHATS.team,
+      message_thread_id: TEAM_TOPIC,
+      reply_parameters: { message_id: reposted.messageId },
+      reply_markup: { force_reply: true, selective: true },
+    });
+    await answerPrompt(h, manager2, 'From the reposted card.');
+    expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['From the reposted card.']);
+    expect(shownInTeam()).not.toContain(prompt.messageId);
+  });
+
+  it('keeps sensitive and global prompts in the reviewer\'s private chat, plain and out of the team chat', async () => {
+    const sensitive = await namedPerson();
+    const global = await namedPerson('global');
+    const teamBefore = h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team).length;
+    for (const [who, result] of [
+      [deputy, sensitive],
+      [chair, global],
+    ] as const) {
+      await press(h, who, 'note', result.caseId);
+      expect(lastAnswer()).toBe('Reply to the bot’s message to continue.');
+      const prompt = promptFor(who);
+      expect(prompt.call.payload.chat_id).toBe(who.id);
+      expect(prompt.call.payload.reply_markup).toEqual({ force_reply: true });
+      expect(prompt.call.payload.message_thread_id).toBeUndefined();
+      expect(prompt.call.payload.reply_parameters).toBeUndefined();
+      expect(String(prompt.call.payload.text)).not.toContain('tg://user');
+      const answerId = await answerPrompt(h, who, 'Private note.');
+      expect(deletedIn(who.id)).toEqual([prompt.messageId, answerId]);
+      expect((await h.store.listEvents(result.caseId)).map((e) => e.text)).toEqual(['Private note.']);
+    }
+    expect(h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team)).toHaveLength(teamBefore);
   });
 });
 

@@ -414,8 +414,12 @@ export const reviewer = {
   relayNote: (name: string, reference: string, text: string) =>
     `${esc(name)} added an internal note on ${code(reference)}:\n\n${esc(text)}`,
   promptSent: 'Reply to the bot’s message to continue.',
-  /** Toast on a team card's text button: the prompt is in the presser's private chat (plain text). */
-  checkPrivateChat: 'Check your private chat with the bot',
+  /** Toast on a team card's text button: the prompt is under the card in the topic (plain text). */
+  promptInTopic: 'Reply to the bot’s message in the topic.',
+  /** Toast when the prompt could not be posted in the topic (plain text). */
+  promptFailed: 'The prompt could not be posted. Press the button again.',
+  /** A prompt in the team topic: a text mention of the manager who pressed the button, then the prompt. */
+  topicPrompt: (userId: number, name: string, prompt: string) => `<a href="tg://user?id=${userId}">${esc(name)}</a>, ${prompt}`,
   /** Alert when the bot cannot write to a manager who never started it (plain text). */
   startBotFirst: (username: string) => `Open @${username} and press Start first`,
   /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */

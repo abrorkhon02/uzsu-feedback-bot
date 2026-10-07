@@ -20,6 +20,7 @@ import {
   type ApiCall,
   TEST_TOKEN,
   groupCallback,
+  groupText,
   privateCallback,
   privateReply,
   privateText,
@@ -236,21 +237,46 @@ export async function submitCase(
 export async function press(h: Harness, who: User, action: string, caseId: string): Promise<void> {
   const record = await h.store.findCaseById(caseId);
   if (record?.routeKey === 'team') {
-    await h.send(groupCallback(who, CHATS.team, `r:${action}:${caseId}`, TEAM_TOPIC));
+    // The button is on the card's own message, so a prompt can reply to it.
+    const card = (await h.store.listCards(caseId)).find((c) => c.chatId === CHATS.team);
+    await h.send(groupCallback(who, CHATS.team, `r:${action}:${caseId}`, TEAM_TOPIC, card?.messageId ?? undefined));
   } else {
     await h.send(privateCallback(who, `r:${action}:${caseId}`));
   }
 }
 
 /**
- * Answers the last forced-reply prompt the bot sent to `who`. Prompts go to
- * the reviewer's private chat, for team cards too. Returns the message id
- * of the answer.
+ * The newest forced-reply prompt the bot sent to `who`: in their private
+ * chat (sensitive and global cases), or in the team topic with a text
+ * mention of them (team cases).
+ */
+export function lastPromptFor(h: Harness, who: User): ApiCall {
+  const marker = 'reply to this message with';
+  const mention = `tg://user?id=${who.id}`;
+  const prompt = h.tg.calls
+    .filter((c) => c.method === 'sendMessage' && !c.failed)
+    .filter((c) => {
+      const text = String(c.payload.text);
+      if (!text.toLowerCase().includes(marker)) return false;
+      if (c.payload.chat_id === who.id) return true;
+      return c.payload.chat_id === CHATS.team && text.includes(mention);
+    })
+    .at(-1);
+  if (!prompt) throw new Error('no prompt was sent to this reviewer');
+  return prompt;
+}
+
+/**
+ * Answers the last forced-reply prompt the bot sent to `who`. Returns the
+ * message id of the answer.
  */
 export async function answerPrompt(h: Harness, who: User, text: string | null): Promise<number> {
-  const prompt = h.tg.messagesTo(who.id).at(-1)!;
-  const replyTo = { messageId: prompt.messageId!, text: String(prompt.payload.text) };
-  const update = privateReply(who, text, replyTo);
+  const prompt = lastPromptFor(h, who);
+  const replyTo = { messageId: prompt.messageId!, text: plainText(String(prompt.payload.text)) };
+  const inTopic = prompt.payload.chat_id === CHATS.team;
+  const update = inTopic
+    ? groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC })
+    : privateReply(who, text, { messageId: replyTo.messageId, text: String(prompt.payload.text) });
   await h.send(update);
   return update.message!.message_id;
 }

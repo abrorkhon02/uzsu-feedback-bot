@@ -299,9 +299,9 @@ describe('round 9: /whatsup, /vibecheck and /help in a manager\'s private chat',
   });
 });
 
-describe('round 9: team cards never get a prompt in the group', () => {
-  it('asks for every text action in the private chat and posts nothing in the team chat', async () => {
-    const result = await submitCase(h, alice, idea('Prompts go private.'));
+describe('round 9: team text actions are asked for in the topic and leave nothing behind', () => {
+  it('asks for every text action under the card, and removes each prompt and answer', async () => {
+    const result = await submitCase(h, alice, idea('Prompts stay in the topic.'));
     const teamSends = () => h.tg.calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === CHATS.team);
     const before = teamSends().length;
     await act(h, manager, 'note', result.caseId, 'A note.');
@@ -310,10 +310,21 @@ describe('round 9: team cards never get a prompt in the group', () => {
     const second = await submitCase(h, alice, idea('Second.'));
     const beforeSecond = teamSends().length;
     await act(h, manager, 'impl', second.caseId, 'A result.');
-    expect(teamSends()).toHaveLength(beforeSecond);
-    expect(beforeSecond).toBe(before + 1); // Only the second card itself.
+    // Three prompts for the first case, the second card, one prompt for the second case.
+    expect(beforeSecond).toBe(before + 3 + 1);
+    expect(teamSends()).toHaveLength(beforeSecond + 1);
+    // Every prompt is deleted again, with every answer; nothing but the cards and the board stays.
+    const board = (await h.app.settings.board())!;
+    const lingering = [...h.tg.shown.values()].filter((m) => m.chatId === CHATS.team && !m.deleted);
+    expect(lingering.map((m) => m.messageId).sort()).toEqual(
+      [
+        board.messageId,
+        ...(await Promise.all([result, second].map((r) => h.store.listCards(r.caseId)))).map((copies) => copies[0]!.messageId),
+      ].sort(),
+    );
+    expect(h.tg.callsOf('deleteMessage')).toHaveLength(2 * 4);
     const card = plainText(String(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team).at(-2)!.payload.text));
-    expect(card).toContain('3 Oct, Rita: A note.');
+    expect(card).toContain('3 Oct, Rita: A reply.');
     expect((await h.store.findCaseById(second.caseId))!.status).toBe('IMPLEMENTED');
   });
 

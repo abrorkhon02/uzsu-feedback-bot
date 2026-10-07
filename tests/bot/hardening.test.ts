@@ -8,6 +8,7 @@ import {
   act,
   cardsTo,
   createHarness,
+  lastPromptFor,
   press,
   submitCase,
   tap,
@@ -16,7 +17,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
-import { groupCallback, plainText, privateReply, privateText, user } from '../helpers/telegram';
+import { groupCallback, groupText, plainText, privateText, user } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -497,13 +498,16 @@ describe('round 3: push order and single dispatch', () => {
   it('sends exactly once when an immediate send overlaps a batch retry', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, reviewer, 'reply', result.caseId);
-    const prompt = h.tg.messagesTo(reviewer.id).at(-1)!;
+    const prompt = lastPromptFor(h, reviewer);
 
     // The immediate push of the reply is held in flight, with its pending
     // flag still set, while the hourly batch runs.
     const gate = h.tg.gateNextSend(alice.id);
     const immediate = h.send(
-      privateReply(reviewer, 'One reply only.', { messageId: prompt.messageId!, text: String(prompt.payload.text) }),
+      groupText(reviewer, CHATS.team, 'One reply only.', {
+        replyTo: { messageId: prompt.messageId!, text: plainText(String(prompt.payload.text)) },
+        threadId: TEAM_TOPIC,
+      }),
     );
     await gate.started;
     expect(await h.store.listPushPending(result.caseId)).toHaveLength(1);

@@ -251,8 +251,10 @@ Feedback" forum topic of the UzSU Germany leadership team chat.
    fails silently and nothing else changes.
 4. Each manager opens a private chat with the bot and presses Start once.
    Manager commands are used there, and everything the bot says in answer
-   to one manager (text prompts, command answers, hints) goes there, never
-   to the group.
+   to one manager (command answers, hints) goes there, never to the group.
+   The forced-reply prompts of text actions on team cards are the one
+   exception: they are posted in the topic, addressed to the manager who
+   pressed the button, and removed once answered.
 
 Being in the group does not authorize anyone: only the Telegram ids in
 `managers` may act on cards in the topic, and only from that topic.
@@ -298,11 +300,15 @@ Hidden aliases keep working without appearing in any menu: `/pause`,
 - The settings are stored in the `bot_settings` table and survive a
   restart. The order of held items is kept in memory: after a restart
   during a nap they post by submission date.
-- Implemented, Declined, Reply and Note on a team card answer the button
-  with "Check your private chat with the bot" and ask for the text there.
-  The answer updates the card in the topic. A manager who never started the
-  bot gets an alert on the button: "Open @<bot username> and press Start
-  first". Seen and In progress only edit the card.
+- Implemented, Declined, Reply and Note on a team card post a prompt in the
+  topic as a reply to the card, with a text mention of the manager who
+  pressed the button and a selective force reply, and answer the button with
+  "Reply to the bot’s message in the topic.". Only that manager's reply
+  counts; text from anyone else replying to the prompt is deleted. The
+  prompt and the answer are deleted once the card shows the change, so
+  the bot needs the "Delete messages" right to keep the topic clean. These
+  actions work for a manager who never started the bot. Seen and In
+  progress only edit the card.
 - A manager's direct reply to a card in the topic gets the hint "Use the
   buttons under the case to reply or add a note" in the private chat. The
   bot ignores every other message in the team chat.
@@ -381,16 +387,17 @@ reviewers' other messages are never deleted by the bot. Clear them by hand,
 or set Telegram's "Auto-delete messages" timer on the team chat and on each
 reviewer's private chat with the bot.
 
-Forced-reply prompts are the exception. They are always sent in the
-reviewer's private chat with the bot, for team cards too. Once a reviewer's
-answer is saved and the card shows it, the bot deletes its prompt and the
-answer, and a prompt left unanswered for
-24 hours is deleted on the next one-minute purge. Short hints ("Please reply
+Forced-reply prompts are the exception. A prompt for a team card is posted
+in the team topic; a prompt for a confidential card goes to the reviewer's
+private chat with the bot, and a reviewer who never started the bot gets an
+alert on the button. Once a reviewer's answer is saved and the card shows
+it, the bot deletes its prompt and the answer, and a prompt left unanswered
+for 24 hours is deleted on the next one-minute purge. Short hints ("Please reply
 with text.", "Use the buttons under the case to reply or add a note.") and
 command answers are deleted after 30 seconds (`/whatsup` after 2 minutes).
-In a private chat the bot may always do this; in the team topic, where only
-managers' command messages and the 15-second and 30-second fallback notes
-are deleted, it needs the "Delete messages" admin right (see above). Without
+In a private chat the bot may always do this; in the team topic, where
+managers' command messages, the 15-second and 30-second fallback notes,
+and the prompts and answers of text actions are deleted, it needs the "Delete messages" admin right (see above). Without
 it, or after the 48-hour window, the delete fails silently and the message
 stays. Prompts are held in memory: after a restart the bot can no
 longer delete prompts it sent before, and a reviewer presses the card button
@@ -404,8 +411,9 @@ hourly batch edits it again (`card_edit_failed` in the log, `refreshes` in
 the "batch retried" line). A 403 (the reviewer blocked the bot) is given up
 on at once (`card_edit_gave_up`), like a deleted card message.
 While the acting reviewer's own copy is behind, their prompt and answer stay
-in the chat with the hint "Saved. The card will update shortly.", and are
-deleted once the batch has updated that copy.
+in the chat (the topic, for a team card) with the hint "Saved. The card will
+update shortly." sent to their private chat, and are deleted once the batch
+has updated that copy.
 
 Reviewers act from their own accounts. Commands and replies sent as an
 anonymous group admin are ignored.

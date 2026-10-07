@@ -469,7 +469,7 @@ export function privateCallback(from: User, data: string, onMessage?: number): U
   };
 }
 
-export function groupCallback(from: User, chatId: number, data: string, threadId?: number): Update {
+export function groupCallback(from: User, chatId: number, data: string, threadId?: number, onMessage?: number): Update {
   return {
     update_id: updateId++,
     callback_query: {
@@ -478,7 +478,7 @@ export function groupCallback(from: User, chatId: number, data: string, threadId
       chat_instance: `group${chatId}`,
       data,
       message: {
-        message_id: messageId++,
+        message_id: onMessage ?? messageId++,
         date: 0,
         chat: { id: chatId, type: 'supergroup', title: 'Reviewers' },
         from: BOT_INFO,
