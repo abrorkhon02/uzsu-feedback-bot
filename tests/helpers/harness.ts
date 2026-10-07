@@ -233,7 +233,7 @@ export async function submitCase(
   return { reference, key, caseId: record.id };
 }
 
-/** A reviewer action button pressed where the card lives. */
+/** A reviewer action button pressed on the card message recorded for the presser's copy. */
 export async function press(h: Harness, who: User, action: string, caseId: string): Promise<void> {
   const record = await h.store.findCaseById(caseId);
   if (record?.routeKey === 'team') {
@@ -241,7 +241,9 @@ export async function press(h: Harness, who: User, action: string, caseId: strin
     const card = (await h.store.listCards(caseId)).find((c) => c.chatId === CHATS.team);
     await h.send(groupCallback(who, CHATS.team, `r:${action}:${caseId}`, TEAM_TOPIC, card?.messageId ?? undefined));
   } else {
-    await h.send(privateCallback(who, `r:${action}:${caseId}`));
+    // The button is on the presser's own card message (a made-up id when they have none).
+    const card = (await h.store.listCards(caseId)).find((c) => c.chatId === who.id);
+    await h.send(privateCallback(who, `r:${action}:${caseId}`, card?.messageId ?? undefined));
   }
 }
 

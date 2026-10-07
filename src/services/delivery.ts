@@ -460,7 +460,11 @@ export class Delivery {
   /**
    * Reposts the card for /case at the given place, which must hold one of
    * the case's copies, followed by every released detail the submitter
-   * added, through the same pending-notice path as a late delivery.
+   * added, through the same pending-notice path as a late delivery. Once
+   * the new message is recorded on the copy, the copy's previous card
+   * message is deleted (best effort), so the chat keeps one card per case.
+   * If that delete fails, the old message stays; its buttons are refused,
+   * since a press counts only on the recorded message.
    */
   repostCard(caseId: string, place: { chatId: number; threadId: number | null }): Promise<boolean> {
     return this.withCards(
@@ -481,11 +485,43 @@ export class Delivery {
           threadId: copy.kind === 'DM_CARD' ? null : place.threadId,
         };
         await this.cases.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
+        if (copy.messageId !== null && copy.messageId !== sent.message_id) {
+          await this.deleteQuietly(copy.chatId, copy.messageId);
+        }
         await this.drainNotices(record, live, events);
         return true;
       },
       false,
     );
+  }
+
+  /** Deletes a message; a refusal (no right, or past 48 hours) leaves it. */
+  private async deleteQuietly(chatId: number, messageId: number): Promise<void> {
+    try {
+      await this.api.deleteMessage(chatId, messageId);
+    } catch {
+      // The old message stays; nothing else changes.
+    }
+  }
+
+  /**
+   * A read-only view of a released team case for a manager's private chat:
+   * the card text as it reads now, and where its live card is in the team
+   * topic (null when it has no live message yet, for example while the
+   * team chat naps or the delivery waits for a retry). Writes nothing.
+   */
+  async teamCardView(caseId: string): Promise<{ text: string; live: { chatId: number; threadId: number | null; messageId: number } | null } | null> {
+    const record = await this.cases.findById(caseId);
+    if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
+    const events = await this.cases.listEvents(caseId);
+    const copy = (await this.cases.store.listCards(caseId)).find(
+      (c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId,
+    );
+    const live =
+      copy && copy.messageId !== null && !copy.deliveryPending
+        ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId }
+        : null;
+    return { text: this.renderCardText(record, events), live };
   }
 
   /** Best-effort removal of every copy, used by the retention job. */

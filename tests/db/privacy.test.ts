@@ -425,13 +425,12 @@ describe('anonymity guarantee', () => {
       expect(texts).toContain(result.reference);
       for (const needle of NEEDLES) expect(texts).not.toContain(needle);
     }
-    // In the team topic /case is not available: the manager is pointed to the private chat,
-    // and there a confidential case gets the uniform answer.
-    expect(h.tg.lastTextTo(reviewer.id)).toBe('Use this in your private chat with the bot.');
+    // In the team topic a confidential case gets the uniform answer there, as in the private chat.
+    expect(h.tg.textsTo(CHATS.team)).toEqual(['No case with that reference is available here.']);
+    expect(h.tg.messagesTo(reviewer.id)).toEqual([]);
     await h.send(privateText(reviewer, `/case ${result.reference}`));
     expect(h.tg.lastTextTo(reviewer.id)).toBe('No case with that reference is available here.');
     for (const needle of NEEDLES) expect(h.tg.textsTo(reviewer.id).join('\n')).not.toContain(needle);
-    expect(h.tg.textsTo(CHATS.team)).toEqual([]);
     expect(teamCallsMentioning(result.reference)).toEqual([]);
     expect(teamCallsMentioning('Receipts are missing')).toEqual([]);
   });

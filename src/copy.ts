@@ -188,10 +188,13 @@ export const switchCommandNames = switchCommands.map((c) => c.command);
  * (followed there by the member commands). Only the ids in `managers` may
  * use them. Each also answers to hidden aliases that are not in the menu.
  */
+/** /case, answered in the chat it is sent in. */
+const caseCommand = { command: 'case', description: 'show a case card here: /case UZ-XXXX' };
+
 export const managerCommands = [
   { command: 'whatsup', description: 'open cases' },
   ...switchCommands,
-  { command: 'case', description: 'post a case card again: /case UZ-XXXX' },
+  caseCommand,
   { command: 'help', description: 'list the commands' },
 ];
 
@@ -199,7 +202,7 @@ export const managerCommands = [
  * The menu in the private chat of each sensitive or global reviewer who is
  * not a manager (followed there by the member commands).
  */
-export const reviewerCommands = [...switchCommands];
+export const reviewerCommands = [...switchCommands, caseCommand];
 
 /** The team chat's menu for every member of the chat. */
 export const groupCommands = [
@@ -207,15 +210,16 @@ export const groupCommands = [
   { command: 'help', description: 'list the commands' },
 ];
 
-/** The team chat's menu for its admins (the switches still need `managers`). */
+/** The team chat's menu for its admins (the switches and /case still need `managers`). */
 export const groupAdminCommands = [
   { command: 'whatsup', description: 'refresh the pinned open-cases board' },
   ...switchCommands,
+  caseCommand,
   { command: 'help', description: 'list the commands' },
 ];
 
-/** Commands usable in the team topic; /case belongs in the private chat. */
-export const groupCommandNames = ['whatsup', ...switchCommandNames, 'help'];
+/** Commands usable in the team topic. */
+export const groupCommandNames = ['whatsup', ...switchCommandNames, 'case', 'help'];
 
 /** Hidden aliases of the manager commands, mapped to the menu names. */
 export const teamCommandAliases: Record<string, string> = {
@@ -260,8 +264,9 @@ export const team = {
   more: (n: number) => `and ${n} more`,
   boardTitle: (n: number) => bold(`📋 Open cases (${n})`),
   boardUpdated: (when: string) => `Updated ${when}`,
-  usePrivateChat: 'Use this in your private chat with the bot.',
-  caseReposted: (reference: string) => `Card ${code(reference)} posted again in the team topic.`,
+  /** /case for a team case in a manager's private chat: under the read-only card. */
+  caseLiveLink: (url: string) => `<a href="${esc(url)}">Open the live card in the team topic</a>`,
+  caseNotLive: 'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
   /** /vibecheck in the team topic. */
   settings: (paused: boolean, quiet: boolean, open: number) =>
     `${bold('Vibe check')}\n` +
@@ -286,8 +291,9 @@ export const team = {
     'Send them here, in your private chat with the bot.\n\n' +
     managerCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
     '\n\nThe switches (/takeanap, /wakeup, /shutup, /speak, /vibecheck) act on the chat they are sent in: ' +
-    'here on this chat, in the team topic on the team chat. In the team topic /whatsup refreshes the pinned board ' +
-    'and /help lists what works there.',
+    'here on this chat, in the team topic on the team chat. /case answers where it is sent: here it shows a team ' +
+    'card read-only with a link to the live card, in the team topic it posts the card again there. In the team ' +
+    'topic /whatsup refreshes the pinned board and /help lists what works there.',
   /** /help in the team topic: only what works there. */
   groupHelp: () =>
     `${bold('Commands here')}\n` +
@@ -297,8 +303,8 @@ export const team = {
     '/shutup: silent mode (managers)\n' +
     '/speak: notifications back on (managers)\n' +
     '/vibecheck: settings of this chat (managers)\n' +
-    '/help: this list\n\n' +
-    'Managers use /case in their private chat with the bot.',
+    '/case UZ-XXXX: post a team card here again (managers)\n' +
+    '/help: this list',
 };
 
 /** The bot's profile texts (plain text, set through the Bot API). */
@@ -430,6 +436,7 @@ export const PROMPT_MARKER = 'reply to this message with';
 export const reviewer = {
   fallbackName: 'Reviewer',
   notAuthorized: 'You are not authorized to act on this case.',
+  staleCard: 'This card was posted again. Use the newest card.',
   caseClosed: 'This case is closed.',
   notForward: 'The case is already at or past that status.',
   caseMissing: 'Case not found.',

@@ -103,7 +103,7 @@ describe('command menus', () => {
     expect(menus.slice(5).map((m) => m.scope)).toEqual(reviewerIds.map((id) => ({ type: 'chat', chat_id: id })));
     for (const m of menus.slice(5)) {
       expect(m.commands.map((c) => c.command)).toEqual([
-        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'new', 'status', 'privacy', 'myid', 'cancel',
+        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'new', 'status', 'privacy', 'myid', 'cancel',
       ]);
     }
   });
@@ -237,12 +237,12 @@ describe('runSmoke', () => {
       'PASS team topic id: set',
       'PASS command menu: private chats: 5 commands',
       'PASS command menu: team chat: 2 commands',
-      'PASS command menu: team chat administrators: 7 commands',
+      'PASS command menu: team chat administrators: 8 commands',
       'PASS command menu: manager 1 of 2: 13 commands',
       'PASS command menu: manager 2 of 2: 13 commands',
-      'PASS command menu: reviewer 1 of 3: 10 commands',
-      'PASS command menu: reviewer 2 of 3: 10 commands',
-      'PASS command menu: reviewer 3 of 3: 10 commands',
+      'PASS command menu: reviewer 1 of 3: 11 commands',
+      'PASS command menu: reviewer 2 of 3: 11 commands',
+      'PASS command menu: reviewer 3 of 3: 11 commands',
       'PASS database reachable: answered',
       'PASS database migrations: 3 applied, none pending',
     ]);

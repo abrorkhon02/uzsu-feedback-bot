@@ -511,31 +511,168 @@ describe('push to named submitters only', () => {
 });
 
 describe('/case', () => {
-  it('reposts a team card in the team topic from a manager\'s private chat and points the copy at it', async () => {
+  const NOT_HERE = 'No case with that reference is available here.';
+  /** A command in the team topic. */
+  const inTopic = (who: typeof manager, text: string) => h.send(groupText(who, CHATS.team, text, { threadId: TEAM_TOPIC }));
+  /** Card messages still shown in a chat. */
+  const shownCards = (chatId: number) =>
+    [...h.tg.shown.values()].filter((m) => m.chatId === chatId && !m.deleted && m.buttons.some((b) => b.startsWith('r:')));
+  /** Every call that touched the team chat, the board included. */
+  const teamCalls = () => h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team);
+  /** The team card link for a message in the test topic. */
+  const link = (messageId: number) => `https://t.me/c/${String(CHATS.team).slice(4)}/${TEAM_TOPIC}/${messageId}`;
+
+  it('reposts a team card in the topic from the topic, keeping one card per case and saying nothing else', async () => {
     const result = await namedIdea();
-    await h.send(privateText(manager, `/case ${result.reference.toLowerCase()}`));
-    expect(h.tg.lastTextTo(manager.id)).toBe(`Card ${result.reference} posted again in the team topic.`);
-    const reposted = teamMessages(h).at(-1)!;
-    expect(teamMessages(h)).toHaveLength(2);
+    const original = (await h.store.listCards(result.caseId))[0]!.messageId!;
+    const before = h.tg.calls.length;
+    await inTopic(manager, `/case ${result.reference.toLowerCase()}`);
+    const calls = h.tg.calls.slice(before);
+    const reposted = cardsTo(h, CHATS.team).at(-1)!;
+    // The command is deleted, the card is posted again, and then the old card is deleted.
+    expect(calls.map((c) => [c.method, c.payload.chat_id, c.payload.message_id ?? null])).toEqual([
+      ['deleteMessage', CHATS.team, expect.any(Number)],
+      ['sendMessage', CHATS.team, null],
+      ['deleteMessage', CHATS.team, original],
+    ]);
+    expect(reposted.payload).toMatchObject({ message_thread_id: TEAM_TOPIC });
     expect(String(reposted.payload.text)).toContain(result.reference);
-    expect(reposted.payload.message_thread_id).toBe(TEAM_TOPIC);
+    expect(reposted.payload.disable_notification).toBeUndefined();
     const [copy] = await h.store.listCards(result.caseId);
     expect(copy!.messageId).toBe(reposted.messageId);
+
+    // Twice: still exactly one card for the case in the topic.
+    await inTopic(manager2, `/case ${result.reference}`);
+    expect(shownCards(CHATS.team).map((m) => m.messageId)).toEqual([(await h.store.listCards(result.caseId))[0]!.messageId]);
+    expect(cardsTo(h, CHATS.team)).toHaveLength(3);
+    // No confirmation anywhere, and nothing in the managers' private chats.
+    expect(teamMessages(h).filter((m) => !String(m.payload.text).includes(result.reference))).toEqual([]);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+    expect(h.tg.messagesTo(manager2.id)).toEqual([]);
   });
 
-  it('reposts a DM card in the reviewer\'s own chat only', async () => {
+  it('refuses the buttons of an old card whose delete failed, without acting on the case', async () => {
+    const result = await namedIdea();
+    const old = (await h.store.listCards(result.caseId))[0]!.messageId!;
+    // The first refusal hits the command message, the second the old card.
+    h.tg.failNext('deleteMessage', 400, 'Bad Request: message can\'t be deleted', CHATS.team);
+    h.tg.failNext('deleteMessage', 400, 'Bad Request: message can\'t be deleted', CHATS.team);
+    await inTopic(manager, `/case ${result.reference}`);
+    expect(shownCards(CHATS.team).map((m) => m.messageId)).toContain(old);
+    const fresh = (await h.store.listCards(result.caseId))[0]!.messageId!;
+    expect(fresh).not.toBe(old);
+
+    const sendsBefore = h.tg.callsOf('sendMessage').length;
+    for (const action of ['seen', 'prog', 'decl', 'note']) {
+      await h.send(groupCallback(manager, CHATS.team, `r:${action}:${result.caseId}`, TEAM_TOPIC, old));
+      expect(lastAnswer(), action).toBe('This card was posted again. Use the newest card.');
+    }
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+    expect(h.tg.callsOf('sendMessage')).toHaveLength(sendsBefore);
+    // The new card works.
+    await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC, fresh));
+    expect(lastAnswer()).toBe('Status set to Seen.');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
+  });
+
+  it('gives a confidential reference in the topic the same reply as an unknown one, and nothing else', async () => {
+    const person = await namedPerson();
+    const global = await namedPerson('global');
+    const replies: string[] = [];
+    for (const reference of [person.reference, global.reference, 'UZ-ZZZZ']) {
+      const before = h.tg.allCalls.length;
+      await inTopic(manager, `/case ${reference}`);
+      const calls = h.tg.allCalls.slice(before);
+      expect(calls.map((c) => [c.method, c.payload.chat_id]), reference).toEqual([
+        ['deleteMessage', CHATS.team],
+        ['sendMessage', CHATS.team],
+      ]);
+      expect(calls[1]!.payload).toMatchObject({ message_thread_id: TEAM_TOPIC, disable_notification: true });
+      replies.push(String(calls[1]!.payload.text));
+      expect(h.tg.scheduled.at(-1)!.ms).toBe(15_000);
+    }
+    expect(replies).toEqual([NOT_HERE, NOT_HERE, NOT_HERE]);
+    // Nothing of the confidential cases reached the team chat.
+    for (const t of teamCalls().map((c) => (typeof c.payload.text === 'string' ? c.payload.text : ''))) {
+      for (const absent of [person.reference, global.reference, 'shouted at volunteers', 'situation involving']) {
+        expect(t).not.toContain(absent);
+      }
+    }
+    // Their copies are untouched.
+    for (const r of SENSITIVE) expect(cardsTo(h, r.id)).toHaveLength(r.id === chair.id ? 2 : 1);
+  });
+
+  it('shows a team case read-only in a manager\'s private chat, with a link to the live card, and sends nothing to the team chat', async () => {
+    const result = await namedIdea();
+    const [copy] = await h.store.listCards(result.caseId);
+    const teamBefore = teamCalls().length;
+    await h.send(privateText(manager, `/case ${result.reference}`));
+    const view = h.tg.messagesTo(manager.id).at(-1)!;
+    const text = plainText(String(view.payload.text));
+    expect(text).toContain(result.reference);
+    expect(text).toContain('Members cannot find the event calendar.');
+    expect(text.endsWith('Open the live card in the team topic')).toBe(true);
+    expect(String(view.payload.text)).toContain(`<a href="${link(copy!.messageId!)}">`);
+    expect(view.payload.reply_markup).toBeUndefined();
+    expect(teamCalls()).toHaveLength(teamBefore);
+    // No copy is recorded for the view.
+    expect(await h.store.listCards(result.caseId)).toEqual([copy]);
+
+    // Again: the previous view is replaced.
+    await h.send(privateText(manager, `/case ${result.reference}`));
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: manager.id, message_id: view.messageId });
+    expect([...h.tg.shown.values()].filter((m) => m.chatId === manager.id && !m.deleted)).toHaveLength(1);
+    expect(teamCalls()).toHaveLength(teamBefore);
+    // A manager acting meanwhile is linked to the same live card.
+    await press(h, manager, 'seen', result.caseId);
+    await h.send(privateText(manager2, `/case ${result.reference}`));
+    expect(plainText(String(h.tg.messagesTo(manager2.id).at(-1)!.payload.text))).toContain('Status: Seen');
+  });
+
+  it('says in the private chat when a team card is not posted yet, instead of linking', async () => {
+    await h.send(groupText(manager, CHATS.team, '/takeanap', { threadId: TEAM_TOPIC }));
+    const held = await namedIdea();
+    await h.send(privateText(manager, `/case ${held.reference}`));
+    const view = String(h.tg.messagesTo(manager.id).at(-1)!.payload.text);
+    expect(plainText(view)).toContain(held.reference);
+    expect(plainText(view).endsWith(
+      'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
+    )).toBe(true);
+    expect(view).not.toContain('<a href');
+    expect(cardsTo(h, CHATS.team)).toEqual([]);
+  });
+
+  it('reposts a DM card in the reviewer\'s own chat only, and deletes the previous one', async () => {
     const result = await namedPerson();
+    const old = (await h.store.listCards(result.caseId)).find((c) => c.chatId === deputy.id)!.messageId!;
     await h.send(privateText(deputy, `/case ${result.reference}`));
     const reposted = h.tg.messagesTo(deputy.id).at(-1)!;
     expect(String(reposted.payload.text)).toContain(result.reference);
     const copy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === deputy.id)!;
     expect(copy.messageId).toBe(reposted.messageId);
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: deputy.id, message_id: old });
+    expect(shownCards(deputy.id).map((m) => m.messageId)).toEqual([reposted.messageId]);
+    // The other reviewers' copies are untouched.
+    for (const r of [secGen, chair]) expect(cardsTo(h, r.id)).toHaveLength(1);
 
-    // In the team topic /case is not available: the command is only removed.
+    // In the team topic: removed, and a reviewer who is not a manager gets nothing.
     const before = h.tg.calls.length;
-    await h.send(groupText(deputy, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    await inTopic(deputy, `/case ${result.reference}`);
     expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['deleteMessage', CHATS.team]]);
     expect(teamMessages(h)).toEqual([]);
+  });
+
+  it('refuses the buttons of an old DM card whose delete failed', async () => {
+    const result = await namedPerson();
+    const old = (await h.store.listCards(result.caseId)).find((c) => c.chatId === deputy.id)!.messageId!;
+    h.tg.failNext('deleteMessage', 400, 'Bad Request: message can\'t be deleted', deputy.id);
+    await h.send(privateText(deputy, `/case ${result.reference}`));
+    await h.send(privateCallback(deputy, `r:seen:${result.caseId}`, old));
+    expect(lastAnswer()).toBe('This card was posted again. Use the newest card.');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
+    await press(h, deputy, 'seen', result.caseId);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
   });
 
   it('gives one answer to everyone who may not see the case', async () => {
@@ -546,18 +683,15 @@ describe('/case', () => {
     await h.send(groupText(manager, CHATS.other, `/case ${result.reference}`));
     expect(h.tg.calls.slice(otherBefore).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.other]]);
     await h.send(privateText(manager, `/case ${person.reference}`));
-    expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
+    expect(h.tg.lastTextTo(manager.id)).toBe(NOT_HERE);
     await h.send(privateText(manager, '/case UZ-ZZZZ'));
-    expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
-    // In the team topic the command is removed, and a manager is pointed to the private chat.
-    const teamBefore = teamMessages(h).length;
-    await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
-    expect(h.tg.lastTextTo(manager.id)).toBe('Use this in your private chat with the bot.');
-    expect(teamMessages(h)).toHaveLength(teamBefore);
-    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
-    // Anyone else in the team chat: the command is removed, nothing is said.
+    expect(h.tg.lastTextTo(manager.id)).toBe(NOT_HERE);
+    // A reviewer who is not a manager may not see a team case.
+    await h.send(privateText(secGen, `/case ${result.reference}`));
+    expect(h.tg.lastTextTo(secGen.id)).toBe(NOT_HERE);
+    // Anyone else in the team topic: the command is removed, nothing is said.
     const before = h.tg.calls.length;
-    await h.send(groupText(outsider, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    await inTopic(outsider, `/case ${result.reference}`);
     expect(h.tg.calls.slice(before).map((c) => c.method)).toEqual(['deleteMessage']);
     // Someone who reviews nothing gets the member flow's usual answer in a private chat.
     await h.send(privateText(outsider, `/case ${result.reference}`));
@@ -573,8 +707,10 @@ describe('/case', () => {
       null,
     );
     await h.send(privateText(manager, `/case ${record.reference}`));
-    expect(h.tg.lastTextTo(manager.id)).toBe('No case with that reference is available here.');
-    expect(teamMessages(h)).toEqual([]);
+    expect(h.tg.lastTextTo(manager.id)).toBe(NOT_HERE);
+    await inTopic(manager, `/case ${record.reference}`);
+    expect(h.tg.textsTo(CHATS.team)).toEqual([NOT_HERE]);
+    expect(cardsTo(h, CHATS.team)).toEqual([]);
     expect(await h.app.runBatch()).toMatchObject({ cards: 1 });
     expect(String(cardsTo(h, CHATS.team).at(-1)!.payload.text)).toContain(record.reference);
   });
@@ -587,10 +723,15 @@ describe('/case', () => {
       body: 'Visible at once.',
       solution: 'Nothing to wait for.',
     });
-    await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    await inTopic(manager, `/case ${result.reference}`);
+    expect(cardsTo(h, CHATS.team)).toHaveLength(2);
     const reposted = String(cardsTo(h, CHATS.team).at(-1)!.payload.text);
     expect(reposted).toContain(result.reference);
-    for (const value of ['Hidden', 'hidden_member', String(anon.id)]) expect(reposted).not.toContain(value);
+    await h.send(privateText(manager, `/case ${result.reference}`));
+    const view = String(h.tg.messagesTo(manager.id).at(-1)!.payload.text);
+    for (const text of [reposted, view]) {
+      for (const value of ['Hidden', 'hidden_member', String(anon.id)]) expect(text).not.toContain(value);
+    }
   });
 });
 
@@ -712,9 +853,9 @@ describe('team text actions in the topic', () => {
 
   it('works the same on a card reposted with /case', async () => {
     const result = await namedIdea();
-    await h.send(privateText(manager, `/case ${result.reference}`));
-    const reposted = teamMessages(h).at(-1)!;
-    expect(reposted.messageId).not.toBe(teamMessages(h)[0]!.messageId);
+    await h.send(groupText(manager, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
+    const reposted = cardsTo(h, CHATS.team).at(-1)!;
+    expect(reposted.messageId).not.toBe(cardsTo(h, CHATS.team)[0]!.messageId);
     await h.send(groupCallback(manager2, CHATS.team, `r:note:${result.caseId}`, TEAM_TOPIC, reposted.messageId));
     const prompt = promptFor(manager2);
     expect(prompt.call.payload).toMatchObject({

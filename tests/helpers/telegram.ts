@@ -35,11 +35,11 @@ export interface ApiCall {
 }
 
 /** Tags the bot may use in HTML parse mode. */
-const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="tg:\/\/user\?id=\d+">$|^<\/a>$/;
+const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="(?:tg:\/\/user\?id=\d+|https:\/\/t\.me\/c\/\d+\/\d+\/\d+)">$|^<\/a>$/;
 
 /**
  * Checks text as Telegram's HTML parser would for the subset the bot uses:
- * only b, i, code and tg://user links, balanced, and no bare "<", ">" or "&".
+ * only b, i, code, tg://user links and t.me/c message links, balanced, and no bare "<", ">" or "&".
  * Returns a description of the first problem, or null.
  */
 export function htmlProblem(text: string): string | null {

@@ -297,7 +297,7 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     await h.send(groupCallback(reviewer, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC));
     expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id])).toEqual([['leaveChat', CHATS.team]]);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
-    await h.send(groupCallback(reviewer, NEW_TEAM_CHAT, `r:seen:${result.caseId}`, NEW_TEAM_TOPIC));
+    await h.send(groupCallback(reviewer, NEW_TEAM_CHAT, `r:seen:${result.caseId}`, NEW_TEAM_TOPIC, posted[0]!.messageId));
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     const edits = h.tg.calls.filter((c) => c.method === 'editMessageText');
     expect(edits.at(-1)!.payload.chat_id).toBe(NEW_TEAM_CHAT);
@@ -651,12 +651,15 @@ describe('round 5: notices to card copies are durable per copy', () => {
   it('reposts a team card in the topic with its details', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await addDetail(result.key, 'Team detail.');
-    // From the manager's private chat; the card goes to the team topic.
-    await h.send(privateText(reviewer, `/case ${result.reference}`));
+    // From the team topic; the card and its detail are posted there again.
+    await h.send(groupText(reviewer, CHATS.team, `/case ${result.reference}`, { threadId: TEAM_TOPIC }));
     const texts = h.tg.textsTo(CHATS.team);
     expect(texts.filter((t) => t.includes('Team detail.'))).toHaveLength(2);
     const last = teamMessages(h).at(-1)!;
     expect(last.payload.message_thread_id).toBe(TEAM_TOPIC);
+    // The detail replies to the new card, never to the deleted one.
+    const [copy] = await h.store.listCards(result.caseId);
+    expect(last.payload.reply_parameters).toMatchObject({ message_id: copy!.messageId });
   });
 
   it('logs failing notice counts at startup without ids', async () => {

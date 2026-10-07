@@ -222,15 +222,37 @@ translation later is a copy change.
   the team chat, card replies and actions from anyone but a
   manager in the topic are ignored without an answer, anonymous group
   admins included.
-- `/case <reference>` works in a reviewer's private chat only. It reposts
-  the card where the sender may act on it, followed by every detail the
-  submitter added that reviewers have received so far: a confidential card
-  in that private chat, a team card in the team topic (for a manager, who
-  is told "Card UZ-XXXX posted again in the team topic."). Any other
-  request from a reviewer gets one uniform answer that reveals nothing
-  about the case; someone who reviews nothing gets the member flow's usual
-  answer. In the team topic the command is removed and a manager is
-  pointed to the private chat.
+- `/case <reference>` is answered in the chat it is sent in:
+  - in the team topic, by a manager, for a team case: the command is
+    deleted and the card is posted again in the topic as a lasting
+    message, with its buttons and followed by every detail the submitter
+    added that reviewers have received so far. The new message is recorded
+    on the copy, and then the previous card message is deleted, so the
+    topic holds one card per case. Nothing else is posted. For any other
+    reference (confidential, global, unknown, not yet released, or
+    deleted by retention) a manager gets "No case with that reference is
+    available here." in the topic, silent, deleted after 15 seconds: the
+    same text for an unknown and a confidential reference, so it reveals
+    nothing. A malformed reference gets the usage line the same way.
+    Anyone else's command is deleted without an answer;
+  - in a manager's private chat, for a team case: the card is shown there
+    read-only, without buttons, as it reads now, followed by a link to
+    the live card in the topic
+    (`https://t.me/c/<chat id without -100>/<topic id>/<message id>`), or,
+    when the card has no live message yet (held by a nap or waiting for a
+    delivery retry), a note saying so. Nothing is sent to the team chat
+    and no copy is recorded. A repeated `/case` for the same case deletes
+    the previous view while the bot still remembers it (memory only);
+  - in a sensitive or global reviewer's private chat, for a case of their
+    route: their copy is posted again there with its buttons and the
+    details, and the previous card message of that copy is deleted;
+  - any other request from a reviewer in a private chat gets one uniform
+    answer that reveals nothing about the case; someone who reviews
+    nothing gets the member flow's usual answer.
+  Deleting the previous card message is best effort. When it fails (no
+  "Delete messages" right, or past 48 hours) the old message stays, and its
+  buttons answer "This card was posted again. Use the newest card." without
+  acting: a button counts only on the card message recorded for the copy.
 - Delivery is tracked per copy and per item. Each copy's card, and each
   notice owed to that copy (an added detail, the withdrawal, another
   reviewer's action), stays pending until Telegram accepts it, and the hourly
@@ -325,11 +347,11 @@ submission. Reviewers see name, username and timestamp on the card.
 The team chat holds the leadership and executives only. The switches
 (`/takeanap`, `/wakeup`, `/shutup`, `/speak`, `/vibecheck`) are kept per
 chat and act on the chat they are sent in: the team topic is one chat, and
-each reviewer's private chat with the bot is its own. The open cases list,
-`/case` and every other answer meant for one manager live in that manager's
-private chat with the bot, so each manager opens the bot and presses Start
-once. The team topic keeps the switches, `/whatsup`, `/help` and one pinned
-board.
+each reviewer's private chat with the bot is its own. `/case` is
+answered where it is sent too. The open cases list and every other answer
+meant for one manager live in that manager's private chat with the bot, so
+each manager opens the bot and presses Start once. The team topic keeps the
+switches, `/whatsup`, `/case`, `/help` and one pinned board.
 
 | Command | Hidden aliases | Team topic | Private chat |
 |---|---|---|---|
@@ -339,7 +361,7 @@ board.
 | `/shutup` | `/quiet`, `/shh` | Managers: silent mode in the team chat | Managers and reviewers: silent mode in this chat |
 | `/speak` | `/loud`, `/megaphone` | Managers: notifications back on | Managers and reviewers: notifications back on in this chat |
 | `/vibecheck` | `/settings` | Managers: the team chat's settings | Managers and reviewers: this chat's settings (managers also see the team topic's) |
-| `/case UZ-XXXX` | | Not here | Post a case card again |
+| `/case UZ-XXXX` | | Managers: post a team card again here, replacing the old one | Managers: a team card read-only with a link to the live card; reviewers: their confidential card again, replacing the old one |
 | `/help` | `/halp` | Anyone: the commands usable there | Managers: the manager commands |
 
 "Reviewers" here means the sensitive and global reviewers.
@@ -358,8 +380,11 @@ In the team topic (anywhere else in the team chat commands are ignored):
   the command is deleted without an answer.
 - `/help`: the command is deleted and the commands usable there are posted,
   deleted after 30 seconds.
-- `/case` is not available there: the command is deleted, and a manager
-  gets "Use this in your private chat with the bot." in that private chat.
+- `/case UZ-XXXX`, from managers only: the command is deleted and a team
+  card is posted again in the topic, replacing the old card message; any
+  other reference gets the uniform "no case" reply for 15 seconds (see
+  Reviewer flow). From anyone else the command is deleted without an
+  answer.
 - Every other message is ignored, except a manager's direct reply to a
   card or to a prompt (see Reviewer flow).
 
@@ -442,9 +467,9 @@ Command menus, set at startup and written only when they differ:
   member commands;
 - each sensitive or global reviewer's private chat who is not a manager
   (one menu per id, once for an id in both lists): /takeanap, /wakeup,
-  /shutup, /speak, /vibecheck, then the member commands;
+  /shutup, /speak, /vibecheck, /case, then the member commands;
 - the team chat: /whatsup and /help for everyone, and /whatsup, /takeanap,
-  /wakeup, /shutup, /speak, /vibecheck and /help for its admins.
+  /wakeup, /shutup, /speak, /vibecheck, /case and /help for its admins.
 
 A menu only shows commands; who may use them is decided by the routing
 lists. The hidden aliases keep working but appear in no menu. A failing menu

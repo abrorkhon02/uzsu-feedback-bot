@@ -1,7 +1,8 @@
 import { Composer, type Api } from 'grammy';
 import { findDepartment, isSwitchUser, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { caseKindLabel, groupCommandNames, managerCommands, switchCommandNames, team, teamCommandAliases } from '../copy';
+import { caseKindLabel, groupCommandNames, managerCommands, reviewer, switchCommandNames, team, teamCommandAliases } from '../copy';
 import { berlinDate, daysBetween } from '../domain/dates';
+import { normalizeReference } from '../domain/keys';
 import { logError, type Logger } from '../logger';
 import type { Board } from '../services/board';
 import type { CaseService } from '../services/caseService';
@@ -16,7 +17,10 @@ export const TEAM_REPLY_TTL_MS = 30 * 1000;
 export const CASES_TTL_MS = 2 * 60 * 1000;
 /** At most this many lines in the private-chat /whatsup list. */
 export const CASES_MAX_LINES = 30;
-/** Switch confirmations in the topic (/takeanap, /wakeup, /shutup, /speak, /vibecheck) delete themselves after this long. */
+/**
+ * Switch confirmations in the topic (/takeanap, /wakeup, /shutup, /speak,
+ * /vibecheck), and the /case refusal there, delete themselves after this long.
+ */
 export const GROUP_CONFIRM_TTL_MS = 15 * 1000;
 /** /help in the topic deletes itself after this long. */
 export const GROUP_HELP_TTL_MS = 30 * 1000;
@@ -53,8 +57,14 @@ const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !
  *   answer is a short message that deletes itself after 15 seconds. From
  *   anyone else the command is deleted without a word.
  * - /help: the commands usable there, deleted after 30 seconds.
- * - /case belongs in the private chat: the command is deleted and a manager
- *   is pointed to the private chat.
+ * - /case UZ-XXXX, from managers only: the command is deleted and a team
+ *   case's card is posted again in the topic as a lasting message, with
+ *   its buttons and the details added before; the previous card message is
+ *   deleted, so the topic keeps one card per case. Nothing else is said.
+ *   For any other reference (confidential, global, unknown, not released)
+ *   a manager gets the same 15-second "no case" reply as for an unknown
+ *   one, so it reveals nothing. From anyone else the command is deleted
+ *   without a word.
  *
  * In a manager's private chat every manager command works; a sensitive or
  * global reviewer's private chat takes the switches. The answers stay
@@ -130,6 +140,26 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   function commandName(ctx: BotContext): string {
     const typed = (ctx.msg?.text ?? '').slice(1).split(/[\s@]/)[0]!.toLowerCase();
     return teamCommandAliases[typed] ?? typed;
+  }
+
+  /**
+   * /case in the topic, from a manager: reposts a released team case's card
+   * there. Every other reference gets the same short reply as an unknown
+   * one, and nothing about it is looked up beyond its route.
+   */
+  async function caseInTopic(args: string): Promise<void> {
+    const reference = normalizeReference(args);
+    if (!reference) return inTopic(reviewer.caseUsage, GROUP_CONFIRM_TTL_MS);
+    const record = await cases.findByReference(reference);
+    if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
+      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
+      try {
+        if (await delivery.repostCard(record.id, place)) return;
+      } catch (error) {
+        logError(logger, error, 'case_repost_failed');
+      }
+    }
+    await inTopic(reviewer.caseNotHere, GROUP_CONFIRM_TTL_MS);
   }
 
   async function openCases() {
@@ -223,13 +253,13 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     if (msg.is_topic_message !== true || msg.message_thread_id !== routing.team.topicId) return;
     const name = commandName(ctx);
 
-    if (!groupCommandNames.includes(name)) {
-      // /case belongs in the private chat.
-      await quietDelete(ctx.chat.id, msg.message_id);
-      if (isManager(ctx)) await answer(ctx, team.usePrivateChat);
+    if (!groupCommandNames.includes(name)) return;
+    await quietDelete(ctx.chat.id, msg.message_id);
+    if (name === 'case') {
+      if (!isManager(ctx)) return; // Deleted without a word for everyone else.
+      await caseInTopic(ctx.match);
       return;
     }
-    await quietDelete(ctx.chat.id, msg.message_id);
     if (switchCommandNames.includes(name)) {
       if (!isManager(ctx)) return; // Deleted without a word for everyone else.
       await runSwitch(name, routing.team.chatId, ctx, (text) => inTopic(text, GROUP_CONFIRM_TTL_MS));

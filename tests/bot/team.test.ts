@@ -214,22 +214,26 @@ describe('round 11: who may use which command where', () => {
     expect(h.tg.allCalls.length).toBe(chatter);
   });
 
-  it('removes /case from the topic, and points managers to the private chat', async () => {
-    for (const name of ['case UZ-ZZZZ', 'case']) {
+  it('answers /case in the topic itself: a short silent reply to a manager, nothing to anyone else', async () => {
+    for (const [text, reply] of [
+      ['/case UZ-ZZZZ', 'No case with that reference is available here.'],
+      ['/case', 'Usage: /case UZ-XXXX'],
+    ] as const) {
       const before = h.tg.calls.length;
-      await command(manager, `/${name}`);
-      expect(h.tg.calls.slice(before).map((c) => [c.method, c.payload.chat_id]), `/${name}`).toEqual([
+      await command(manager, text);
+      const calls = h.tg.calls.slice(before);
+      expect(calls.map((c) => [c.method, c.payload.chat_id]), text).toEqual([
         ['deleteMessage', CHATS.team],
-        ['sendMessage', manager.id],
+        ['sendMessage', CHATS.team],
       ]);
-      expect(h.tg.lastTextTo(manager.id)).toBe('Use this in your private chat with the bot.');
+      expect(calls[1]!.payload).toMatchObject({ text: reply, message_thread_id: TEAM_TOPIC, disable_notification: true });
+      expect(h.tg.scheduled.at(-1)!.ms).toBe(15_000);
       // Anyone else: the command is removed, nothing is said.
       const otherBefore = h.tg.calls.length;
-      await command(outsider, `/${name}`);
-      expect(h.tg.calls.slice(otherBefore).map((c) => c.method), `/${name} by a member`).toEqual(['deleteMessage']);
+      await command(outsider, text);
+      expect(h.tg.calls.slice(otherBefore).map((c) => c.method), `${text} by a member`).toEqual(['deleteMessage']);
     }
-    expect(await h.app.settings.isPaused(CHATS.team)).toBe(false);
-    expect(teamMessages(h)).toEqual([]);
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
   });
 
   it('runs the switches from a manager in the topic, deletes the command and confirms for 15 seconds', async () => {
@@ -294,9 +298,8 @@ describe('round 11: who may use which command where', () => {
       '/shutup: silent mode (managers)',
       '/speak: notifications back on (managers)',
       '/vibecheck: settings of this chat (managers)',
+      '/case UZ-XXXX: post a team card here again (managers)',
       '/help: this list',
-      '',
-      'Managers use /case in their private chat with the bot.',
     ]);
     expect(h.tg.scheduled.at(-1)!.ms).toBe(30_000);
   });
@@ -391,7 +394,7 @@ describe('round 9: /whatsup, /vibecheck and /help in a manager\'s private chat',
     await dm(manager, '/help');
     const help = h.tg.lastTextTo(manager.id);
     for (const c of managerCommands) expect(help).toContain(`/${c.command}: ${c.description}`);
-    expect(help).toContain('/case: post a case card again: /case UZ-XXXX');
+    expect(help).toContain('/case: show a case card here: /case UZ-XXXX');
     expect(teamMessages(h).filter((m) => !String(m.payload.text).includes('UZ-')).map((m) => m.payload.text)).toEqual([
       'Silent mode on: no notification sounds in the team chat.',
     ]);
@@ -520,13 +523,15 @@ describe('round 11: command menus', () => {
     expect(menu('all_private_chats')).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
     expect(menu(`chat:${CHATS.team}`)).toEqual(['whatsup', 'help']);
     expect(menu(`chat_administrators:${CHATS.team}`)).toEqual([
-      'whatsup', 'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'help',
+      'whatsup', 'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'help',
     ]);
     for (const id of [manager.id, manager2.id]) {
       expect(menu(`chat:${id}`)).toEqual([...MANAGER_MENU, 'new', 'status', 'privacy', 'myid', 'cancel']);
     }
     for (const r of SENSITIVE) {
-      expect(menu(`chat:${r.id}`)).toEqual(['takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'new', 'status', 'privacy', 'myid', 'cancel']);
+      expect(menu(`chat:${r.id}`)).toEqual([
+        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'new', 'status', 'privacy', 'myid', 'cancel',
+      ]);
     }
     expect(h.tg.profile.commands[`chat:${manager.id}`]).toEqual([...managerCommands, ...memberCommands]);
     expect(h.tg.profile.commands[`chat:${CHATS.team}`]).toEqual(groupCommands);

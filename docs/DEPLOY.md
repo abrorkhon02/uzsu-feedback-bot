@@ -269,8 +269,8 @@ The switches (`/takeanap`, `/wakeup`, `/shutup`, `/speak`, `/vibecheck`)
 act on the chat they are sent in. In the team topic they switch the team
 chat and only managers may use them; in a private chat they switch that
 chat alone and managers, sensitive reviewers and global reviewers may use
-them. `/whatsup` (the list), `/case` and `/help` are manager commands of
-the private chat. Answers in a private chat delete themselves after 30
+them. `/case` is answered where it is sent (see the table). `/whatsup`
+(the list) and `/help` are manager commands of the private chat. Answers in a private chat delete themselves after 30
 seconds (`/whatsup` after 2 minutes); anyone else sending these commands in
 a private chat gets the member menu hint.
 
@@ -284,7 +284,8 @@ a private chat gets the member menu hint.
 | `/shutup` | Team topic (managers), or private chat (managers and reviewers) | Silent mode for that chat: every bot message to it arrives without a notification sound. Other chats are not affected. |
 | `/speak` | Same as `/shutup` | Notifications back on in that chat (the default). Edits, prompts, hints and the board stay silent. |
 | `/vibecheck` | Same as `/shutup` | In the topic: the team chat's nap, silent mode and open team cases. In a private chat: this chat's nap and silent mode, and for a manager the team topic's too. |
-| `/case UZ-XXXX` | Private chat | Post a case card again: a team card in the team topic, a confidential card in the reviewer's own private chat. Works while napping too. |
+| `/case UZ-XXXX` | Team topic (managers) | Post a team card again in the topic, with its buttons and details, and delete the previous card message, so the topic keeps one card per case. Any other reference gets "No case with that reference is available here." for 15 seconds, the same for unknown and confidential references. Works while napping too. |
+| `/case UZ-XXXX` | Private chat | A manager sees a team card read-only, with a link to the live card in the topic (or a note that it is not posted yet); nothing is sent to the team chat. A sensitive or global reviewer gets their own card again, and the previous one is deleted. |
 | `/help` | Both | In the private chat: the manager commands. In the topic: the commands usable there, for 30 seconds. |
 
 In the topic every switch command is deleted and its answer is posted
@@ -296,10 +297,12 @@ Hidden aliases keep working without appearing in any menu: `/pause`,
 `/speak`; `/cases` for `/whatsup`; `/settings` for `/vibecheck`; `/halp` for
 `/help`.
 
-- In the team topic, `/case` is not available: the command is deleted and a
-  manager gets "Use this in your private chat with the bot." privately. A
-  switch from anyone but a manager is deleted without an answer. Every
-  command outside the topic is ignored.
+- In the team topic, a switch or `/case` from anyone but a manager is
+  deleted without an answer. Every command outside the topic is ignored.
+- When the old card message cannot be deleted after `/case` (no "Delete
+  messages" right, or older than 48 hours), it stays, and its buttons
+  answer "This card was posted again. Use the newest card." without
+  acting.
 - The open-cases board is one pinned bot message in the topic: "📋 Open
   cases (N)", a line per open team case, and "Updated <date, time>". The
   bot edits that same message when a team case is released, changes status
@@ -345,11 +348,11 @@ command menus and writes each one only when it differs from `src/copy.ts`:
   /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case, /help, then the
   member commands;
 - each sensitive or global reviewer's private chat who is not a manager,
-  one menu per id: /takeanap, /wakeup, /shutup, /speak, /vibecheck, then
-  the member commands;
+  one menu per id: /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case,
+  then the member commands;
 - the team chat, for everyone: /whatsup, /help;
 - the team chat, for its admins: /whatsup, /takeanap, /wakeup, /shutup,
-  /speak, /vibecheck, /help.
+  /speak, /vibecheck, /case, /help.
 
 The same holds for its short description and description. A menu only
 shows commands; only ids in the routing lists get an answer. Telegram may
@@ -489,8 +492,8 @@ Team chat or topic:
   nothing more there. In a previous chat, the first update the bot receives
   from it (a button press, a command) makes it leave that chat. The next time something happens on a case, the
   bot posts a fresh card in the new topic and sends the update there.
-- Managers can call up any case at once with `/case UZ-XXXX` in their
-  private chat; the card is posted in the new topic.
+- Managers can call up any team case at once with `/case UZ-XXXX` in the
+  new topic; the card is posted there.
 - The open-cases board is stored with its chat: after a move the next
   change posts and pins a new board in the new topic.
 - Put the new chat id into the config and restart before adding the bot to

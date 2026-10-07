@@ -78,11 +78,15 @@ function failureText(reason: ReviewerFailure): string {
 /**
  * Reviewer flow. Authorization is by allowlist and by place:
  * - a team-route case (IDEA, FEEDBACK): buttons only in the team topic, by
- *   a user in `managers`; /case from a manager's private chat reposts the
- *   card in the topic;
+ *   a user in `managers`; /case in the topic reposts the card there
+ *   (team.ts), and /case in a manager's private chat shows the card there
+ *   read-only, with a link to the live card in the topic;
  * - a sensitive or global case: buttons and /case only in the acting
  *   reviewer's own private chat with the bot, by a user in
  *   `sensitiveReviewers` or `globalReviewers`.
+ * A button counts only on the card message recorded for the copy: a press
+ * on an older card message (one /case replaced but could not delete) is
+ * refused without acting.
  *
  * Text actions (Implemented, Declined, Reply, Note) ask for the text by
  * forced reply, where the card is:
@@ -106,6 +110,16 @@ function failureText(reason: ReviewerFailure): string {
  * edit, the prompt and the answer stay until the hourly batch brings the
  * card up to date.
  */
+/**
+ * A link to a message in a forum topic of a supergroup:
+ * https://t.me/c/<chat id without -100>/<topic id>/<message id>. Without a
+ * topic the topic part is left out.
+ */
+export function topicMessageLink(place: { chatId: number; threadId: number | null; messageId: number }): string {
+  const internal = String(place.chatId).replace(/^-100/, '');
+  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
+}
+
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   const { routing, cases, delivery, logger, api } = deps;
   const now = deps.now ?? Date.now;
@@ -242,12 +256,24 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return { ok: true, cardCurrent: !refresh.failedChatIds.includes(cardChat) };
   }
 
+  /** Whether the pressed message is the card message recorded for the presser's copy. */
+  async function isCurrentCard(ctx: BotContext, record: CaseRecord): Promise<boolean> {
+    const pressed = ctx.callbackQuery?.message?.message_id;
+    const cardChat = cardChatOf(record, ctx.from!.id);
+    const copy = (await cases.store.listCards(record.id)).find((c) => c.chatId === cardChat);
+    return pressed !== undefined && copy?.messageId === pressed;
+  }
+
   composer.callbackQuery(CALLBACK, async (ctx) => {
     const action = ctx.match[1] as ReviewerAction;
     const caseId = ctx.match[2]!;
     const record = await cases.findById(caseId);
     if (!visible(record) || !isAuthorized(ctx, record)) {
       await ctx.answerCallbackQuery({ text: reviewer.notAuthorized });
+      return;
+    }
+    if (!(await isCurrentCard(ctx, record))) {
+      await ctx.answerCallbackQuery({ text: reviewer.staleCard });
       return;
     }
 
@@ -318,12 +344,20 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await ctx.answerCallbackQuery({ text: inTopic ? reviewer.promptInTopic : reviewer.promptSent });
   });
 
-  // /case UZ-XXXX, in a reviewer's private chat only (in the team topic
-  // team.ts points managers here; other groups are left). A sensitive or
-  // global case is reposted in that private chat; a team case is reposted
-  // in the team topic, where it may be acted on, for a manager. Any other
-  // request from a reviewer gets the same answer, so it reveals nothing
-  // about the case. Anyone who reviews nothing gets the member flow.
+  // The last read-only team card view sent to each manager's private chat,
+  // keyed by "<chatId>:<caseId>", so a repeated /case replaces it. Memory
+  // only: after a restart an older view stays.
+  const caseViews = new Map<string, number>();
+
+  // /case UZ-XXXX in a private chat, answered there (the team topic is
+  // handled in team.ts; other groups are left). A sensitive or global case
+  // is reposted in the reviewer's own chat with its buttons, and the copy's
+  // previous card message is deleted. A team case is shown to a manager
+  // read-only (no buttons), with a link to the live card in the topic, or a
+  // note that it is not posted yet; nothing is sent to the team chat and no
+  // copy is recorded. Any other request from a reviewer gets the same
+  // answer, so it reveals nothing about the case. Anyone who reviews
+  // nothing gets the member flow.
   composer.chatType('private').command('case', async (ctx, next) => {
     const from = ctx.from.id;
     const reviews = [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(from);
@@ -332,9 +366,14 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     if (!reference) return void (await ctx.reply(reviewer.caseUsage));
     const record = await cases.findByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
-      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
-      if (await delivery.repostCard(record.id, place)) {
-        await ctx.reply(team.caseReposted(record.reference));
+      const view = await delivery.teamCardView(record.id);
+      if (view) {
+        const footer = view.live ? team.caseLiveLink(topicMessageLink(view.live)) : team.caseNotLive;
+        const sent = await ctx.reply(`${view.text}\n\n${footer}`, { link_preview_options: { is_disabled: true } });
+        const key = `${ctx.chat.id}:${record.id}`;
+        const previous = caseViews.get(key);
+        caseViews.set(key, sent.message_id);
+        if (previous !== undefined) await quietDelete(ctx.chat.id, previous);
         return;
       }
     } else if (visible(record) && isAuthorized(ctx, record)) {
