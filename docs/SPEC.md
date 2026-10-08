@@ -152,7 +152,25 @@ translation later is a copy change.
   submitter is told the case is closed.
 - Reviewers can post a public reply (the submitter sees it) or an internal
   note (the submitter never sees it) at any status.
-- Every status change and public reply is pushed to a named submitter's chat.
+- Every status change and public reply is pushed to a named submitter's chat,
+  combined per case: the push goes out once the case has had no new status
+  change or public reply for 60 seconds (each new one starts the 60 seconds
+  again), as one message with every pending update of the case in order.
+  A single update keeps its own wording ("Update on your case UZ-XXXX: the
+  status is now ..." or "Reply on your case UZ-XXXX: ..."). Two or more
+  read "Updates on your case UZ-XXXX:", then one block per update
+  ("• Status: In progress", "• Status: Implemented. Result:" with the text,
+  "• Reply:" with the text), separated by blank lines, and the signature.
+  A combined message longer than Telegram allows is split into several, in
+  order, without leaving an update out. A pending status is left out only
+  when a later status or the withdrawal already overtook it outside this
+  message, so the member never receives an outdated status on its own.
+  Notes, added details and withdrawals are never pushed.
+- Pending pushes are stored on the events (`push_pending`), so a restart
+  loses none: at startup, and in the hourly batch, every case whose newest
+  pending update is at least 60 seconds old is pushed; the in-memory timer
+  only makes it prompt. A refused send keeps its updates pending for the
+  batch; a blocked bot (403) drops them.
   Anonymous submitters are never pushed to: they read updates with
   `/status <key>`, and the bot tells them so when the case is created.
 - Public replies are signed "UzSU Germany team", never with a reviewer's name.

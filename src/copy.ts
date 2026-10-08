@@ -428,6 +428,13 @@ export const push = {
   },
   publicReply: (reference: string, text: string) =>
     `Reply on your case ${code(reference)}:\n\n${esc(text)}\n\n${SIGNATURE}`,
+  /** Several updates on one case in one message: a header, one block per update, the signature. */
+  updates: (reference: string, blocks: string[]) =>
+    [`Updates on your case ${code(reference)}:`, ...blocks, SIGNATURE].join('\n\n'),
+  statusBlock: (status: CaseStatus, text: string | null) =>
+    `• Status: ${statusLabel[status]}` +
+    (text ? `. ${status === 'IMPLEMENTED' ? 'Result' : 'Reason'}:\n${esc(text)}` : ''),
+  replyBlock: (text: string) => `• Reply:\n${esc(text)}`,
 };
 
 /** Shared by every forced-reply prompt; used to recognise a stale prompt. */

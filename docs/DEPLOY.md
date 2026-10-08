@@ -388,7 +388,10 @@ reviewer has not started the bot or blocked it, the bot keeps that item
 pending for that reviewer and retries it in the hourly batch. The batch
 holds nothing back: every case and every submitter action, named or
 anonymous, is delivered at once, and the batch only retries deliveries that
-failed. Retention runs as a separate daily job. At startup the bot
+failed. Pushes to named submitters are the one deliberate wait: a case's
+status changes and public replies go out together once it has had no new
+one for 60 seconds. At startup, and in the batch, every case whose pushes
+are due is sent, so a restart loses none. Retention runs as a separate daily job. At startup the bot
 logs the counts:
 
 ```text

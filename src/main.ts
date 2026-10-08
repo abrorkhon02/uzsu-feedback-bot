@@ -50,6 +50,9 @@ async function main(): Promise<void> {
 
   await prisma.$connect();
   await app.reportPendingDms();
+  // Pushes saved before a restart whose debounce has passed go out now;
+  // the others get a timer.
+  await app.dispatchDuePushes().catch((error: unknown) => logError(logger, error, 'startup_push_failed'));
   // Command menu and profile texts; written only when they differ.
   await app.syncProfile();
   await app.bot.start({

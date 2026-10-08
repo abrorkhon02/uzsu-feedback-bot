@@ -16,7 +16,7 @@ import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, type Sleep } from './text';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { CaseService, type CaseServiceOptions } from './services/caseService';
-import { Delivery } from './services/delivery';
+import { Delivery, PUSH_DELAY_MS } from './services/delivery';
 import { runRetention } from './services/retention';
 import type { CaseStore } from './store/types';
 
@@ -34,6 +34,10 @@ export interface AppOptions {
   sleep?: Sleep;
   /** Runs a job later (hint deletion); tests capture the jobs instead. */
   schedule?: Schedule;
+  /** Runs a push debounce timer; tests capture these jobs separately. Defaults to `schedule`. */
+  pushSchedule?: Schedule;
+  /** How long a case waits without a new update before its pushes go out; PUSH_DELAY_MS by default. */
+  pushDelayMs?: number;
   /**
    * Innermost API transformer, installed before the HTML parse mode so it
    * sees the final payload. Tests pass the offline Telegram stub here.
@@ -48,6 +52,8 @@ export interface App {
   rateLimiter: DailyRateLimiter;
   sessions: PurgingMemoryStorage<SessionData>;
   runBatch: () => ReturnType<Delivery['runBatch']>;
+  /** Sends the pushes that are due (run at startup; the batch does the same). */
+  dispatchDuePushes: () => ReturnType<Delivery['dispatchDuePushes']>;
   /** Logs the number of failing reviewer DMs (counts only). */
   reportPendingDms: () => Promise<void>;
   runRetention: () => Promise<number>;
@@ -115,7 +121,10 @@ export function createApp(options: AppOptions): App {
     return prev(method, payload, signal);
   });
   const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board);
+  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board, {
+    delayMs: options.pushDelayMs ?? PUSH_DELAY_MS,
+    schedule: options.pushSchedule ?? options.schedule ?? realSchedule,
+  });
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -173,6 +182,7 @@ export function createApp(options: AppOptions): App {
     rateLimiter,
     sessions,
     runBatch: () => delivery.runBatch(),
+    dispatchDuePushes: () => delivery.dispatchDuePushes(),
     reportPendingDms: () => delivery.reportPendingDms(),
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),

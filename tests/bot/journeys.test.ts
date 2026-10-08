@@ -6,6 +6,7 @@ import {
   SENSITIVE,
   TEAM_TOPIC,
   act,
+  elapse,
   answerPrompt,
   boardCalls,
   cardsTo,
@@ -136,6 +137,9 @@ describe('journey: a named idea from submission to closing', () => {
     expect(lastAnswer()).toBe('Status set to Seen.');
     expect((await shownCard(result.caseId, CHATS.team)).text).toContain('Status: Seen');
     expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | Seen | today`);
+    // The member hears of it once the case had no new update for 60 seconds.
+    expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBefore);
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
     );
@@ -166,8 +170,14 @@ describe('journey: a named idea from submission to closing', () => {
     );
     expect(h.tg.messagesTo(manager.id)).toEqual([]);
     const replyAnswer = await answerPrompt(h, manager, 'We will link it from the menu.');
+    // In progress and the reply came within 60 seconds: one message carries both.
+    const pushesBeforeCombined = h.tg.messagesTo(alice.id).length;
+    await elapse(h, 59_000);
+    expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBeforeCombined);
+    await elapse(h, 1_000);
+    expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBeforeCombined + 1);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Reply on your case ${result.reference}:\n\nWe will link it from the menu.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: In progress\n\n• Reply:\nWe will link it from the menu.\n\nUzSU Germany team`,
     );
     const repliedCard = await shownCard(result.caseId, CHATS.team);
     expect(repliedCard.text).toContain('Public replies:\n3 Oct, Rita: We will link it from the menu.');
@@ -185,6 +195,7 @@ describe('journey: a named idea from submission to closing', () => {
       `Max, reply to this message with the result for ${result.reference}. The submitter will see it.`,
     );
     await answerPrompt(h, manager2, 'The calendar is linked from /start.');
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is linked from /start.\n\nUzSU Germany team`,
     );
@@ -197,7 +208,7 @@ describe('journey: a named idea from submission to closing', () => {
 
     // 9. The board drops the case, by editing the same message.
     expect(live('editMessageText')).toHaveLength(boardEditsBefore + 1);
-    expect((await shownBoard()).split('\n')).toEqual(['📋 Open cases (0)', 'No open cases.', '', 'Updated 3 Oct 2026, 14:34']);
+    expect((await shownBoard()).split('\n')).toEqual(['📋 Open cases (0)', 'No open cases.', '', 'Updated 3 Oct 2026, 14:36']);
     expect(live('sendMessage')).toHaveLength(1);
 
     // 10. The member's own view agrees; only the card and the board remain in the topic, and nothing was sent to a manager's private chat.
@@ -312,6 +323,7 @@ describe('journey: confidential cases', () => {
     // A reviewer acts on one: the other copies follow; still nothing for the team chat.
     await press(h, deputy, 'seen', person.caseId);
     for (const reviewer of SENSITIVE) expect((await shownCard(person.caseId, reviewer.id)).text).toContain('Status: Seen');
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('the status is now Seen');
 
     // Zero calls to the team chat, and the board and its calls are unchanged.
@@ -538,6 +550,7 @@ describe('journey: restart', () => {
     expect(live('editMessageText').map((c) => c.payload.message_id)).toEqual([board.messageId]);
     expect(plainText(String(live('editMessageText')[0]!.payload.text))).toContain(`${result.reference} | Idea | ${IT} | Seen | today`);
     expect(await h.app.settings.board()).toEqual(board);
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('the status is now Seen');
     expect(toTeamChat().filter((c) => c.method === 'sendMessage')).toEqual([]);
   });

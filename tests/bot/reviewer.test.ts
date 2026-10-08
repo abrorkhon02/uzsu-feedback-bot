@@ -6,6 +6,7 @@ import {
   SENSITIVE,
   TEAM_TOPIC,
   act,
+  elapse,
   answerPrompt,
   cardsTo,
   repliedTo,
@@ -132,6 +133,9 @@ describe('team buttons', () => {
     expect(lastAnswer()).toBe('Status set to Seen.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     expect(lastCardEdit(CHATS.team)).toContain('Status: Seen');
+    // The push waits until the case had no new update for 60 seconds.
+    expect(h.tg.messagesTo(alice.id)).toHaveLength(before);
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
     );
@@ -139,6 +143,7 @@ describe('team buttons', () => {
     await press(h, manager2, 'prog', result.caseId);
     expect(lastAnswer()).toBe('Status set to In progress.');
     expect(lastCardEdit(CHATS.team)).toContain('Status: In progress');
+    await elapse(h);
     expect(h.tg.messagesTo(alice.id).length).toBe(before + 2);
     // The team topic already shows the edit: no relay message is posted there.
     expect(teamMessages(h)).toHaveLength(1);
@@ -200,6 +205,7 @@ describe('team buttons', () => {
     expect(h.tg.messagesTo(manager.id)).toEqual([]);
     expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
     expect(lastCardEdit(CHATS.team)).toContain('Last action: Implemented by Rita');
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is now linked from /start.\n\nUzSU Germany team`,
     );
@@ -229,6 +235,7 @@ describe('team buttons', () => {
 
     await replyInTopic(manager, prompt, 'Out of budget this year.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nOut of budget this year.');
     expect(lastCardEdit(CHATS.team)).toContain('Reason:\nOut of budget this year.');
     expect(deletedIn(CHATS.team)).toContain(prompt.messageId);
@@ -243,6 +250,7 @@ describe('team buttons', () => {
     await answerPrompt(h, manager, 'We will add it next week.');
     expect(lastCardEdit(CHATS.team)).toContain('Public replies:\n3 Oct, Rita: We will add it next week.');
     expect(lastCardEdit(CHATS.team)).toContain('Last action: Public reply by Rita');
+    await elapse(h);
     const pushText = h.tg.lastTextTo(alice.id);
     expect(pushText).toBe(`Reply on your case ${result.reference}:\n\nWe will add it next week.\n\nUzSU Germany team`);
     expect(pushText).not.toContain('Rita');
@@ -269,6 +277,7 @@ describe('team buttons', () => {
     const result = await namedIdea();
     await h.app.cases.reviewerSetStatus(result.caseId, 'DECLINED', { id: manager.id, name: 'Rita' }, 'No');
     await act(h, manager, 'reply', result.caseId, 'Feel free to submit it again next year.');
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('Feel free to submit it again next year.');
   });
 
@@ -371,6 +380,7 @@ describe('sensitive DM cards', () => {
     }
     expect(h.tg.lastTextTo(secGen.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
     expect(h.tg.lastTextTo(deputy.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nHandled in a personal conversation.');
 
     // Replies and notes reach the other reviewers too.
@@ -380,6 +390,7 @@ describe('sensitive DM cards', () => {
     expect(h.tg.lastTextTo(chair.id)).toBe(`Sara added an internal note on ${result.reference}:\n\nSpoke to both sides.`);
     await act(h, deputy, 'reply', result.caseId, 'Thank you for telling us.');
     expect(h.tg.lastTextTo(secGen.id)).toBe(`Dilnoza posted a public reply on ${result.reference}:\n\nThank you for telling us.`);
+    await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
       `Reply on your case ${result.reference}:\n\nThank you for telling us.\n\nUzSU Germany team`,
     );
@@ -511,6 +522,10 @@ describe('push to named submitters only', () => {
     await press(h, manager, 'prog', result.caseId);
     await act(h, manager, 'reply', result.caseId, 'Thanks, fixed most links.');
     await act(h, manager, 'impl', result.caseId, 'All links fixed.');
+    // Past the push delay, through the timers and the batch too.
+    await elapse(h);
+    await h.app.runBatch();
+    await h.app.dispatchDuePushes();
 
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('IMPLEMENTED');
     expect(toAnon()).toBe(before);
@@ -945,6 +960,7 @@ describe('prompts across a restart, confirmations and repeats', () => {
     expect((await replies(result.caseId)).map((e) => [e.text, e.actorReviewerId])).toEqual([
       ['Answered after the restart.', deputy.id],
     ]);
+    await elapse(h);
     expect(pushesTo(alice, result.reference)).toHaveLength(1);
     expect(h.tg.textsTo(deputy.id)).not.toContain(EXPIRED);
     // The prompt and the answer are removed, and a 10-second note confirms it in the same chat.
@@ -1037,9 +1053,11 @@ describe('prompts across a restart, confirmations and repeats', () => {
   it('drops the same reply or note sent again within 2 minutes, and saves it after that', async () => {
     const result = await namedPerson();
     await act(h, deputy, 'reply', result.caseId, 'Thank you, we are on it.');
+    await elapse(h, 30_000);
+    expect(pushesTo(alice, result.reference)).toHaveLength(0);
+    await elapse(h, 30_000);
     expect(pushesTo(alice, result.reference)).toHaveLength(1);
 
-    h.now.value = new Date(h.now.value.getTime() + 60_000);
     await press(h, deputy, 'reply', result.caseId);
     const prompt = lastPromptFor(h, deputy);
     const answer = await answerPrompt(h, deputy, 'Thank you, we are on it.');
@@ -1058,11 +1076,14 @@ describe('prompts across a restart, confirmations and repeats', () => {
     // Another reviewer with the same words is not a repeat.
     await act(h, secGen, 'reply', result.caseId, 'Thank you, we are on it.');
     expect(await replies(result.caseId)).toHaveLength(2);
+    await elapse(h);
+    expect(pushesTo(alice, result.reference)).toHaveLength(2);
 
     // After 2 minutes the same text is saved again.
     h.now.value = new Date(h.now.value.getTime() + 2 * 60_000);
     await act(h, deputy, 'reply', result.caseId, 'Thank you, we are on it.');
     expect(await replies(result.caseId)).toHaveLength(3);
+    await elapse(h);
     expect(pushesTo(alice, result.reference)).toHaveLength(3);
   });
 

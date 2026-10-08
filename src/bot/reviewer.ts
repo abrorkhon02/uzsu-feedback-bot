@@ -373,7 +373,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const cardChat = cardChatOf(record, ctx.from!.id);
     const refresh = await delivery.refreshCards(record.id);
     await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
-    await delivery.dispatchPushes(result.record.id);
+    delivery.queuePush(result.record.id);
     return { ok: true, cardCurrent: !refresh.failedChatIds.includes(cardChat) };
   }
 
@@ -550,7 +550,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         const refresh = await delivery.refreshCards(record.id);
         cardCurrent = !refresh.failedChatIds.includes(cardChat);
         await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
-        if (kind === 'PUBLIC_REPLY') await delivery.dispatchPushes(result.record.id);
+        if (kind === 'PUBLIC_REPLY') delivery.queuePush(result.record.id);
       }
     }
     // The answer is saved (or refused), so the prompt no longer accepts one.

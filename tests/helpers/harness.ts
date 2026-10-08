@@ -4,6 +4,7 @@ import { BotError } from 'grammy';
 import type { Update, User } from 'grammy/types';
 import { expect } from 'vitest';
 import { createApp, type App } from '../../src/app';
+import { PUSH_DELAY_MS } from '../../src/services/delivery';
 import type { BotContext } from '../../src/bot/context';
 import { parseRouting, type RoutingConfig } from '../../src/config';
 import type { CaseServiceOptions } from '../../src/services/caseService';
@@ -102,6 +103,8 @@ export interface Harness {
   now: { value: Date };
   /** Every wait the app asked for, in ms (tests never actually wait). */
   sleeps: number[];
+  /** Push debounce timers the app armed and that have not run yet. */
+  pushTimers: { job: () => void; ms: number }[];
   send(update: Update): Promise<void>;
 }
 
@@ -125,6 +128,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
   tg.background = isBoardCall;
   tg.clock = () => now.value.getTime();
   const sleeps: number[] = [];
+  const pushTimers: { job: () => void; ms: number }[] = [];
   const app = createApp({
     token: TEST_TOKEN,
     routing,
@@ -138,6 +142,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
     },
     transport: tg.transformer,
     schedule: (job, ms) => tg.scheduled.push({ job, ms }),
+    pushSchedule: (job, ms) => pushTimers.push({ job, ms }),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
   });
   // bot.handleUpdate rethrows middleware errors; the polling loop of
@@ -160,7 +165,18 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
     // And no inline keyboard may carry an empty row.
     expect(tg.markupErrors).toEqual([]);
   };
-  return { app, tg, store, logs, logger, routing, now, sleeps, send };
+  return { app, tg, store, logs, logger, routing, now, sleeps, pushTimers, send };
+}
+
+/**
+ * Lets `ms` pass (the push delay by default): the clock moves on, every
+ * armed push timer runs, and the pushes they start are awaited. A timer
+ * that is not due yet arms itself again.
+ */
+export async function elapse(h: Harness, ms: number = PUSH_DELAY_MS): Promise<void> {
+  h.now.value = new Date(h.now.value.getTime() + ms);
+  for (const { job } of h.pushTimers.splice(0)) job();
+  await h.app.delivery.pushesSettled();
 }
 
 export interface CaseSpec {

@@ -1,14 +1,18 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
+import { MAX_REVIEWER_TEXT } from '../../src/copy';
+import { PUSH_DELAY_MS } from '../../src/services/delivery';
+import { PrismaCaseStore } from '../../src/store/prismaStore';
+import { visibleLength } from '../../src/text';
 import {
   CHATS,
   PEOPLE,
   TEAM_TOPIC,
   act,
+  elapse,
   cardsTo,
   createHarness,
-  lastPromptFor,
   press,
   submitCase,
   tap,
@@ -233,8 +237,9 @@ describe('item 5: the access key is not lost', () => {
 describe('item 6: durable pushes to named submitters', () => {
   it('keeps a failed status push pending and the batch retries it', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
     await press(h, reviewer, 'seen', result.caseId);
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
+    await elapse(h);
     const pushTexts = () => h.tg.textsTo(alice.id).filter((t) => t.startsWith('Update on your case'));
     expect(pushTexts()).toEqual([]);
     const [event] = await h.store.listEvents(result.caseId);
@@ -249,11 +254,12 @@ describe('item 6: durable pushes to named submitters', () => {
 
   it('retries a failed public reply push, and gives up when the bot is blocked', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
-    await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Thanks.', 'PUBLIC_REPLY').then(async (r) => {
-      if (r.ok) await h.app.delivery.dispatchPushes(r.record.id);
-    });
-    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user');
+    const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Thanks.', 'PUBLIC_REPLY');
+    if (r.ok) h.app.delivery.queuePush(r.record.id);
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
+    await elapse(h);
+    expect(await h.store.listPushPending()).toHaveLength(1);
+    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', alice.id);
     expect((await h.app.runBatch()).pushes).toBe(0);
     expect(await h.store.listPushPending()).toEqual([]);
   });
@@ -458,63 +464,53 @@ describe('round 3: push order and single dispatch', () => {
   const pushesTo = (chatId: number) =>
     h.tg.textsTo(chatId).filter((t) => t.startsWith('Update on your case') || t.startsWith('Reply on your case'));
 
-  it('drops a failed "Seen" push once "In progress" exists, so only the current status arrives', async () => {
+  it('drops a pending status once the member withdrew the case, so no outdated status arrives', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
     await press(h, reviewer, 'seen', result.caseId);
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
+    await elapse(h);
     expect(pushesTo(alice.id)).toEqual([]);
-
-    await press(h, reviewer, 'prog', result.caseId);
-    expect(pushesTo(alice.id)).toEqual([
-      `Update on your case ${result.reference}: the status is now In progress.\n\nUzSU Germany team`,
-    ]);
-    const events = await h.store.listEvents(result.caseId);
-    expect(events.map((e) => [e.toStatus, e.pushPending])).toEqual([
-      ['SEEN', false],
-      ['IN_PROGRESS', false],
-    ]);
-    // The batch has nothing left to retry, so "Seen" is never sent.
+    await h.send(privateText(alice, `/status ${result.key}`));
+    await tap(h, alice, 'm:withdraw');
+    await tap(h, alice, 'm:withdraw:yes');
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('WITHDRAWN');
+    // The batch has nothing left to send: "Seen" was overtaken by the withdrawal.
     expect((await h.app.runBatch()).pushes).toBe(0);
-    expect(pushesTo(alice.id)).toHaveLength(1);
-    expect(pushesTo(alice.id).join('\n')).not.toContain('Seen');
+    expect(pushesTo(alice.id)).toEqual([]);
+    expect(await h.store.listPushPending()).toEqual([]);
   });
 
-  it('still sends public replies, in seq order, after an earlier failure', async () => {
+  it('sends a failed reply together with the later updates, in seq order', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    h.tg.failNext('sendMessage', 502, 'Bad Gateway');
     const first = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'First reply.', 'PUBLIC_REPLY');
-    if (first.ok) await h.app.delivery.dispatchPushes(result.caseId);
+    if (first.ok) h.app.delivery.queuePush(result.caseId);
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
+    await elapse(h);
     expect(pushesTo(alice.id)).toEqual([]);
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Second reply.', 'PUBLIC_REPLY');
-    await h.app.delivery.dispatchPushes(result.caseId);
-    expect(pushesTo(alice.id)).toEqual([
-      `Reply on your case ${result.reference}:\n\nFirst reply.\n\nUzSU Germany team`,
-      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
-      `Reply on your case ${result.reference}:\n\nSecond reply.\n\nUzSU Germany team`,
+    h.app.delivery.queuePush(result.caseId);
+    await elapse(h);
+    expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith('Updates on your case'))).toEqual([
+      `Updates on your case ${result.reference}:\n\n• Reply:\nFirst reply.\n\n• Status: Seen\n\n• Reply:\nSecond reply.\n\nUzSU Germany team`,
     ]);
+    expect(await h.store.listPushPending()).toEqual([]);
   });
 
-  it('sends exactly once when an immediate send overlaps a batch retry', async () => {
+  it('sends exactly once when a debounce timer overlaps a batch retry', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
-    await press(h, reviewer, 'reply', result.caseId);
-    const prompt = lastPromptFor(h, reviewer);
+    await act(h, reviewer, 'reply', result.caseId, 'One reply only.');
 
-    // The immediate push of the reply is held in flight, with its pending
-    // flag still set, while the hourly batch runs.
+    // The timer's push is held in flight, with its pending flag still set,
+    // while the hourly batch runs.
     const gate = h.tg.gateNextSend(alice.id);
-    const immediate = h.send(
-      groupText(reviewer, CHATS.team, 'One reply only.', {
-        replyTo: { messageId: prompt.messageId!, text: plainText(String(prompt.payload.text)) },
-        threadId: TEAM_TOPIC,
-      }),
-    );
+    const timer = elapse(h);
     await gate.started;
     expect(await h.store.listPushPending(result.caseId)).toHaveLength(1);
     const batch = h.app.runBatch();
     await new Promise((resolve) => setTimeout(resolve, 50));
     gate.release();
-    await Promise.all([immediate, batch]);
+    await Promise.all([timer, batch]);
 
     expect(pushesTo(alice.id)).toEqual([`Reply on your case ${result.reference}:\n\nOne reply only.\n\nUzSU Germany team`]);
     expect(await h.store.listPushPending()).toEqual([]);
@@ -673,5 +669,134 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(line).toContain('"pendingDmNotices":1');
     expect(line).toContain('"reviewersWithPendingDms":1');
     for (const id of [secGen.id, deputy.id, chair.id, alice.id]) expect(line).not.toContain(String(id));
+  });
+});
+
+describe('round 12: one push per burst of updates', () => {
+  const pushes = () =>
+    h.tg.messagesTo(alice.id).filter((m) => /^(Update|Updates|Reply) on your case/.test(plainText(String(m.payload.text))));
+  const texts = () => pushes().map((m) => plainText(String(m.payload.text)));
+  const named = () => submitCase(h, alice, { ...idea, anonymous: false });
+
+  it('pushes a single update 60 seconds after it, in its own wording', async () => {
+    const result = await named();
+    await press(h, reviewer, 'seen', result.caseId);
+    expect(h.pushTimers.map((t) => t.ms)).toEqual([PUSH_DELAY_MS]);
+    await elapse(h, PUSH_DELAY_MS - 1000);
+    expect(pushes()).toEqual([]);
+    await elapse(h, 1000);
+    expect(texts()).toEqual([`Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`]);
+    expect(await h.store.listPushPending()).toEqual([]);
+  });
+
+  it('combines updates that come within 60 seconds of each other into one message', async () => {
+    const result = await named();
+    await press(h, reviewer, 'seen', result.caseId);
+    await elapse(h, 30_000);
+    await press(h, reviewer, 'prog', result.caseId);
+    await elapse(h, 30_000);
+    // The second update moved the push on: nothing yet, 60 seconds after the first.
+    expect(pushes()).toEqual([]);
+    await act(h, reviewer, 'impl', result.caseId, 'Done <now> & live.');
+    await elapse(h, 59_000);
+    expect(pushes()).toEqual([]);
+    await elapse(h, 1000);
+    expect(pushes()).toHaveLength(1);
+    expect(texts()).toEqual([
+      `Updates on your case ${result.reference}:\n\n• Status: Seen\n\n• Status: In progress\n\n• Status: Implemented. Result:\nDone <now> & live.\n\nUzSU Germany team`,
+    ]);
+    // Reviewer text is escaped.
+    expect(String(pushes()[0]!.payload.text)).toContain('Done &lt;now&gt; &amp; live.');
+    expect(await h.store.listPushPending()).toEqual([]);
+    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect(pushes()).toHaveLength(1);
+  });
+
+  it('starts a new message for an update that comes after the last push', async () => {
+    const result = await named();
+    await press(h, reviewer, 'seen', result.caseId);
+    await elapse(h);
+    await elapse(h, 1000);
+    await act(h, reviewer, 'reply', result.caseId, 'Later reply.');
+    await elapse(h);
+    expect(texts()).toEqual([
+      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Reply on your case ${result.reference}:\n\nLater reply.\n\nUzSU Germany team`,
+    ]);
+  });
+
+  it('keeps a combined push pending when it fails, and the batch sends it once', async () => {
+    const result = await named();
+    await press(h, reviewer, 'seen', result.caseId);
+    await act(h, reviewer, 'reply', result.caseId, 'A <reply> & more.');
+    h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
+    await elapse(h);
+    expect(pushes()).toEqual([]);
+    expect(await h.store.listPushPending()).toHaveLength(2);
+    expect((await h.app.runBatch()).pushes).toBe(2);
+    expect(texts()).toEqual([
+      `Updates on your case ${result.reference}:\n\n• Status: Seen\n\n• Reply:\nA <reply> & more.\n\nUzSU Germany team`,
+    ]);
+    // Reviewer text is escaped in the combined message too.
+    expect(String(pushes()[0]!.payload.text)).toContain('• Reply:\nA &lt;reply&gt; &amp; more.');
+    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect(pushes()).toHaveLength(1);
+  });
+
+  it('leaves updates younger than 60 seconds to their timer, in the batch too', async () => {
+    const result = await named();
+    await press(h, reviewer, 'seen', result.caseId);
+    h.now.value = new Date(h.now.value.getTime() + 30_000);
+    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect(pushes()).toEqual([]);
+    await elapse(h, 30_000);
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain(result.reference);
+  });
+
+  it('sends pushes left from before a restart once, at startup or on their timer', async () => {
+    const due = await named();
+    await press(h, reviewer, 'seen', due.caseId);
+    h.now.value = new Date(h.now.value.getTime() + 61_000);
+    const fresh = await named();
+    await press(h, reviewer, 'seen', fresh.caseId);
+    // A new process on the same data, with no timers.
+    const at = h.now.value;
+    h = await createHarness({ store: usingPrisma() ? new PrismaCaseStore(testPrisma()) : h.store });
+    h.now.value = at;
+
+    // Startup: the due case goes out at once; the other gets a timer for its remaining time.
+    expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 1, failures: 0 });
+    expect(texts()).toEqual([`Update on your case ${due.reference}: the status is now Seen.\n\nUzSU Germany team`]);
+    expect(h.pushTimers.map((t) => t.ms)).toEqual([PUSH_DELAY_MS]);
+    expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 0, failures: 0 });
+    await elapse(h);
+    expect(texts()).toEqual([
+      `Update on your case ${due.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Update on your case ${fresh.reference}: the status is now Seen.\n\nUzSU Germany team`,
+    ]);
+    expect(await h.store.listPushPending()).toEqual([]);
+  });
+
+  it('splits a long burst into several messages in order, without losing an update', async () => {
+    const result = await named();
+    const bodies = Array.from({ length: 7 }, (_, i) => `${i + 1}: ${'x'.repeat(MAX_REVIEWER_TEXT - 10)}`);
+    for (const body of bodies) {
+      const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, body, 'PUBLIC_REPLY');
+      expect(r.ok).toBe(true);
+    }
+    h.app.delivery.queuePush(result.caseId);
+    await elapse(h);
+    const sent = pushes().map((m) => String(m.payload.text));
+    expect(sent.length).toBeGreaterThan(1);
+    for (const text of sent) {
+      expect(visibleLength(text)).toBeLessThanOrEqual(4096);
+      expect(plainText(text).startsWith(`Updates on your case ${result.reference}:`)).toBe(true);
+    }
+    const all = sent.map(plainText).join('\n');
+    const positions = bodies.map((b) => all.indexOf(b));
+    expect(positions.every((p) => p >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(await h.store.listPushPending()).toEqual([]);
   });
 });

@@ -6,6 +6,7 @@ import {
   PEOPLE,
   TEAM_TOPIC,
   act,
+  elapse,
   answerPrompt,
   createHarness,
   lastPromptFor,
@@ -379,6 +380,7 @@ describe('addendum: HTML is escaped everywhere', () => {
     expect(plainText(card)).toContain(hostile);
 
     await act(h, manager, 'reply', result.caseId, hostile);
+    await elapse(h);
     expect(h.tg.rawTextsTo(alice.id).at(-1)).toContain(escaped);
     expect(h.tg.lastTextTo(alice.id)).toContain(hostile);
 

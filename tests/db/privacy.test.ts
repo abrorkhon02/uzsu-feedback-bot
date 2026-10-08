@@ -9,6 +9,7 @@ import {
   boardCalls,
   cardsTo,
   createHarness,
+  elapse,
   press,
   submitCase,
   tap,
@@ -239,9 +240,10 @@ describe('anonymity guarantee', () => {
     await tap(h, probe, 'm:detail');
     await h.send(privateText(probe, 'It was the second evening.'));
 
-    // A failed push to the named control member, retried by the batch.
+    // A failed push to the named control member (sent after the push delay), retried by the batch.
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', nora.id);
     await press(h, chair, 'seen', caseN.caseId);
+    await elapse(h);
     expect(await h.store.listPushPending()).toHaveLength(1);
 
     for (const r of [PEOPLE.secGen, deputy]) {
@@ -402,6 +404,7 @@ describe('anonymity guarantee', () => {
     expect(result).toEqual([]);
     const caseId = (await prisma.case.findFirstOrThrow()).id;
     await press(h, deputy, 'seen', caseId);
+    await elapse(h);
     expect(unpromptedCallsToProbe()).toHaveLength(1);
 
     // The bot still never logs identities for named cases.

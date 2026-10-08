@@ -7,10 +7,27 @@ import { newId } from '../domain/keys';
 import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
+import { MESSAGE_CHUNK, visibleLength } from '../text';
 import type { CaseService } from './caseService';
 import type { Board } from './board';
 import type { Settings } from './settings';
 import { renderCard } from './card';
+
+/** A case's updates are pushed to its named submitter once it had no new one for this long. */
+export const PUSH_DELAY_MS = 60 * 1000;
+
+/** When pushes go out: the debounce delay, and how a timer is set (tests capture the jobs). */
+export interface PushTiming {
+  delayMs: number;
+  schedule: (job: () => void, ms: number) => void;
+}
+
+const defaultPushTiming: PushTiming = {
+  delayMs: PUSH_DELAY_MS,
+  schedule: (job, ms) => {
+    setTimeout(job, ms).unref();
+  },
+};
 
 /** Callback data actions on a reviewer card: r:<action>:<caseId>. */
 export const REVIEWER_ACTIONS = {
@@ -46,6 +63,7 @@ export interface BatchResult {
   notices: number;
   additions: number;
   withdrawals: number;
+  /** Status changes and public replies pushed to named submitters (several may share one message). */
   pushes: number;
   /** Card copies brought up to date on retry, after a refused edit. */
   refreshes: number;
@@ -104,7 +122,13 @@ export class Delivery {
     private readonly clock: Clock = systemClock,
     private readonly settings?: Settings,
     private readonly board?: Board,
+    private readonly pushTiming: PushTiming = defaultPushTiming,
   ) {}
+
+  /** Per case, the due time of the armed push timer. */
+  private readonly pushArmed = new Map<string, number>();
+  /** Push dispatches started by a timer and not yet finished. */
+  private readonly pushRuns = new Set<Promise<void>>();
 
   /** The open-cases board follows every change to a team case. */
   private async boardChanged(routeKey: string | null): Promise<void> {
@@ -546,17 +570,56 @@ export class Delivery {
   }
 
   /**
-   * Sends every pending push of a case to its named submitter, in seq order.
-   * Anonymous submitters are never pushed to.
+   * Arms the debounce for a case after a pushable event was saved (a status
+   * change or a public reply): the pushes are sent together once the case
+   * has had no new pushable event for the push delay. The timer is only an
+   * optimisation; pending pushes are rows, and startup and the hourly batch
+   * send whatever is due.
+   */
+  queuePush(caseId: string): void {
+    this.armPush(caseId, this.clock().getTime() + this.pushTiming.delayMs);
+  }
+
+  /** Runs the push dispatch of `caseId` at `dueAt`, unless a timer for that time or later is already armed. */
+  private armPush(caseId: string, dueAt: number): void {
+    if ((this.pushArmed.get(caseId) ?? 0) >= dueAt) return;
+    this.pushArmed.set(caseId, dueAt);
+    const delay = Math.max(0, dueAt - this.clock().getTime());
+    this.pushTiming.schedule(() => {
+      if (this.pushArmed.get(caseId) === dueAt) this.pushArmed.delete(caseId);
+      const run = this.dispatchPushes(caseId)
+        .then(() => undefined)
+        .catch((error: unknown) => logError(this.logger, error, 'push_dispatch_failed'));
+      this.pushRuns.add(run);
+      void run.finally(() => this.pushRuns.delete(run));
+    }, delay);
+  }
+
+  /** Resolves once every push dispatch started by a debounce timer has finished. */
+  async pushesSettled(): Promise<void> {
+    while (this.pushRuns.size > 0) await Promise.all([...this.pushRuns]);
+  }
+
+  /**
+   * Sends the pending pushes of a case to its named submitter, once they
+   * are due: when the newest pending pushable event is at least the push
+   * delay old. Until then nothing is sent and a timer is armed for the due
+   * time. Anonymous submitters are never pushed to.
+   *
+   * One pending event is sent in its own wording (push.statusChanged,
+   * push.publicReply). Two or more are combined into one message listing
+   * each in history order, split into several messages, in order, only
+   * when Telegram's length limit requires it; no event is dropped. A
+   * pending status is left out (cleared, not sent) only when a later status
+   * change or the withdrawal outside this batch already superseded it, so
+   * the member never receives an outdated status on its own.
    *
    * All dispatch for one case runs under a per-case lock and re-reads the
-   * pending pushes inside it, so an immediate send and a batch retry never
-   * send the same event twice. A status push is dropped (cleared, not sent)
-   * when the case has a later status event, so the member never receives an
-   * outdated status. Public replies are always sent. On a failure the
-   * remaining pushes wait for the next batch, which keeps them in order;
-   * a 403 (the bot was blocked) clears the failed push instead.
-   * Returns the number of pushes sent.
+   * pending pushes inside it, so a timer and a batch never send the same
+   * event twice. Each message's events are cleared once Telegram accepts
+   * it; on a failure the rest wait for the next batch, which keeps them in
+   * order; a 403 (the bot was blocked) clears them instead.
+   * Returns the number of events pushed.
    */
   dispatchPushes(caseId: string): Promise<number> {
     return this.lock.run(`push:${caseId}`, async () => {
@@ -567,43 +630,104 @@ export class Delivery {
         for (const event of pending) await this.cases.store.clearPushPending(event.id);
         return 0;
       }
+      const newest = Math.max(...pending.map((e) => e.occurredAt?.getTime() ?? 0));
+      const dueAt = newest + this.pushTiming.delayMs;
+      if (this.clock().getTime() < dueAt) {
+        this.armPush(caseId, dueAt);
+        return 0;
+      }
+
       const events = await this.cases.listEvents(caseId);
-      const lastStatusSeq = Math.max(
+      const batch = new Set(pending.map((e) => e.id));
+      const lastOutside = Math.max(
         0,
         ...events
-          .filter((e) => e.kind === 'STATUS_CHANGE' || e.kind === 'WITHDRAWN')
+          .filter((e) => !batch.has(e.id) && (e.kind === 'STATUS_CHANGE' || e.kind === 'WITHDRAWN'))
           .map((e) => e.seq),
       );
-      let sent = 0;
+      const items: CaseEventRecord[] = [];
       for (const event of pending) {
-        const text = this.pushText(record, event);
-        const stale = event.kind === 'STATUS_CHANGE' && event.seq < lastStatusSeq;
-        if (text === null || stale) {
+        const stale = event.kind === 'STATUS_CHANGE' && event.seq < lastOutside;
+        if (stale || this.pushText(record, event) === null) {
           await this.cases.store.clearPushPending(event.id);
           continue;
         }
+        items.push(event);
+      }
+      if (items.length === 0) return 0;
+
+      let sent = 0;
+      const messages = this.pushMessages(record, items);
+      for (let i = 0; i < messages.length; i += 1) {
+        const message = messages[i]!;
         try {
-          await this.api.sendMessage(record.submitter.chatId, text);
+          await this.api.sendMessage(record.submitter.chatId, message.text);
         } catch (error) {
           logError(this.logger, error, 'push_failed');
           if (error instanceof GrammyError && error.error_code === 403) {
-            await this.cases.store.clearPushPending(event.id);
-            continue;
+            for (const rest of messages.slice(i)) {
+              for (const event of rest.events) await this.cases.store.clearPushPending(event.id);
+            }
           }
           break;
         }
-        if (await this.cases.store.clearPushPending(event.id)) sent += 1;
+        for (const event of message.events) {
+          if (await this.cases.store.clearPushPending(event.id)) sent += 1;
+        }
       }
       return sent;
     });
   }
 
+  /**
+   * Sends the pushes of every case that has pending ones and is due (used
+   * at startup and by the hourly batch); arms a timer for the rest.
+   * Returns the number of events pushed.
+   */
+  async dispatchDuePushes(): Promise<{ pushes: number; failures: number }> {
+    const result = { pushes: 0, failures: 0 };
+    const caseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
+    for (const caseId of caseIds) {
+      try {
+        result.pushes += await this.dispatchPushes(caseId);
+      } catch (error) {
+        result.failures += 1;
+        logError(this.logger, error, 'batch_push_failed');
+      }
+    }
+    return result;
+  }
+
+  /** A pushable event in its own wording, or null for an event that is never pushed. */
   private pushText(record: CaseRecord, event: CaseEventRecord): string | null {
     if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
       return push.statusChanged(record.reference, event.toStatus, event.text);
     }
     if (event.kind === 'PUBLIC_REPLY' && event.text) return push.publicReply(record.reference, event.text);
     return null;
+  }
+
+  /** The messages for a case's due pushes: one event in its own wording, several combined. */
+  private pushMessages(record: CaseRecord, items: CaseEventRecord[]): { text: string; events: CaseEventRecord[] }[] {
+    if (items.length === 1) return [{ text: this.pushText(record, items[0]!)!, events: items }];
+    const messages: { text: string; events: CaseEventRecord[] }[] = [];
+    let blocks: string[] = [];
+    let events: CaseEventRecord[] = [];
+    const flush = () => {
+      if (events.length === 0) return;
+      messages.push({ text: push.updates(record.reference, blocks), events });
+      blocks = [];
+      events = [];
+    };
+    for (const event of items) {
+      const block =
+        event.kind === 'STATUS_CHANGE' ? push.statusBlock(event.toStatus!, event.text) : push.replyBlock(event.text ?? '');
+      if (events.length > 0 && visibleLength(push.updates(record.reference, [...blocks, block])) > MESSAGE_CHUNK) flush();
+      blocks.push(block);
+      events.push(event);
+    }
+    flush();
+    return messages;
   }
 
   /**
@@ -797,15 +921,10 @@ export class Delivery {
     // A board update that was refused, or held while napping.
     if (this.board?.isPending) await this.board.update();
 
-    const pushCaseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
-    for (const caseId of pushCaseIds) {
-      try {
-        result.pushes += await this.dispatchPushes(caseId);
-      } catch (error) {
-        result.failures += 1;
-        logError(this.logger, error, 'batch_push_failed');
-      }
-    }
+    // Pushes that are due: the debounce passed, or an earlier send failed.
+    const pushed = await this.dispatchDuePushes();
+    result.pushes += pushed.pushes;
+    result.failures += pushed.failures;
 
     if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0 || result.refreshes > 0) {
       this.logger.info({ ...result }, 'batch retried');
