@@ -117,7 +117,7 @@ describe('team card', () => {
     expect(buttons.map((b) => b.text)).toEqual(['Seen', 'In progress', 'Implemented', 'Declined', 'Reply', 'Note']);
     for (const b of buttons) expect(b.callback_data).toContain(result.caseId);
     const text = plainText(String(card.payload.text));
-    expect(text).toContain('Status: Received');
+    expect(text).toContain('Status: 📥 Received');
     expect(text).toContain('IT (website, apps, Verify)');
     // Team cases never reach reviewer DMs.
     for (const reviewer of [...SENSITIVE, manager, manager2]) expect(cardsTo(h, reviewer.id)).toEqual([]);
@@ -130,19 +130,19 @@ describe('team buttons', () => {
     const before = h.tg.messagesTo(alice.id).length;
 
     await press(h, manager, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
-    expect(lastCardEdit(CHATS.team)).toContain('Status: Seen');
+    expect(lastCardEdit(CHATS.team)).toContain('Status: 👀 Seen');
     // The push waits until the case had no new update for 60 seconds.
     expect(h.tg.messagesTo(alice.id)).toHaveLength(before);
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
     );
 
     await press(h, manager2, 'prog', result.caseId);
-    expect(lastAnswer()).toBe('Status set to In progress.');
-    expect(lastCardEdit(CHATS.team)).toContain('Status: In progress');
+    expect(lastAnswer()).toBe('Status set to 🛠 In progress.');
+    expect(lastCardEdit(CHATS.team)).toContain('Status: 🛠 In progress');
     await elapse(h);
     expect(h.tg.messagesTo(alice.id).length).toBe(before + 2);
     // The team topic already shows the edit: no relay message is posted there.
@@ -194,7 +194,7 @@ describe('team buttons', () => {
     // The prompt and the answer are removed from the topic, and a short silent note confirms it there for 10 seconds.
     expect(teamMessages(h)).toHaveLength(3);
     expect(teamMessages(h).at(-1)!.payload).toMatchObject({
-      text: `Marked Implemented on <code>${result.reference}</code>.`,
+      text: `Marked ✅ Implemented on <code>${result.reference}</code>.`,
       message_thread_id: TEAM_TOPIC,
       disable_notification: true,
     });
@@ -204,10 +204,10 @@ describe('team buttons', () => {
     expect(deletedIn(CHATS.team)).toEqual([prompt.messageId, answerId, teamMessages(h).at(-1)!.messageId]);
     expect(h.tg.messagesTo(manager.id)).toEqual([]);
     expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
-    expect(lastCardEdit(CHATS.team)).toContain('Last action: Implemented by Rita');
+    expect(lastCardEdit(CHATS.team)).toContain('Last action: ✅ Implemented by Rita');
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is now linked from /start.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now ✅ Implemented.\n\nResult:\nThe calendar is now linked from /start.\n\nUzSU Germany team`,
     );
     expect(buttonTexts(edits(CHATS.team).at(-1)!)).toEqual(['Reply', 'Note']);
   });
@@ -348,10 +348,10 @@ describe('sensitive DM cards', () => {
     const result = await namedPerson();
 
     await press(h, deputy, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
-    for (const reviewer of SENSITIVE) expect(lastCardEdit(reviewer.id)).toContain('Status: Seen');
-    expect(h.tg.lastTextTo(secGen.id)).toBe(`Dilnoza set ${result.reference} to Seen.`);
-    expect(h.tg.lastTextTo(chair.id)).toBe(`Dilnoza set ${result.reference} to Seen.`);
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
+    for (const reviewer of SENSITIVE) expect(lastCardEdit(reviewer.id)).toContain('Status: 👀 Seen');
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Dilnoza set ${result.reference} to 👀 Seen.`);
+    expect(h.tg.lastTextTo(chair.id)).toBe(`Dilnoza set ${result.reference} to 👀 Seen.`);
     // The actor sees the edit on their own copy; no relay to them.
     expect(h.tg.textsTo(deputy.id).some((t) => t.startsWith('Dilnoza set'))).toBe(false);
 
@@ -367,7 +367,7 @@ describe('sensitive DM cards', () => {
     expect(h.tg.messagesTo(chair.id)).toHaveLength(chairSent + 1);
     expect(h.tg.messagesTo(chair.id).at(-1)!.payload).toEqual({
       chat_id: chair.id,
-      text: `Marked Declined on <code>${result.reference}</code>.`,
+      text: `Marked ❌ Declined on <code>${result.reference}</code>.`,
       disable_notification: true,
       parse_mode: 'HTML',
     });
@@ -375,11 +375,11 @@ describe('sensitive DM cards', () => {
     expect(deletedIn(chair.id)).toEqual([prompt.messageId, chairAnswer]);
     for (const reviewer of SENSITIVE) {
       const last = edits(reviewer.id).at(-1)!;
-      expect(plainText(String(last.payload.text))).toContain('Status: Declined');
+      expect(plainText(String(last.payload.text))).toContain('Status: ❌ Declined');
       expect(buttonTexts(last)).toEqual(['Reply', 'Note']);
     }
-    expect(h.tg.lastTextTo(secGen.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
-    expect(h.tg.lastTextTo(deputy.id)).toBe(`Chingiz set ${result.reference} to Declined.`);
+    expect(h.tg.lastTextTo(secGen.id)).toBe(`Chingiz set ${result.reference} to ❌ Declined.`);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(`Chingiz set ${result.reference} to ❌ Declined.`);
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('Reason:\nHandled in a personal conversation.');
 
@@ -410,7 +410,7 @@ describe('sensitive DM cards', () => {
     expect(cardsTo(h, deputy.id)).toEqual([]);
 
     await press(h, chair, 'prog', result.caseId);
-    expect(lastAnswer()).toBe('Status set to In progress.');
+    expect(lastAnswer()).toBe('Status set to 🛠 In progress.');
     // The Secretary-General is not a global reviewer.
     await press(h, secGen, 'impl', result.caseId);
     expect(lastAnswer()).toBe('You are not authorized to act on this case.');
@@ -537,7 +537,7 @@ describe('push to named submitters only', () => {
     // The member still reads everything with /status.
     await h.send(privateText(anon, `/status ${result.key}`));
     const view = h.tg.lastTextTo(anon.id);
-    expect(view).toContain('Status: Implemented');
+    expect(view).toContain('Status: ✅ Implemented');
     expect(view).toContain('Thanks, fixed most links.');
     expect(view).toContain('All links fixed.');
   });
@@ -605,7 +605,7 @@ describe('/case', () => {
     expect(h.tg.callsOf('sendMessage')).toHaveLength(sendsBefore);
     // The new card works.
     await h.send(groupCallback(manager, CHATS.team, `r:seen:${result.caseId}`, TEAM_TOPIC, fresh));
-    expect(lastAnswer()).toBe('Status set to Seen.');
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
   });
 
@@ -660,7 +660,7 @@ describe('/case', () => {
     // A manager acting meanwhile is linked to the same live card.
     await press(h, manager, 'seen', result.caseId);
     await h.send(privateText(manager2, `/case ${result.reference}`));
-    expect(plainText(String(h.tg.messagesTo(manager2.id).at(-1)!.payload.text))).toContain('Status: Seen');
+    expect(plainText(String(h.tg.messagesTo(manager2.id).at(-1)!.payload.text))).toContain('Status: 👀 Seen');
   });
 
   it('says in the private chat when a team card is not posted yet, instead of linking', async () => {
@@ -1029,7 +1029,7 @@ describe('prompts across a restart, confirmations and repeats', () => {
     const idea = await namedIdea();
     await press(h, secGen, 'seen', result.caseId);
     const relay = h.tg.messagesTo(deputy.id).at(-1)!;
-    expect(plainText(String(relay.payload.text))).toBe(`Sara set ${result.reference} to Seen.`);
+    expect(plainText(String(relay.payload.text))).toBe(`Sara set ${result.reference} to 👀 Seen.`);
     await press(h, deputy, 'reply', result.caseId);
     const dmPrompt = lastPromptFor(h, deputy);
     await press(h, manager, 'reply', idea.caseId);

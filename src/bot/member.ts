@@ -12,7 +12,7 @@ import {
   memberTypeLabel,
   menu,
   seenBy,
-  statusLabel,
+  statusText,
   toast,
 } from '../copy';
 import { berlinDate, readableDate, shortDate } from '../domain/dates';
@@ -400,15 +400,24 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     const confirmation = record.anonymous
       ? member.sentAnonymous(record.reference, accessKey)
       : member.sentNamed(record.reference, accessKey);
-    // The key exists only in this message, so a failed send is retried.
+    // The key exists only in this message, so a failed send is retried. It
+    // carries a button that copies the key. A message holds either inline
+    // buttons or a reply keyboard, so the menu under the chat comes with a
+    // short silent message right after it.
+    const copyKey = new InlineKeyboard().copyText(buttons.copyKey, accessKey);
     try {
-      await withRetry(() => ctx.reply(confirmation, { reply_markup: menuKeyboard() }), {
+      await withRetry(() => ctx.reply(confirmation, { reply_markup: copyKey }), {
         delaysMs: CONFIRMATION_RETRY_DELAYS_MS,
         sleep,
         onFailure: (error) => logError(logger, error, 'confirmation_send_failed'),
       });
     } catch {
       // Logged above by name and code; the case stays valid.
+    }
+    try {
+      await ctx.reply(member.menuAfterSent, { reply_markup: menuKeyboard(), disable_notification: true });
+    } catch (error) {
+      logError(logger, error, 'menu_send_failed');
     }
     await delivery.deliverCase(record);
   }
@@ -437,7 +446,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     lines.push(field(labels.type, esc(caseKindLabel(record.type, record.sentiment, memberTypeLabel))));
     lines.push(field(labels.to, esc(memberRoute(record))));
     lines.push(field(labels.sent, `${readableDate(record.submittedOn)}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`));
-    lines.push(field(labels.status, bold(statusLabel[record.status])));
+    lines.push(field(labels.status, bold(statusText(record.status))));
     lines.push('', esc(record.body));
     if (record.solution) lines.push('', bold(`${labels.proposedSolution}:`), esc(record.solution));
     const history = events.map((e) => eventLine(e, year)).filter((l): l is string => l !== null);

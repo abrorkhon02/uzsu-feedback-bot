@@ -241,9 +241,11 @@ export async function submitCase(
   if (spec.type === 'IDEA') await h.send(privateText(member, spec.solution ?? 'A solution.'));
   expect(h.tg.lastShownTo(member.id)).toContain('Please check your case before sending');
   options.beforeSend?.();
+  const before = h.tg.textsTo(member.id).length;
   await tap(h, member, 'm:send');
 
-  const confirmation = h.tg.lastTextTo(member.id);
+  // Only messages sent for this submission; a short menu message follows the confirmation.
+  const confirmation = h.tg.textsTo(member.id).slice(before).find((t) => / was sent\.\n/.test(t)) ?? '';
   const reference = /UZ-[0-9A-Z]{4}/.exec(confirmation)?.[0];
   const key = /[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/.exec(confirmation)?.[0];
   if (!reference || !key) throw new Error(`no reference or key in: ${confirmation}`);

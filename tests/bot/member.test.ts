@@ -120,7 +120,7 @@ describe('member flow', () => {
       const spec = SPECS[type];
       const result = await submitCase(h, alice, { ...spec, anonymous: false });
 
-      const confirmation = h.tg.lastTextTo(alice.id);
+      const confirmation = h.tg.confirmationTo(alice.id);
       expect(confirmation).toContain(`Your case ${result.reference} was sent.`);
       expect(confirmation).toContain(result.key);
       expect(confirmation).toContain('You will receive updates here');
@@ -154,7 +154,7 @@ describe('member flow', () => {
       const spec = SPECS[type];
       const result = await submitCase(h, alice, { ...spec, anonymous: true });
 
-      const confirmation = h.tg.lastTextTo(alice.id);
+      const confirmation = h.tg.confirmationTo(alice.id);
       expect(confirmation).toContain(`Your anonymous case ${result.reference} was sent.`);
       expect(confirmation).toContain(result.key);
       expect(confirmation).toContain('You will not receive updates for an anonymous case');
@@ -307,18 +307,18 @@ describe('/status, add detail and withdraw', () => {
     await h.send(privateText(alice, `/status ${result.key.toLowerCase()}`));
     const view = h.tg.lastTextTo(alice.id);
     expect(view).toContain(`Case ${result.reference}`);
-    expect(view).toContain('Status: Declined');
+    expect(view).toContain('Status: ❌ Declined');
     expect(view).toContain('Sent: 3 Oct 2026');
     // One line per event, no blank lines between them.
     expect(view).toContain(
-      'History:\n3 Oct: Seen\n3 Oct: Reply from the UzSU Germany team: Thanks, we are looking at it.\n3 Oct: Declined, reason: Out of budget this year.',
+      'History:\n3 Oct: 👀 Seen\n3 Oct: Reply from the UzSU Germany team: Thanks, we are looking at it.\n3 Oct: ❌ Declined, reason: Out of budget this year.',
     );
     expect(view).toContain(SPECS.IDEA.body);
     expect(view).not.toContain('INTERNAL');
     expect(view).not.toContain('Rita');
     const raw = h.tg.rawTextsTo(alice.id).at(-1)!;
     expect(raw).toContain(`<code>${result.reference}</code>`);
-    expect(raw).toContain('<b>Status:</b> <b>Declined</b>');
+    expect(raw).toContain('<b>Status:</b> <b>❌ Declined</b>');
     const markup = h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
     expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['Check another case', 'Main menu']);
   });
@@ -398,14 +398,14 @@ describe('/status, add detail and withdraw', () => {
     const question = await tap(h, alice, 'm:withdraw:yes');
     expect(plainText(h.tg.shown.get(`${alice.id}:${question}`)!.text)).toBe('The case was withdrawn.');
     // The updated status view follows, with only the closed-case buttons.
-    expect(h.tg.lastTextTo(alice.id)).toContain('Status: Withdrawn');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Status: ↩️ Withdrawn');
     expect(h.tg.withButtons(alice.id).flatMap((m) => m.buttons)).toEqual(['m:check', 'm:menu']);
 
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('WITHDRAWN');
     expect(record.closedOn).toBe('2026-10-03');
     const edit = h.tg.calls.filter((c) => c.method === 'editMessageText' && c.payload.chat_id === CHATS.team).at(-1)!;
-    expect(plainText(String(edit.payload.text))).toContain('Status: Withdrawn');
+    expect(plainText(String(edit.payload.text))).toContain('Status: ↩️ Withdrawn');
     expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} was withdrawn by the submitter.`);
   });
 
@@ -421,14 +421,14 @@ describe('/status, add detail and withdraw', () => {
     expect(record).toMatchObject({ status: 'WITHDRAWN', closedOn: '2026-10-03' });
     expect(h.tg.lastTextTo(PEOPLE.chair.id)).toBe(`${result.reference} was withdrawn by the submitter.`);
     const cardEdit = h.tg.calls.filter((c) => c.method === 'editMessageText' && c.payload.chat_id === PEOPLE.chair.id).at(-1)!;
-    expect(plainText(String(cardEdit.payload.text))).toContain('Status: Withdrawn');
+    expect(plainText(String(cardEdit.payload.text))).toContain('Status: ↩️ Withdrawn');
     for (const r of [PEOPLE.secGen, PEOPLE.deputy]) expect(h.tg.messagesTo(r.id)).toEqual([]);
     expect(teamMessages(h)).toEqual([]);
     const [event] = (await h.store.listEvents(result.caseId)).filter((e) => e.kind === 'WITHDRAWN');
     expect(event).toMatchObject({ occurredAt: null, actorReviewerId: null, deliveryPending: false });
 
     await h.send(privateText(alice, `/status ${result.key}`));
-    expect(h.tg.lastTextTo(alice.id)).toContain('Status: Withdrawn');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Status: ↩️ Withdrawn');
     expect(h.tg.lastTextTo(alice.id)).toContain('3 Oct: You withdrew the case');
   });
 
@@ -441,7 +441,7 @@ describe('/status, add detail and withdraw', () => {
     expect(plainText(h.tg.shown.get(`${alice.id}:${question}`)!.text)).toBe(
       'This case is closed, so it can no longer be changed.',
     );
-    expect(h.tg.lastTextTo(alice.id)).toContain('Status: Declined');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Status: ❌ Declined');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('DECLINED');
     expect((await h.store.listEvents(result.caseId)).some((e) => e.kind === 'WITHDRAWN')).toBe(false);
   });

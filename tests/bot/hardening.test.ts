@@ -247,7 +247,7 @@ describe('item 6: durable pushes to named submitters', () => {
 
     const batch = await h.app.runBatch();
     expect(batch.pushes).toBe(1);
-    expect(pushTexts()).toEqual([`Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`]);
+    expect(pushTexts()).toEqual([`Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`]);
     expect((await h.store.listEvents(result.caseId))[0]!.pushPending).toBe(false);
     expect((await h.app.runBatch()).pushes).toBe(0);
   });
@@ -328,7 +328,7 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.delivery.refreshCards(result.caseId);
     expect(h.tg.calls.filter((c) => c.method === 'editMessageText' && (c.payload.chat_id as number) < 0)).toEqual([]);
-    expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Status: Seen');
+    expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Status: 👀 Seen');
   });
 
   it('gives a newly added sensitive reviewer a complete copy, and stops updating a removed one', async () => {
@@ -342,7 +342,7 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     await press(h, secGen, 'seen', result.caseId);
     const toNewcomer = h.tg.textsTo(newcomer.id);
     expect(toNewcomer[0]).toContain(`${result.reference} | A situation involving someone`);
-    expect(toNewcomer[0]).toContain('Status: Seen');
+    expect(toNewcomer[0]).toContain('Status: 👀 Seen');
     expect(toNewcomer[1]).toContain('Detail before the change.');
     const deputyCalls = h.tg.calls.filter((c) => c.payload.chat_id === deputy.id).length;
     await press(h, chair, 'prog', result.caseId);
@@ -492,7 +492,7 @@ describe('round 3: push order and single dispatch', () => {
     h.app.delivery.queuePush(result.caseId);
     await elapse(h);
     expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith('Updates on your case'))).toEqual([
-      `Updates on your case ${result.reference}:\n\n• Reply:\nFirst reply.\n\n• Status: Seen\n\n• Reply:\nSecond reply.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Reply:\nFirst reply.\n\n• Status: 👀 Seen\n\n• Reply:\nSecond reply.\n\nUzSU Germany team`,
     ]);
     expect(await h.store.listPushPending()).toEqual([]);
   });
@@ -576,7 +576,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
 
   it('retries a failed "who did what" notice in the batch', async () => {
     const result = await submitCase(h, alice, { ...person, anonymous: false });
-    const relay = `Sara set ${result.reference} to Seen.`;
+    const relay = `Sara set ${result.reference} to 👀 Seen.`;
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, relay);
     await press(h, secGen, 'seen', result.caseId);
     expect(h.tg.lastTextTo(deputy.id)).toBe(relay);
@@ -605,7 +605,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(countIn(chair.id, 'Second item.')).toBe(0);
     await h.app.runBatch();
     const texts = h.tg.textsTo(chair.id);
-    const seenAt = texts.findIndex((t) => t === `Sara set ${result.reference} to Seen.`);
+    const seenAt = texts.findIndex((t) => t === `Sara set ${result.reference} to 👀 Seen.`);
     const detailAt = texts.findIndex((t) => t.includes('Second item.'));
     expect(seenAt).toBeGreaterThan(-1);
     expect(detailAt).toBeGreaterThan(seenAt);
@@ -685,7 +685,7 @@ describe('round 12: one push per burst of updates', () => {
     await elapse(h, PUSH_DELAY_MS - 1000);
     expect(pushes()).toEqual([]);
     await elapse(h, 1000);
-    expect(texts()).toEqual([`Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`]);
+    expect(texts()).toEqual([`Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`]);
     expect(await h.store.listPushPending()).toEqual([]);
   });
 
@@ -703,7 +703,7 @@ describe('round 12: one push per burst of updates', () => {
     await elapse(h, 1000);
     expect(pushes()).toHaveLength(1);
     expect(texts()).toEqual([
-      `Updates on your case ${result.reference}:\n\n• Status: Seen\n\n• Status: In progress\n\n• Status: Implemented. Result:\nDone <now> & live.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Status: 🛠 In progress\n\n• Status: ✅ Implemented. Result:\nDone <now> & live.\n\nUzSU Germany team`,
     ]);
     // Reviewer text is escaped.
     expect(String(pushes()[0]!.payload.text)).toContain('Done &lt;now&gt; &amp; live.');
@@ -720,7 +720,7 @@ describe('round 12: one push per burst of updates', () => {
     await act(h, reviewer, 'reply', result.caseId, 'Later reply.');
     await elapse(h);
     expect(texts()).toEqual([
-      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
       `Reply on your case ${result.reference}:\n\nLater reply.\n\nUzSU Germany team`,
     ]);
   });
@@ -735,7 +735,7 @@ describe('round 12: one push per burst of updates', () => {
     expect(await h.store.listPushPending()).toHaveLength(2);
     expect((await h.app.runBatch()).pushes).toBe(2);
     expect(texts()).toEqual([
-      `Updates on your case ${result.reference}:\n\n• Status: Seen\n\n• Reply:\nA <reply> & more.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Reply:\nA <reply> & more.\n\nUzSU Germany team`,
     ]);
     // Reviewer text is escaped in the combined message too.
     expect(String(pushes()[0]!.payload.text)).toContain('• Reply:\nA &lt;reply&gt; &amp; more.');
@@ -767,13 +767,13 @@ describe('round 12: one push per burst of updates', () => {
 
     // Startup: the due case goes out at once; the other gets a timer for its remaining time.
     expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 1, failures: 0 });
-    expect(texts()).toEqual([`Update on your case ${due.reference}: the status is now Seen.\n\nUzSU Germany team`]);
+    expect(texts()).toEqual([`Update on your case ${due.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`]);
     expect(h.pushTimers.map((t) => t.ms)).toEqual([PUSH_DELAY_MS]);
     expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 0, failures: 0 });
     await elapse(h);
     expect(texts()).toEqual([
-      `Update on your case ${due.reference}: the status is now Seen.\n\nUzSU Germany team`,
-      `Update on your case ${fresh.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Update on your case ${due.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
+      `Update on your case ${fresh.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
     ]);
     expect(await h.store.listPushPending()).toEqual([]);
   });

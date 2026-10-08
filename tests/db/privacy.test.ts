@@ -66,11 +66,11 @@ const quote = (identifier: string) => `"${identifier.replace(/"/g, '""')}"`;
  * for each needle. This covers text, varchar, char, bigint, numeric and
  * integer columns and every other type as well.
  */
-async function scanDatabase(prisma: PrismaClient): Promise<{ hits: Hit[]; columns: Column[] }> {
+async function scanDatabase(prisma: PrismaClient, needles: readonly string[] = NEEDLES): Promise<{ hits: Hit[]; columns: Column[] }> {
   const columns = await publicColumns(prisma);
   const hits: Hit[] = [];
   for (const column of columns) {
-    for (const needle of NEEDLES) {
+    for (const needle of needles) {
       const rows = await prisma.$queryRawUnsafe<{ n: number }[]>(
         `SELECT count(*)::int AS n FROM ${quote(column.table_name)} WHERE ${quote(column.column_name)}::text ILIKE '%' || $1 || '%'`,
         needle,
@@ -81,9 +81,9 @@ async function scanDatabase(prisma: PrismaClient): Promise<{ hits: Hit[]; column
   return { hits, columns };
 }
 
-function scanLogs(logs: string[]): string[] {
+function scanLogs(logs: string[], needles: readonly string[] = NEEDLES): string[] {
   const all = logs.join('').toLowerCase();
-  return NEEDLES.filter((needle) => all.includes(needle.toLowerCase()));
+  return needles.filter((needle) => all.includes(needle.toLowerCase()));
 }
 
 let h: Harness;
@@ -265,6 +265,9 @@ describe('anonymity guarantee', () => {
       SELECT count(*)::int AS n FROM case_card_notices WHERE delivery_pending`;
     expect(pendingNotices[0]!.n).toBe(1);
     expect((await scanDatabase(prisma)).hits).toEqual([]);
+    // The access keys, sent once with a copy button, are stored only as hashes.
+    const keys = [caseA, caseB, caseC, caseD, caseN].flatMap((c) => [c.key, c.key.replace(/-/g, '')]);
+    expect((await scanDatabase(prisma, keys)).hits).toEqual([]);
     expect(await h.app.runBatch()).toMatchObject({ notices: 1, additions: 0 });
     for (const r of SENSITIVE) {
       expect(h.tg.textsTo(r.id).filter((t) => t.includes('It was the second evening.'))).toHaveLength(1);
@@ -377,6 +380,7 @@ describe('anonymity guarantee', () => {
       expect(logs).toContain(marker);
     }
     expect(scanLogs(h.logs)).toEqual([]);
+    expect(scanLogs(h.logs, keys)).toEqual([]);
   });
 
   it('control: the same scans find the sender after a NAMED submission', async () => {

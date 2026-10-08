@@ -39,6 +39,23 @@ export const statusLabel: Record<CaseStatus, string> = {
   WITHDRAWN: 'Withdrawn',
 };
 
+/** The emoji shown before each status label. */
+export const statusEmoji: Record<CaseStatus, string> = {
+  RECEIVED: '📥',
+  SEEN: '👀',
+  IN_PROGRESS: '🛠',
+  IMPLEMENTED: '✅',
+  DECLINED: '❌',
+  WITHDRAWN: '↩️',
+};
+
+/**
+ * A status as the bot shows it: its emoji, then its label, for example
+ * "✅ Implemented". `statusLabel` alone stays for text that must carry no
+ * emoji.
+ */
+export const statusText = (status: CaseStatus) => `${statusEmoji[status]} ${statusLabel[status]}`;
+
 export const sentimentLabel: Record<Sentiment, string> = {
   POSITIVE: 'Positive',
   NEGATIVE: 'Negative',
@@ -157,6 +174,8 @@ export const buttons = {
   declined: 'Declined',
   reply: 'Reply',
   note: 'Note',
+  // The "case sent" message
+  copyKey: '📋 Copy key',
 };
 
 /** Commands shown in the private chat's command menu. */
@@ -260,7 +279,7 @@ export const team = {
   casesTitle: (n: number) => bold(`Open cases (${n})`),
   noCases: 'No open cases.',
   caseLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string) =>
-    `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusLabel[status]} | ${age}`,
+    `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${age}`,
   age: (days: number) => (days <= 0 ? 'today' : days === 1 ? '1 day' : `${days} days`),
   more: (n: number) => `and ${n} more`,
   boardTitle: (n: number) => bold(`📋 Open cases (${n})`),
@@ -379,7 +398,7 @@ export const member = {
   additionSaved: 'Your detail was added to the case.',
   history: {
     statusChanged: (date: string, status: CaseStatus, text: string | null) => {
-      const head = `${date}: ${statusLabel[status]}`;
+      const head = `${date}: ${statusText(status)}`;
       if (!text) return head;
       return `${head}, ${status === 'IMPLEMENTED' ? 'result' : 'reason'}: ${esc(oneLine(text))}`;
     },
@@ -395,6 +414,8 @@ export const member = {
     'Only text messages are accepted. Photos, files, voice messages and stickers can carry information that identifies you, so they are not accepted.',
   idleHint: 'Use the menu below to send a new case or check one. You can also paste your access key here.',
   menuPrompt: 'What would you like to do? Use the menu below.',
+  /** After the "case sent" message, carrying the menu under the chat. */
+  menuAfterSent: 'Use the menu below for a new case or to check one.',
   privacy: (contact: string) =>
     `${bold('Privacy notice')}\n\n` +
     `${bold('Named cases:')} the bot stores your Telegram id, chat id, username and display name with the time you sent the case, so the team can see who wrote and the bot can send you updates.\n\n` +
@@ -419,7 +440,7 @@ function oneLine(text: string): string {
 
 export const push = {
   statusChanged: (reference: string, status: CaseStatus, text: string | null) => {
-    let out = `Update on your case ${code(reference)}: the status is now ${bold(statusLabel[status])}.`;
+    let out = `Update on your case ${code(reference)}: the status is now ${bold(statusText(status))}.`;
     if (text) {
       const label = status === 'IMPLEMENTED' ? 'Result' : 'Reason';
       out += `\n\n${bold(`${label}:`)}\n${esc(text)}`;
@@ -432,7 +453,7 @@ export const push = {
   updates: (reference: string, blocks: string[]) =>
     [`Updates on your case ${code(reference)}:`, ...blocks, SIGNATURE].join('\n\n'),
   statusBlock: (status: CaseStatus, text: string | null) =>
-    `• Status: ${statusLabel[status]}` +
+    `• Status: ${statusText(status)}` +
     (text ? `. ${status === 'IMPLEMENTED' ? 'Result' : 'Reason'}:\n${esc(text)}` : ''),
   replyBlock: (text: string) => `• Reply:\n${esc(text)}`,
 };
@@ -448,7 +469,7 @@ export const reviewer = {
   caseClosed: 'This case is closed.',
   notForward: 'The case is already at or past that status.',
   caseMissing: 'Case not found.',
-  statusSet: (status: CaseStatus) => `Status set to ${statusLabel[status]}.`,
+  statusSet: (status: CaseStatus) => `Status set to ${statusText(status)}.`,
   promptResult: (reference: string) =>
     `${PROMPT_MARKER} the result for ${code(reference)}. The submitter will see it.`,
   promptReason: (reference: string) =>
@@ -460,7 +481,7 @@ export const reviewer = {
   /** A prompt on its own, in a reviewer's private chat. */
   capitalized: (prompt: string) => prompt.charAt(0).toUpperCase() + prompt.slice(1),
   relayStatus: (name: string, reference: string, status: CaseStatus) =>
-    `${esc(name)} set ${code(reference)} to ${bold(statusLabel[status])}.`,
+    `${esc(name)} set ${code(reference)} to ${bold(statusText(status))}.`,
   relayReply: (name: string, reference: string, text: string) =>
     `${esc(name)} posted a public reply on ${code(reference)}:\n\n${esc(text)}`,
   relayNote: (name: string, reference: string, text: string) =>
@@ -483,7 +504,7 @@ export const reviewer = {
       ? `Public reply saved on ${code(reference)}.`
       : action === 'note'
         ? `Internal note saved on ${code(reference)}.`
-        : `Marked ${action === 'impl' ? 'Implemented' : 'Declined'} on ${code(reference)}.`,
+        : `Marked ${statusText(action === 'impl' ? 'IMPLEMENTED' : 'DECLINED')} on ${code(reference)}.`,
   /** The same reply or note was just saved by the same reviewer; the repeat is dropped. */
   alreadySaved: 'Already saved.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',

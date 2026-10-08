@@ -126,11 +126,20 @@ describe('round 7: the builder edits one message', () => {
   });
 
   it('removes the buttons when the flow ends and leaves the menu under the chat', async () => {
-    await submitCase(h, alice, { ...idea, anonymous: false });
+    const result = await submitCase(h, alice, { ...idea, anonymous: false });
     expect(buttonMessages()).toEqual([]);
-    const confirmation = h.tg.messagesTo(alice.id).at(-1)!;
-    expect(confirmation.payload.reply_markup).toMatchObject({ is_persistent: true, resize_keyboard: true });
-    expect(h.tg.shown.get(`${alice.id}:${confirmation.messageId}`)!.keyboard).toEqual(MENU);
+    // The confirmation carries only the copy-key button; a message holds either inline
+    // buttons or a reply keyboard, so a silent message right after it restores the menu.
+    const [confirmation, menuNote] = h.tg.messagesTo(alice.id).slice(-2);
+    expect(plainText(String(confirmation!.payload.text))).toContain(`Your case ${result.reference} was sent.`);
+    expect(confirmation!.payload.reply_markup).toEqual({
+      inline_keyboard: [[{ text: '📋 Copy key', copy_text: { text: result.key } }]],
+    });
+    expect(menuNote!.payload.text).toBe('Use the menu below for a new case or to check one.');
+    expect(menuNote!.payload.disable_notification).toBe(true);
+    const menu = menuNote!.payload.reply_markup as { keyboard: { text: string }[][] };
+    expect(menu).toMatchObject({ is_persistent: true, resize_keyboard: true });
+    expect(menu.keyboard.flat().map((b) => b.text)).toEqual(MENU);
 
     // Cancel strips the builder too.
     await h.send(privateText(alice, '/new'));
@@ -294,7 +303,7 @@ describe('round 7: no dead ends from old buttons', () => {
     await h.send(privateText(alice, 'Problem after restart.'));
     await h.send(privateText(alice, 'Solution.'));
     await tap(h, alice, 'm:send');
-    expect(h.tg.lastTextTo(alice.id)).toContain('was sent');
+    expect(h.tg.confirmationTo(alice.id)).toContain('was sent');
   });
 
   it('answers Cancel on an old message without cancelling the current draft', async () => {
@@ -440,11 +449,11 @@ describe('addendum: the reviewer card', () => {
     await act(h, PEOPLE.manager2, 'note', result.caseId, 'Talk to the venue.');
     await act(h, PEOPLE.manager2, 'decl', result.caseId, 'Venue issue, outside our control.');
     const card = await cardText(result.caseId);
-    expect(card).toContain('Department: Operations and Events\nRegion: Hessen\nStatus: Declined');
+    expect(card).toContain('Department: Operations and Events\nRegion: Hessen\nStatus: ❌ Declined');
     expect(card).toContain('Reason:\nVenue issue, outside our control.');
     expect(card).toContain('Public replies:\n3 Oct, Rita: Sorry about that.');
     expect(card).toContain('Internal notes:\n3 Oct, Max: Talk to the venue.');
-    expect(card.split('\n').at(-1)).toBe('Last action: Declined by Max');
+    expect(card.split('\n').at(-1)).toBe('Last action: ❌ Declined by Max');
     expect(card).not.toContain('Route');
   });
 
@@ -682,7 +691,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('Saved. The card will update shortly.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
-    expect(teamCard()).toContain('Status: Seen');
+    expect(teamCard()).toContain('Status: 👀 Seen');
   });
 
   it('retries each DM copy on its own and keeps the acting reviewer\'s prompt only if their copy failed', async () => {
@@ -734,7 +743,7 @@ describe('round 8: a builder button from an earlier flow never acts on a later o
     await tap(h, alice, 'm:sent:POSITIVE');
     await h.send(privateText(alice, 'Still here.'));
     await tap(h, alice, 'm:send');
-    expect(h.tg.lastTextTo(alice.id)).toContain('was sent');
+    expect(h.tg.confirmationTo(alice.id)).toContain('was sent');
   });
 
   it('ignores a delayed step button from the previous draft too', async () => {

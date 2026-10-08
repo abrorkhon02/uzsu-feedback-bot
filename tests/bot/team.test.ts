@@ -325,8 +325,8 @@ describe('round 9: /whatsup, /vibecheck and /help in a manager\'s private chat',
       expect.stringContaining(' | Idea | IT (website, apps, Verify) | '),
       expect.stringContaining(' | Idea | IT (website, apps, Verify) | '),
     ]);
-    expect(list).toContain(`${named.reference} | Idea | IT (website, apps, Verify) | Seen | 2 days`);
-    expect(list).toContain(`${anonymous.reference} | Idea | IT (website, apps, Verify) | Received | 2 days`);
+    expect(list).toContain(`${named.reference} | Idea | IT (website, apps, Verify) | 👀 Seen | 2 days`);
+    expect(list).toContain(`${anonymous.reference} | Idea | IT (website, apps, Verify) | 📥 Received | 2 days`);
     for (const absent of [confidential.reference, closed.reference, 'Alice', 'alice_member', 'Hidden', 'hidden_member']) {
       expect(list).not.toContain(absent);
     }
@@ -420,8 +420,8 @@ describe('round 9: team text actions are asked for in the topic and leave nothin
     expect(teamSends().filter((c) => /saved on|Marked/.test(String(c.payload.text))).map((c) => plainText(String(c.payload.text)))).toEqual([
       `Internal note saved on ${result.reference}.`,
       `Public reply saved on ${result.reference}.`,
-      `Marked Declined on ${result.reference}.`,
-      `Marked Implemented on ${second.reference}.`,
+      `Marked ❌ Declined on ${result.reference}.`,
+      `Marked ✅ Implemented on ${second.reference}.`,
     ]);
     // Every prompt is deleted again, with every answer and, after 10 seconds, every confirmation;
     // nothing but the cards and the board stays.
@@ -609,12 +609,12 @@ describe('round 10: team card edits wait while napping', () => {
 
     // Private-chat cards are not affected.
     await press(h, secGen, 'seen', confidential.caseId);
-    expect(lastToast()).toBe('Status set to Seen.');
+    expect(lastToast()).toBe('Status set to 👀 Seen.');
     expect(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === secGen.id)).toHaveLength(1);
 
     await command(manager, '/wakeup');
     expect(teamEdits()).toHaveLength(1);
-    expect(plainText(String(teamEdits()[0]!.payload.text))).toContain('Status: Seen');
+    expect(plainText(String(teamEdits()[0]!.payload.text))).toContain('Status: 👀 Seen');
     expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
     expect(teamTexts().at(-1)).toBe('Awake. Nothing was waiting.');
   });
@@ -740,7 +740,7 @@ describe('round 11: the open-cases board', () => {
     expect(await h.app.settings.board()).toEqual({ chatId: CHATS.team, messageId: posted.messageId });
     expect(lastBoard().split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${first.reference} | Idea | ${IT} | Received | today`,
+      `${first.reference} | Idea | ${IT} | 📥 Received | today`,
       '',
       'Updated 3 Oct 2026, 14:34',
     ]);
@@ -753,7 +753,7 @@ describe('round 11: the open-cases board', () => {
     expect(edits.every((c) => c.payload.message_id === posted.messageId && c.payload.chat_id === CHATS.team)).toBe(true);
     expect(lastBoard().split('\n').slice(0, 2)).toEqual([
       '📋 Open cases (1)',
-      `${first.reference} | Idea | ${IT} | Seen | today`,
+      `${first.reference} | Idea | ${IT} | 👀 Seen | today`,
     ]);
     // A note changes nothing on the board, so the board is not edited.
     await act(h, manager, 'note', first.caseId, 'Internal.');
@@ -806,7 +806,7 @@ describe('round 11: the open-cases board', () => {
     expect(calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
     expect(lastBoard().split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${result.reference} | Idea | ${IT} | Received | 2 days`,
+      `${result.reference} | Idea | ${IT} | 📥 Received | 2 days`,
       '',
       'Updated 5 Oct 2026, 18:04',
     ]);
@@ -883,7 +883,7 @@ describe('round 11: the open-cases board', () => {
     const lines = lastBoard().split('\n');
     expect(lines[0]).toBe('📋 Open cases (2)');
     expect(lines.slice(1, 3).sort()).toEqual(
-      [`${first.reference} | Idea | ${IT} | Seen | today`, `${held.reference} | Idea | ${IT} | Received | today`].sort(),
+      [`${first.reference} | Idea | ${IT} | 👀 Seen | today`, `${held.reference} | Idea | ${IT} | 📥 Received | today`].sort(),
     );
     // The board follows the held card, never the other way round.
     const order = h.tg.allCalls.filter((c) => !c.failed);

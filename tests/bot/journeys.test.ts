@@ -89,8 +89,8 @@ describe('journey: a named idea from submission to closing', () => {
       alice,
       idea('Members cannot find the event calendar.', { department: 'OPERATIONS', region: 'Hessen' }),
     );
-    expect(h.tg.lastTextTo(alice.id)).toContain(`Your case ${result.reference} was sent.`);
-    expect(h.tg.lastTextTo(alice.id)).toContain(result.key);
+    expect(h.tg.confirmationTo(alice.id)).toContain(`Your case ${result.reference} was sent.`);
+    expect(h.tg.confirmationTo(alice.id)).toContain(result.key);
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record).toMatchObject({ type: 'IDEA', department: 'OPERATIONS', region: 'Hessen', routeKey: 'team', status: 'RECEIVED' });
 
@@ -104,7 +104,7 @@ describe('journey: a named idea from submission to closing', () => {
     expect(card.text).toContain(result.reference);
     expect(card.text).toContain(OPERATIONS);
     expect(card.text).toContain('Hessen');
-    expect(card.text).toContain('Status: Received');
+    expect(card.text).toContain('Status: 📥 Received');
     expect(card.text).toContain('Alice');
     expect(card.text).toContain('@alice_member');
     expect(card.text).toContain('Members cannot find the event calendar.');
@@ -115,7 +115,7 @@ describe('journey: a named idea from submission to closing', () => {
     expect(live('pinChatMessage')).toHaveLength(1);
     expect((await shownBoard()).split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${result.reference} | Idea | ${OPERATIONS} | Received | today`,
+      `${result.reference} | Idea | ${OPERATIONS} | 📥 Received | today`,
       '',
       'Updated 3 Oct 2026, 14:34',
     ]);
@@ -134,23 +134,23 @@ describe('journey: a named idea from submission to closing', () => {
 
     // 5. Seen: toast, card edit, board edit, push to the named member.
     await press(h, manager, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
-    expect((await shownCard(result.caseId, CHATS.team)).text).toContain('Status: Seen');
-    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | Seen | today`);
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
+    expect((await shownCard(result.caseId, CHATS.team)).text).toContain('Status: 👀 Seen');
+    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 👀 Seen | today`);
     // The member hears of it once the case had no new update for 60 seconds.
     expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBefore);
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Update on your case ${result.reference}: the status is now Seen.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
     );
 
     // 6. In progress, by the second manager.
     await press(h, manager2, 'prog', result.caseId);
-    expect(lastAnswer()).toBe('Status set to In progress.');
+    expect(lastAnswer()).toBe('Status set to 🛠 In progress.');
     const progressCard = await shownCard(result.caseId, CHATS.team);
-    expect(progressCard.text).toContain('Status: In progress');
+    expect(progressCard.text).toContain('Status: 🛠 In progress');
     expect(progressCard.buttons).toEqual(['impl', 'decl', 'reply', 'note']);
-    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | In progress | today`);
+    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 🛠 In progress | today`);
 
     // 7. Reply: the prompt appears under the card in the topic, for the presser only.
     const teamTextBefore = teamMessages(h).length;
@@ -177,7 +177,7 @@ describe('journey: a named idea from submission to closing', () => {
     await elapse(h, 1_000);
     expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBeforeCombined + 1);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Updates on your case ${result.reference}:\n\n• Status: In progress\n\n• Reply:\nWe will link it from the menu.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: 🛠 In progress\n\n• Reply:\nWe will link it from the menu.\n\nUzSU Germany team`,
     );
     const repliedCard = await shownCard(result.caseId, CHATS.team);
     expect(repliedCard.text).toContain('Public replies:\n3 Oct, Rita: We will link it from the menu.');
@@ -197,13 +197,13 @@ describe('journey: a named idea from submission to closing', () => {
     await answerPrompt(h, manager2, 'The calendar is linked from /start.');
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Update on your case ${result.reference}: the status is now Implemented.\n\nResult:\nThe calendar is linked from /start.\n\nUzSU Germany team`,
+      `Update on your case ${result.reference}: the status is now ✅ Implemented.\n\nResult:\nThe calendar is linked from /start.\n\nUzSU Germany team`,
     );
     const closedCard = await shownCard(result.caseId, CHATS.team);
-    expect(closedCard.text).toContain('Status: Implemented');
+    expect(closedCard.text).toContain('Status: ✅ Implemented');
     expect(closedCard.text).toContain('Result:\nThe calendar is linked from /start.');
     expect(closedCard.text).toContain('Public replies:\n3 Oct, Rita: We will link it from the menu.');
-    expect(closedCard.text).toContain('Last action: Implemented by Max');
+    expect(closedCard.text).toContain('Last action: ✅ Implemented by Max');
     expect(closedCard.buttons).toEqual(['reply', 'note']);
 
     // 9. The board drops the case, by editing the same message.
@@ -214,7 +214,7 @@ describe('journey: a named idea from submission to closing', () => {
     // 10. The member's own view agrees; only the card and the board remain in the topic, and nothing was sent to a manager's private chat.
     await h.send(privateText(alice, `/status ${result.key}`));
     const view = h.tg.lastTextTo(alice.id);
-    expect(view).toContain('Status: Implemented');
+    expect(view).toContain('Status: ✅ Implemented');
     expect(view).toContain('Reply from the UzSU Germany team: We will link it from the menu.');
     expect(view).toContain('Implemented, result: The calendar is linked from /start.');
     // Each saved answer was confirmed by a short note in the topic, deleted after 10 seconds.
@@ -241,7 +241,7 @@ describe('journey: an anonymous idea', () => {
     const result = await submitCase(h, anon, idea('The website has broken links.', { anonymous: true }));
 
     // The member gets the key once, with the no-updates notice.
-    const confirmation = h.tg.lastTextTo(anon.id);
+    const confirmation = h.tg.confirmationTo(anon.id);
     expect(confirmation).toContain(`Your anonymous case ${result.reference} was sent.`);
     expect(confirmation).toContain(result.key);
     expect(confirmation).toContain('You will not receive updates for an anonymous case');
@@ -266,7 +266,7 @@ describe('journey: an anonymous idea', () => {
     expect(h.tg.messagesTo(anon.id)).toHaveLength(toMember);
     expect(callsToMember()).toBe(callsToMemberBefore);
     const closed = await shownCard(result.caseId, CHATS.team);
-    expect(closed.text).toContain('Status: Implemented');
+    expect(closed.text).toContain('Status: ✅ Implemented');
     expect(closed.text).toContain('Result:\nAll links fixed.');
     expect(closed.text).toContain('From: Anonymous, submitted on 3 Oct 2026');
 
@@ -283,7 +283,7 @@ describe('journey: an anonymous idea', () => {
     // /status with the key shows the current status and the reply.
     await h.send(privateText(anon, `/status ${result.key}`));
     const view = h.tg.lastTextTo(anon.id);
-    expect(view).toContain('Status: Implemented');
+    expect(view).toContain('Status: ✅ Implemented');
     expect(view).toContain('Reply from the UzSU Germany team: Thanks, we are fixing the links.');
     expect(view).toContain('Implemented, result: All links fixed.');
     expect(view).toContain('Sent: 3 Oct 2026');
@@ -310,7 +310,7 @@ describe('journey: confidential cases', () => {
         expect(copy.kind).toBe('DM_CARD');
         const card = await shownCard(result.caseId, reviewer.id);
         expect(card.text).toContain(result.reference);
-        expect(card.text).toContain('Status: Received');
+        expect(card.text).toContain('Status: 📥 Received');
         expect(card.buttons).toEqual(['seen', 'prog', 'impl', 'decl', 'reply', 'note']);
         expect(card.text.includes('Alice')).toBe(!anonymous);
       }
@@ -322,9 +322,9 @@ describe('journey: confidential cases', () => {
 
     // A reviewer acts on one: the other copies follow; still nothing for the team chat.
     await press(h, deputy, 'seen', person.caseId);
-    for (const reviewer of SENSITIVE) expect((await shownCard(person.caseId, reviewer.id)).text).toContain('Status: Seen');
+    for (const reviewer of SENSITIVE) expect((await shownCard(person.caseId, reviewer.id)).text).toContain('Status: 👀 Seen');
     await elapse(h);
-    expect(h.tg.lastTextTo(alice.id)).toContain('the status is now Seen');
+    expect(h.tg.lastTextTo(alice.id)).toContain('the status is now 👀 Seen');
 
     // Zero calls to the team chat, and the board and its calls are unchanged.
     expect(teamCalls()).toHaveLength(teamCallsBefore);
@@ -351,8 +351,8 @@ describe('journey: confidential cases', () => {
     await press(h, secGen, 'seen', result.caseId);
     expect(lastAnswer()).toBe('You are not authorized to act on this case.');
     await press(h, chair, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
-    expect((await shownCard(result.caseId, chair.id)).text).toContain('Status: Seen');
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
+    expect((await shownCard(result.caseId, chair.id)).text).toContain('Status: 👀 Seen');
     expect(cardsTo(h, secGen.id)).toEqual([]);
     expect(h.tg.messagesTo(secGen.id)).toEqual([]);
     expect(h.tg.messagesTo(deputy.id)).toEqual([]);
@@ -379,7 +379,7 @@ describe('journey: nap and wake up', () => {
 
     // The member is unaffected; the team chat and the board are not touched.
     const held = await submitCase(h, anon, idea('Arrives during the nap.', { anonymous: true }));
-    expect(h.tg.lastTextTo(anon.id)).toContain(held.key);
+    expect(h.tg.confirmationTo(anon.id)).toContain(held.key);
     expect(teamMessages(h)).toHaveLength(teamCardsBefore);
     expect(cardsTo(h, CHATS.team)).toHaveLength(1);
     expect(live('editMessageText')).toHaveLength(boardEdits);
@@ -399,7 +399,7 @@ describe('journey: nap and wake up', () => {
     const lines = (await shownBoard()).split('\n');
     expect(lines[0]).toBe('📋 Open cases (2)');
     expect(lines.slice(1, 3).sort()).toEqual(
-      [`${first.reference} | Idea | ${IT} | Received | today`, `${held.reference} | Idea | ${IT} | Received | today`].sort(),
+      [`${first.reference} | Idea | ${IT} | 📥 Received | today`, `${held.reference} | Idea | ${IT} | 📥 Received | today`].sort(),
     );
     expect(live('sendMessage')).toHaveLength(1);
     expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
@@ -464,7 +464,7 @@ describe('journey: a reviewer naps in their private chat', () => {
 
     const result = await submitCase(h, anon, { type: 'COMPLIANCE', route: 'sensitive', anonymous: true, body: 'Held for one.' });
     // The member is unaffected.
-    expect(h.tg.lastTextTo(anon.id)).toContain(result.key);
+    expect(h.tg.confirmationTo(anon.id)).toContain(result.key);
     // The other two reviewers receive it at once; the Secretary-General's copy waits.
     for (const r of [deputy, chair]) {
       expect(cardsTo(h, r.id)).toHaveLength(1);
@@ -480,7 +480,7 @@ describe('journey: a reviewer naps in their private chat', () => {
 
     // The others act meanwhile; the Secretary-General's card will show it.
     await press(h, deputy, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
 
     await dm(secGen, '/vibecheck');
     expect(h.tg.lastTextTo(secGen.id).split('\n')).toEqual([
@@ -494,7 +494,7 @@ describe('journey: a reviewer naps in their private chat', () => {
     expect(h.tg.lastTextTo(secGen.id)).toBe('Awake. 1 held case posted.');
     const card = await shownCard(result.caseId, secGen.id);
     expect(card.text).toContain('Held for one.');
-    expect(card.text).toContain('Status: Seen');
+    expect(card.text).toContain('Status: 👀 Seen');
     expect(card.buttons).toEqual(['prog', 'impl', 'decl', 'reply', 'note']);
     expect((await h.store.listCards(result.caseId)).every((c) => !c.deliveryPending)).toBe(true);
     expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
@@ -537,21 +537,21 @@ describe('journey: restart', () => {
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
 
     await press(h, manager, 'seen', result.caseId);
-    expect(lastAnswer()).toBe('Status set to Seen.');
+    expect(lastAnswer()).toBe('Status set to 👀 Seen.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     // The original card is edited in place, never posted again.
     expect(teamMessages(h)).toEqual([]);
     const cardEdits = h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team && c.payload.message_id === card.messageId);
     expect(cardEdits).toHaveLength(1);
-    expect(plainText(String(cardEdits[0]!.payload.text))).toContain('Status: Seen');
+    expect(plainText(String(cardEdits[0]!.payload.text))).toContain('Status: 👀 Seen');
     // The board is edited in place as well, with no second board posted or pinned.
     expect(live('sendMessage')).toEqual([]);
     expect(live('pinChatMessage')).toEqual([]);
     expect(live('editMessageText').map((c) => c.payload.message_id)).toEqual([board.messageId]);
-    expect(plainText(String(live('editMessageText')[0]!.payload.text))).toContain(`${result.reference} | Idea | ${IT} | Seen | today`);
+    expect(plainText(String(live('editMessageText')[0]!.payload.text))).toContain(`${result.reference} | Idea | ${IT} | 👀 Seen | today`);
     expect(await h.app.settings.board()).toEqual(board);
     await elapse(h);
-    expect(h.tg.lastTextTo(alice.id)).toContain('the status is now Seen');
+    expect(h.tg.lastTextTo(alice.id)).toContain('the status is now 👀 Seen');
     expect(toTeamChat().filter((c) => c.method === 'sendMessage')).toEqual([]);
   });
 });

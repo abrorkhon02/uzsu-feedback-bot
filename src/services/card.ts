@@ -1,5 +1,5 @@
 import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { caseKindLabel, field, reviewer, routeLabel, statusLabel } from '../copy';
+import { caseKindLabel, field, reviewer, routeLabel, statusText } from '../copy';
 import { readableDate, readableDateTime, shortDate } from '../domain/dates';
 import type { CaseEventRecord, CaseRecord } from '../domain/types';
 import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
@@ -34,7 +34,7 @@ export function renderCard(
       // The database allows only the sensitive and global routes here.
       lines.push(field(c.sentTo, esc(record.routeKey === GLOBAL_ROUTE ? routeLabel.global : routeLabel.sensitive)));
     }
-    lines.push(field(c.status, bold(statusLabel[record.status])));
+    lines.push(field(c.status, bold(statusText(record.status))));
     if (record.anonymous || !record.submitter || !record.submittedAt) {
       lines.push(field(c.from, c.anonymous(readableDate(record.submittedOn))));
     } else {
@@ -89,7 +89,7 @@ function actionLabel(event: CaseEventRecord): string {
   const c = reviewer.card;
   switch (event.kind) {
     case 'STATUS_CHANGE':
-      return event.toStatus ? statusLabel[event.toStatus] : c.actionReply;
+      return event.toStatus ? statusText(event.toStatus) : c.actionReply;
     case 'PUBLIC_REPLY':
       return c.actionReply;
     case 'INTERNAL_NOTE':
@@ -97,6 +97,6 @@ function actionLabel(event: CaseEventRecord): string {
     case 'SUBMITTER_ADDITION':
       return c.actionAddition;
     case 'WITHDRAWN':
-      return statusLabel.WITHDRAWN;
+      return statusText('WITHDRAWN');
   }
 }

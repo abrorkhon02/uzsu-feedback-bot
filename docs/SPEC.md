@@ -88,7 +88,8 @@ Changing any of it is a config edit and a restart.
    (Idea, Feedback, Working with someone, Compliance concern). A persistent
    menu under the chat ("New case", "Check a case", "Privacy") comes with
    the bot's next message that has no inline buttons, for example the
-   confirmation; a message carries only one keyboard. The private chat's
+   silent "Use the menu below for a new case or to check one." that follows
+   the confirmation; a message carries only one keyboard. The private chat's
    command menu lists /new, /status, /privacy, /myid and /cancel, so the
    member never needs /start again. Builder buttons carry a token of their
    flow, so a delayed button from an earlier draft never acts on a later
@@ -108,10 +109,13 @@ Changing any of it is a config edit and a restart.
 5. On send the member receives:
    - a public case reference, for example `UZ-7KQ2`, which reviewers also see;
    - a private access key, for example `K7QF-2M9X-H4TR-8WPD`, shown once and
-     known only to the submitter.
+     known only to the submitter. It is shown as tap-to-copy code, and the
+     confirmation (named and anonymous) carries one button, "📋 Copy key",
+     that copies the key. The key is never logged and is stored only as a
+     hash.
 6. `/status <key>`, "Check a case", or a key pasted while no step expects
    text, shows the case: its status, its details, and its history with one
-   line per event ("5 Oct: In progress", "5 Oct: Declined, reason: ...",
+   line per event ("5 Oct: 🛠 In progress", "5 Oct: ❌ Declined, reason: ...",
    "5 Oct: Reply from the UzSU Germany team: ..."). After a wrong key the bot
    keeps waiting for a key. An open case offers Add detail and Withdraw; every
    view offers "Check another case" and "Main menu". After Add detail or
@@ -140,6 +144,12 @@ translation later is a copy change.
 `RECEIVED` -> `SEEN` -> `IN_PROGRESS` -> `IMPLEMENTED` | `DECLINED`, plus
 `WITHDRAWN` by the submitter from any open status.
 
+Wherever the bot shows a status (pushes, the member's status view and
+history, the card's Status and Last action lines, the board, `/whatsup` and
+toasts), an emoji precedes its label: 📥 Received, 👀 Seen, 🛠 In progress,
+✅ Implemented, ❌ Declined, ↩️ Withdrawn. The emojis are defined once, next
+to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
+
 - Reviewers may move a case forward and may skip steps (for example
   `RECEIVED` -> `DECLINED`), but never move it back. Closed statuses are
   final.
@@ -157,9 +167,9 @@ translation later is a copy change.
   change or public reply for 60 seconds (each new one starts the 60 seconds
   again), as one message with every pending update of the case in order.
   A single update keeps its own wording ("Update on your case UZ-XXXX: the
-  status is now ..." or "Reply on your case UZ-XXXX: ..."). Two or more
+  status is now 👀 Seen." or "Reply on your case UZ-XXXX: ..."). Two or more
   read "Updates on your case UZ-XXXX:", then one block per update
-  ("• Status: In progress", "• Status: Implemented. Result:" with the text,
+  ("• Status: 🛠 In progress", "• Status: ✅ Implemented. Result:" with the text,
   "• Reply:" with the text), separated by blank lines, and the signature.
   A combined message longer than Telegram allows is split into several, in
   order, without leaving an update out. A pending status is left out only
@@ -184,7 +194,8 @@ translation later is a copy change.
   a confidential case was sent to), the status, the submitter (or
   "Anonymous" with the date), the text, the closing result or reason, every
   public reply and every internal note each with the reviewer's name, and a
-  last line "Last action: <action> by <name>". It stays within Telegram's
+  last line "Last action: <action> by <name>" (for example "Last action:
+  ✅ Implemented by Rita"). It stays within Telegram's
   4096-character limit by leaving out the oldest notes first ("(n earlier
   notes)"), then the oldest replies, then shortening the texts.
 - The buttons offer only forward moves for the current status (Seen, In
@@ -211,7 +222,7 @@ translation later is a copy change.
   and the reviewer's answer and sends one short silent note in the same
   chat (the topic thread for a team prompt), deleted after 10 seconds:
   "Public reply saved on UZ-XXXX.", "Internal note saved on UZ-XXXX.",
-  "Marked Implemented on UZ-XXXX." or "Marked Declined on UZ-XXXX.". After
+  "Marked ✅ Implemented on UZ-XXXX." or "Marked ❌ Declined on UZ-XXXX.". After
   that only the card and the board remain in the topic. When Telegram
   refuses the card edit, the prompt and the answer stay with the note
   "Saved. The card will update shortly." instead. An answer that cannot be
@@ -525,7 +536,8 @@ Other rules for managers:
   with a selective force reply. The answer is accepted only in the topic,
   as a reply to that prompt, from the same manager while still in
   `managers`; the prompt and the answer are deleted once the card shows
-  the change. Seen and In progress answer with a toast and edit the card;
+  the change. Seen and In progress answer with a toast ("Status set to
+  👀 Seen.") and edit the card;
   nothing is posted.
 - A manager's text reply to a card in the topic gets the hint "Use the
   buttons under the case to reply or add a note" in their private chat (in

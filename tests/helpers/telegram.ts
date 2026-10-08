@@ -96,9 +96,10 @@ export function scopeKey(scope: unknown): string {
   return `${s?.type ?? 'default'}${s?.chat_id === undefined ? '' : `:${s.chat_id}`}`;
 }
 
+/** The callback data of a message's inline buttons; a button that only copies text (copy_text) sends none and is left out. */
 function inlineData(markup: unknown): string[] {
   const rows = (markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard;
-  return rows ? rows.flat().map((b) => b.callback_data ?? '') : [];
+  return rows ? rows.flat().flatMap((b) => (b.callback_data === undefined ? [] : [b.callback_data])) : [];
 }
 
 function replyKeyboard(markup: unknown): string[] | null {
@@ -366,6 +367,11 @@ export class TelegramStub {
   lastTextTo(chatId: number): string {
     const texts = this.textsTo(chatId);
     return texts[texts.length - 1] ?? '';
+  }
+
+  /** The newest "case sent" confirmation in a chat; a short menu message follows it. */
+  confirmationTo(chatId: number): string {
+    return this.textsTo(chatId).filter((t) => / was sent\.\n/.test(t)).at(-1) ?? '';
   }
 
   reset(): void {
