@@ -578,14 +578,14 @@ describe('round 8: choice copy', () => {
     await tap(h, alice, 'm:type:PERSON');
     expect(h.tg.lastShownTo(alice.id)).toContain(
       'Who should receive it?\n\n' +
-        '🔒 Confidential team: the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.\n' +
+        '🔒 Confidential team: the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.\n\n' +
         '🌐 UzSU Global only: only the UzSU Global Chairperson. Choose this if it involves the Secretary-General or the Deputy Secretary-General.',
     );
     expect(rows().slice(0, 2)).toEqual([['🔒 Confidential team'], ['🌐 UzSU Global only']]);
     await tap(h, alice, 'm:route:global');
     expect(h.tg.lastShownTo(alice.id)).toContain(
       'How do you want to send it?\n\n' +
-        '👤 With your name: the team sees who you are and your updates arrive here automatically.\n' +
+        '👤 With your name: the team sees who you are and your updates arrive here automatically.\n\n' +
         '🕶 Anonymously: the team never learns who you are. You check updates yourself with your private key.',
     );
     expect(rows()[0]).toEqual(['👤 With my name', '🕶 Anonymously']);

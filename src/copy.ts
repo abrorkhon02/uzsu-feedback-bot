@@ -323,9 +323,9 @@ export const member = {
   step: (n: number, total: number) => `<i>Step ${n} of ${total}</i>`,
   chooseType:
     'What would you like to send?\n\n' +
-    `💡 ${bold('Idea')}: a problem you noticed and how you would fix it.\n` +
-    `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n` +
-    `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n` +
+    `💡 ${bold('Idea')}: a problem you noticed and how you would fix it.\n\n` +
+    `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n\n` +
+    `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n\n` +
     `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
     `Ideas and feedback are read by ${audience.team}. Confidential cases go only to ${audience.sensitive}.`,
   chooseDepartment: 'Which part of UzSU Germany is it about?',
@@ -333,19 +333,19 @@ export const member = {
   chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
   chooseRoute:
     'Who should receive it?\n\n' +
-    `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n` +
+    `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n\n` +
     `🌐 ${bold('UzSU Global only')}: only ${audience.global}. Choose this if it involves the Secretary-General or the Deputy Secretary-General.`,
   myId: (id: number) =>
     `Your Telegram id is ${code(String(id))}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
   chooseIdentity:
     'How do you want to send it?\n\n' +
-    `👤 ${bold('With your name')}: the team sees who you are and your updates arrive here automatically.\n` +
+    `👤 ${bold('With your name')}: the team sees who you are and your updates arrive here automatically.\n\n` +
     `🕶 ${bold('Anonymously')}: the team never learns who you are. You check updates yourself with your private key.`,
   anonymityNotice:
     `${bold('Anonymous case: what this means')}\n\n` +
-    '• Your Telegram account, name, username and the time you send are not stored with the case. It is stored with the date only.\n' +
-    '• The team receives your case as soon as you send it. Your writing style, small details in your text, a very small department, or the moment your message arrives can still identify you. Leave out details you do not want to share.\n' +
-    '• The people who operate the server are trusted not to change the bot to record more.\n' +
+    '• Your Telegram account, name, username and the time you send are not stored with the case. It is stored with the date only.\n\n' +
+    '• The team receives your case as soon as you send it. Your writing style, small details in your text, a very small department, or the moment your message arrives can still identify you. Leave out details you do not want to share.\n\n' +
+    '• The people who operate the server are trusted not to change the bot to record more.\n\n' +
     '• You will not receive messages about this case. Check it yourself with /status and the private key you get after sending.',
   chooseSentiment: 'Is it mostly positive or negative?',
   promptProblem: 'What problem did you notice?',

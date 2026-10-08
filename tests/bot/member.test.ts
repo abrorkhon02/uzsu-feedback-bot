@@ -97,9 +97,9 @@ describe('member flow', () => {
     expect(intro!.split('\n')).toHaveLength(2);
     expect(text.split('\n\n').slice(1).join('\n\n')).toBe(
       'Step 1 of 6\nWhat would you like to send?\n\n' +
-        '💡 Idea: a problem you noticed and how you would fix it.\n' +
-        '💬 Feedback: what went well or badly, for example an event, a process or a team.\n' +
-        '🤝 Working with someone: a conflict or concern involving a specific person. Confidential.\n' +
+        '💡 Idea: a problem you noticed and how you would fix it.\n\n' +
+        '💬 Feedback: what went well or badly, for example an event, a process or a team.\n\n' +
+        '🤝 Working with someone: a conflict or concern involving a specific person. Confidential.\n\n' +
         '🛡 Compliance concern: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n' +
         'Ideas and feedback are read by the UzSU Germany leadership team. Confidential cases go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
     );
