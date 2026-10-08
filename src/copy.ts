@@ -289,7 +289,7 @@ export const team = {
   help: () =>
     `${bold('Manager commands')}\n` +
     'Send them here, in your private chat with the bot.\n\n' +
-    managerCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n') +
+    managerCommands.map((c) => `/${c.command}: ${esc(c.description)}`).join('\n\n') +
     '\n\nThe switches (/takeanap, /wakeup, /shutup, /speak, /vibecheck) act on the chat they are sent in: ' +
     'here on this chat, in the team topic on the team chat. /case answers where it is sent: here it shows a team ' +
     'card read-only with a link to the live card, in the team topic it posts the card again there. In the team ' +
@@ -297,13 +297,13 @@ export const team = {
   /** /help in the team topic: only what works there. */
   groupHelp: () =>
     `${bold('Commands here')}\n` +
-    '/whatsup: refresh the pinned open-cases board\n' +
-    '/takeanap: hold new cases and updates here (managers)\n' +
-    '/wakeup: post what was held (managers)\n' +
-    '/shutup: silent mode (managers)\n' +
-    '/speak: notifications back on (managers)\n' +
-    '/vibecheck: settings of this chat (managers)\n' +
-    '/case UZ-XXXX: post a team card here again (managers)\n' +
+    '/whatsup: refresh the pinned open-cases board\n\n' +
+    '/takeanap: hold new cases and updates here (managers)\n\n' +
+    '/wakeup: post what was held (managers)\n\n' +
+    '/shutup: silent mode (managers)\n\n' +
+    '/speak: notifications back on (managers)\n\n' +
+    '/vibecheck: settings of this chat (managers)\n\n' +
+    '/case UZ-XXXX: post a team card here again (managers)\n\n' +
     '/help: this list',
 };
 

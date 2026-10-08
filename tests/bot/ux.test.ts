@@ -556,10 +556,10 @@ describe('round 8: choice copy', () => {
     const shown = h.tg.lastShownTo(alice.id);
     expect(shown).toContain(
       'Which part of UzSU Germany is it about?\n\n' +
-        '🎉 Events and regions: events, meetups and the regional teams.\n' +
-        '📣 Content and social media: posts, videos, announcements, our channels.\n' +
-        '💶 Finance and partners: membership fees, sponsors, partner discounts.\n' +
-        '💻 IT and apps: website, Verify, the member card, this bot.\n' +
+        '🎉 Events and regions: events, meetups and the regional teams.\n\n' +
+        '📣 Content and social media: posts, videos, announcements, our channels.\n\n' +
+        '💶 Finance and partners: membership fees, sponsors, partner discounts.\n\n' +
+        '💻 IT and apps: website, Verify, the member card, this bot.\n\n' +
         '🏛 Leadership and general: organisation, decisions, anything else, or if you are not sure.\n\n' +
         TEAM_HINT,
     );

@@ -290,7 +290,8 @@ describe('round 11: who may use which command where', () => {
     await command(outsider, '/help');
     expect(h.tg.callsOf('deleteMessage').at(-1)!.payload.chat_id).toBe(CHATS.team);
     const help = teamTexts().at(-1)!;
-    expect(help.split('\n')).toEqual([
+    expect(help).toContain('Commands here\n/whatsup: refresh the pinned open-cases board\n\n/takeanap');
+    expect(help.split('\n').filter((l) => l !== '')).toEqual([
       'Commands here',
       '/whatsup: refresh the pinned open-cases board',
       '/takeanap: hold new cases and updates here (managers)',

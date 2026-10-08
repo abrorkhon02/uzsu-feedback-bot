@@ -248,7 +248,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
           return shown.line;
         });
         return {
-          text: `${head}${member.chooseDepartment}\n\n${lines.join('\n')}\n\n<i>${member.teamHint}</i>`,
+          text: `${head}${member.chooseDepartment}\n\n${lines.join('\n\n')}\n\n<i>${member.teamHint}</i>`,
           keyboard: nav(),
         };
       }
