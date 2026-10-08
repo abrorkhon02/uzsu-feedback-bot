@@ -101,7 +101,7 @@ describe('member flow', () => {
         '💬 Feedback: what went well or badly, for example an event, a process or a team.\n\n' +
         '🤝 Working with someone: a conflict or concern involving a specific person. Confidential.\n\n' +
         '🛡 Compliance concern: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n' +
-        'Ideas and feedback are read by the UzSU Executives & Leadership Team. Confidential cases go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
+        'Ideas and feedback are read by the UzSU Executives & Leadership Team. Working with someone and Compliance concerns are confidential: they go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
     );
     expect(rest).toContain('Step 1 of 6');
     expect(String(call.payload.text)).toContain('💡 <b>Idea</b>: a problem');

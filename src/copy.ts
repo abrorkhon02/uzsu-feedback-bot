@@ -328,7 +328,7 @@ export const member = {
     `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n\n` +
     `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n\n` +
     `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
-    `Ideas and feedback are read by ${audience.team}. Confidential cases go only to ${audience.sensitive}.`,
+    `Ideas and feedback are read by ${audience.team}. Working with someone and Compliance concerns are confidential: they go only to ${audience.sensitive}.`,
   chooseDepartment: 'Which part of UzSU Germany is it about?',
   teamHint: esc('Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.'),
   chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
