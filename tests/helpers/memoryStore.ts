@@ -12,6 +12,7 @@ import { isOpen } from '../../src/domain/status';
 import {
   ReferenceTakenError,
   type CaseStore,
+  type ClosedCounts,
   type NewCaseData,
   type NewEventData,
 } from '../../src/store/types';
@@ -314,6 +315,30 @@ export class MemoryCaseStore implements CaseStore {
       .filter((c) => c.routeKey === routeKey && !c.deliveryPending && isOpen(c.status))
       .sort((a, b) => a.submittedOn.localeCompare(b.submittedOn) || a.reference.localeCompare(b.reference));
     return Promise.resolve(rows.map((c) => this.snapshot(c.id)!));
+  }
+
+  private closedOn(routeKey: string): Row[] {
+    return [...this.cases.values()].filter((c) => c.routeKey === routeKey && !c.deliveryPending && CLOSED.includes(c.status));
+  }
+
+  listClosedSince(routeKey: string, since: IsoDate): Promise<CaseRecord[]> {
+    const rows = this.closedOn(routeKey)
+      .filter((c) => c.closedOn !== null && c.closedOn >= since)
+      .sort((a, b) => b.closedOn!.localeCompare(a.closedOn!) || a.reference.localeCompare(b.reference));
+    return Promise.resolve(rows.map((c) => this.snapshot(c.id)!));
+  }
+
+  countClosed(routeKey: string): Promise<ClosedCounts> {
+    const counts: ClosedCounts = { IMPLEMENTED: 0, DECLINED: 0, WITHDRAWN: 0 };
+    for (const row of this.closedOn(routeKey)) counts[row.status as keyof ClosedCounts] += 1;
+    return Promise.resolve(counts);
+  }
+
+  listNamedCasesOf(telegramUserId: number, offset: number, limit: number): Promise<{ total: number; records: CaseRecord[] }> {
+    const rows = [...this.cases.values()]
+      .filter((c) => !c.anonymous && c.submitter?.telegramUserId === telegramUserId)
+      .sort((a, b) => b.submittedAt!.getTime() - a.submittedAt!.getTime() || a.reference.localeCompare(b.reference));
+    return Promise.resolve({ total: rows.length, records: rows.slice(offset, offset + limit).map((c) => this.snapshot(c.id)!) });
   }
 
   getSetting(key: string): Promise<string | null> {

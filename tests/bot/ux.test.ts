@@ -22,7 +22,7 @@ import { groupText, plainText, privateCallback, privateText, user } from '../hel
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const { manager, outsider } = PEOPLE;
-const MENU = ['📝 New case', '🔍 Check a case', '🔒 Privacy'];
+const MENU = ['📝 New case', '🔍 Check a case', '📂 My cases', '🔒 Privacy'];
 const TEAM_HINT = 'Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.';
 
 let h: Harness;
@@ -202,7 +202,7 @@ describe('round 7: the menu and the hint', () => {
     });
     const [commands] = h.tg.callsOf('setMyCommands');
     expect(commands!.payload).toEqual({ commands: memberCommands, scope: { type: 'all_private_chats' } });
-    expect(memberCommands.map((c) => c.command)).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
+    expect(memberCommands.map((c) => c.command)).toEqual(['new', 'status', 'mycases', 'privacy', 'myid', 'cancel']);
     expect(h.tg.callsOf('setMyShortDescription')[0]!.payload).toEqual({
       short_description: 'Send ideas, feedback and concerns to UzSU Germany, named or anonymous.',
     });

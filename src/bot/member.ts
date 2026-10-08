@@ -38,6 +38,13 @@ import type { PurgingMemoryStorage } from './sessionStorage';
 /** Waits before the 2nd and 3rd attempt to send the access key. */
 export const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
 
+/** Cases per page of /mycases. */
+export const MY_CASES_PAGE = 10;
+
+/** Callback data of the My cases list: a page, or one case by its id (never anything secret). */
+const MY_PAGE = /^m:mine:p:(\d{1,4})$/;
+const MY_CASE = /^m:mine:c:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
 /** A pasted access key: four groups of four, separated by dashes or spaces. */
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
 
@@ -83,7 +90,14 @@ function isBuilderStep(step: Step): step is BuilderStep {
 
 /** The persistent menu under the chat. */
 export function menuKeyboard(): Keyboard {
-  return new Keyboard().text(menu.newCase).text(menu.checkCase).row().text(menu.privacy).resized().persistent();
+  return new Keyboard()
+    .text(menu.newCase)
+    .text(menu.checkCase)
+    .row()
+    .text(menu.myCases)
+    .text(menu.privacy)
+    .resized()
+    .persistent();
 }
 
 function bodyPrompt(type: CaseType): string {
@@ -481,6 +495,49 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await sendStatusView(ctx, record);
   }
 
+  /**
+   * One page of the sender's own NAMED cases, newest first, one button per
+   * case. Matched by the Telegram id stored with named cases only, so an
+   * anonymous case can never appear. Page numbers start at 0.
+   */
+  async function myCasesScreen(ctx: BotContext, page: number): Promise<{ text: string; keyboard?: InlineKeyboard }> {
+    const userId = ctx.from?.id;
+    if (userId === undefined) return { text: member.myCasesEmpty };
+    let { total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
+    const pages = Math.max(1, Math.ceil(total / MY_CASES_PAGE));
+    if (total > 0 && records.length === 0) {
+      // A page that no longer exists (cases were deleted meanwhile): show the last one.
+      page = pages - 1;
+      ({ total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE));
+    }
+    if (total === 0) return { text: member.myCasesEmpty };
+    // One case per row, then Prev and Next on one row when there are more pages.
+    const keyboard = new InlineKeyboard();
+    records.forEach((record, index) => {
+      if (index > 0) keyboard.row();
+      const kind = caseKindLabel(record.type, record.sentiment, memberTypeLabel);
+      keyboard.text(buttons.myCase(record.status, record.reference, kind), `m:mine:c:${record.id}`);
+    });
+    if (pages > 1) keyboard.row();
+    if (page > 0) keyboard.text(buttons.previous, `m:mine:p:${page - 1}`);
+    if (page < pages - 1) keyboard.text(buttons.next, `m:mine:p:${page + 1}`);
+    return { text: member.myCasesTitle(total, page + 1, pages), keyboard };
+  }
+
+  async function showMyCases(ctx: BotContext): Promise<void> {
+    await reset(ctx);
+    const { text, keyboard } = await myCasesScreen(ctx, 0);
+    if (keyboard) await ctx.reply(text, { reply_markup: keyboard });
+    else await sendMenu(ctx, text);
+  }
+
+  /** A case of the sender's own: named, and submitted by this Telegram user. Null otherwise. */
+  async function ownCase(ctx: BotContext, caseId: string): Promise<CaseRecord | null> {
+    const record = await cases.findById(caseId);
+    if (!record || record.anonymous || !record.submitter || !ctx.from) return null;
+    return record.submitter.telegramUserId === ctx.from.id ? record : null;
+  }
+
   async function askKey(ctx: BotContext): Promise<void> {
     await reset(ctx);
     ctx.session.step = 'awaiting_key';
@@ -536,6 +593,8 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await lookUp(ctx, key);
   });
   priv.hears(menu.checkCase, (ctx) => askKey(ctx));
+  priv.command('mycases', (ctx) => showMyCases(ctx));
+  priv.hears(menu.myCases, (ctx) => showMyCases(ctx));
 
   priv.callbackQuery(/^m:/, async (ctx) => {
     const [data = '', token] = ctx.callbackQuery.data.split('#');
@@ -565,6 +624,32 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     if (data === 'm:privacy') {
       await ctx.answerCallbackQuery();
       return showPrivacy(ctx);
+    }
+
+    // My cases: paging edits the list in place; a case opens the status view.
+    const pageMatch = MY_PAGE.exec(data);
+    if (pageMatch) {
+      await ctx.answerCallbackQuery();
+      const { text, keyboard } = await myCasesScreen(ctx, Number(pageMatch[1]));
+      try {
+        await ctx.editMessageText(text, keyboard ? { reply_markup: keyboard } : {});
+      } catch (error) {
+        if (!(error instanceof Error && /not modified/i.test(error.message))) logError(logger, error, 'my_cases_edit_failed');
+      }
+      return;
+    }
+    const caseMatch = MY_CASE.exec(data);
+    if (caseMatch) {
+      // Checked on every tap: a named case whose submitter is the presser.
+      // Any other case, anonymous ones included, is answered as unknown.
+      const record = await ownCase(ctx, caseMatch[1]!);
+      if (!record) {
+        await ctx.answerCallbackQuery({ text: toast.caseNotFound });
+        return;
+      }
+      await ctx.answerCallbackQuery();
+      await reset(ctx);
+      return sendStatusView(ctx, record);
     }
 
     // A type button starts a new draft at that type, on the tapped message.

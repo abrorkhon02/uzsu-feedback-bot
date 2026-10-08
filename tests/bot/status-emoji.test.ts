@@ -54,7 +54,7 @@ describe('status emojis', () => {
   it('shows 📥 Received on the card, the board, /whatsup and the status view', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     expect(await teamCard(result.caseId)).toContain('Status: 📥 Received');
-    expect(await boardLines()).toContain(`${result.reference} | Idea | ${IT} | 📥 Received | today`);
+    expect(await boardLines()).toContain(`${result.reference} | Idea | ${IT} | 📥 Received | today | Alice`);
     await h.send(privateText(manager, '/whatsup'));
     expect(h.tg.lastTextTo(manager.id)).toContain(`${result.reference} | Idea | ${IT} | 📥 Received | today`);
     expect(await statusView(result.key)).toContain('Status: 📥 Received');
@@ -79,8 +79,9 @@ describe('status emojis', () => {
       if (text) expect(card).toContain(`Last action: ${shown} by Rita`);
 
       const board = await boardLines();
-      if (open) expect(board).toContain(`${result.reference} | Idea | ${IT} | ${shown} | today`);
-      else expect(board.join('\n')).not.toContain(result.reference);
+      // Open: in the open list. Closed: in the closed section, without an age.
+      if (open) expect(board).toContain(`${result.reference} | Idea | ${IT} | ${shown} | today | Alice`);
+      else expect(board).toContain(`${result.reference} | Idea | ${IT} | ${shown} | Alice`);
 
       await elapse(h);
       expect(h.tg.lastTextTo(alice.id)).toContain(`Update on your case ${result.reference}: the status is now ${shown}.`);

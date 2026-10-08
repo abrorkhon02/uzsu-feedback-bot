@@ -530,17 +530,17 @@ describe('round 11: command menus', () => {
       ...SENSITIVE.map((r) => `chat:${r.id}`),
     ]);
     const menu = (key: string) => h.tg.profile.commands[key]!.map((c) => c.command);
-    expect(menu('all_private_chats')).toEqual(['new', 'status', 'privacy', 'myid', 'cancel']);
+    expect(menu('all_private_chats')).toEqual(['new', 'status', 'mycases', 'privacy', 'myid', 'cancel']);
     expect(menu(`chat:${CHATS.team}`)).toEqual(['whatsup', 'help']);
     expect(menu(`chat_administrators:${CHATS.team}`)).toEqual([
       'whatsup', 'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'help',
     ]);
     for (const id of [manager.id, manager2.id]) {
-      expect(menu(`chat:${id}`)).toEqual([...MANAGER_MENU, 'new', 'status', 'privacy', 'myid', 'cancel']);
+      expect(menu(`chat:${id}`)).toEqual([...MANAGER_MENU, 'new', 'status', 'mycases', 'privacy', 'myid', 'cancel']);
     }
     for (const r of SENSITIVE) {
       expect(menu(`chat:${r.id}`)).toEqual([
-        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'new', 'status', 'privacy', 'myid', 'cancel',
+        'takeanap', 'wakeup', 'shutup', 'speak', 'vibecheck', 'case', 'new', 'status', 'mycases', 'privacy', 'myid', 'cancel',
       ]);
     }
     expect(h.tg.profile.commands[`chat:${manager.id}`]).toEqual([...managerCommands, ...memberCommands]);
@@ -728,6 +728,14 @@ describe('round 11: the open-cases board', () => {
       .map((c) => plainText(String(c.payload.text)));
   const lastBoard = () => boardTexts().at(-1)!;
   const IT = 'IT (website, apps, Verify)';
+  /** The closed section and the totals when nothing was ever closed. */
+  const NOTHING_CLOSED = [
+    '',
+    'Closed in the last 30 days',
+    'No cases closed in the last 30 days.',
+    '',
+    'Last 12 months: ✅ 0 implemented · ❌ 0 declined · ↩️ 0 withdrawn',
+  ];
 
   it('posts and pins one board silently, then edits that message on every change', async () => {
     const first = await submitCase(h, alice, idea('First on the board.'));
@@ -740,7 +748,8 @@ describe('round 11: the open-cases board', () => {
     expect(await h.app.settings.board()).toEqual({ chatId: CHATS.team, messageId: posted.messageId });
     expect(lastBoard().split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${first.reference} | Idea | ${IT} | 📥 Received | today`,
+      `${first.reference} | Idea | ${IT} | 📥 Received | today | Alice`,
+      ...NOTHING_CLOSED,
       '',
       'Updated 3 Oct 2026, 14:34',
     ]);
@@ -753,7 +762,15 @@ describe('round 11: the open-cases board', () => {
     expect(edits.every((c) => c.payload.message_id === posted.messageId && c.payload.chat_id === CHATS.team)).toBe(true);
     expect(lastBoard().split('\n').slice(0, 2)).toEqual([
       '📋 Open cases (1)',
-      `${first.reference} | Idea | ${IT} | 👀 Seen | today`,
+      `${first.reference} | Idea | ${IT} | 👀 Seen | today | Alice`,
+    ]);
+    // The declined anonymous case moves to the closed section.
+    expect(lastBoard().split('\n').slice(2, 7)).toEqual([
+      '',
+      'Closed in the last 30 days',
+      `${second.reference} | Idea | ${IT} | ❌ Declined | anonymous`,
+      '',
+      'Last 12 months: ✅ 0 implemented · ❌ 1 declined · ↩️ 0 withdrawn',
     ]);
     // A note changes nothing on the board, so the board is not edited.
     await act(h, manager, 'note', first.caseId, 'Internal.');
@@ -806,7 +823,8 @@ describe('round 11: the open-cases board', () => {
     expect(calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
     expect(lastBoard().split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${result.reference} | Idea | ${IT} | 📥 Received | 2 days`,
+      `${result.reference} | Idea | ${IT} | 📥 Received | 2 days | Alice`,
+      ...NOTHING_CLOSED,
       '',
       'Updated 5 Oct 2026, 18:04',
     ]);
@@ -831,7 +849,7 @@ describe('round 11: the open-cases board', () => {
     expect(h.logs.join('')).toContain('board_pin_failed');
   });
 
-  it('lists open team cases only: never a confidential case, never a submitter', async () => {
+  it('lists open team cases only, with the author: never a confidential case, a username or an id', async () => {
     const named = await submitCase(h, alice, idea('Named.'));
     const anonymous = await submitCase(h, anon, { ...idea('Anonymous.'), anonymous: true });
     const confidential = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: true, body: 'Secret.' });
@@ -843,12 +861,14 @@ describe('round 11: the open-cases board', () => {
     expect(lastBoard()).toContain('📋 Open cases (2)');
     expect(lastBoard()).toContain(named.reference);
     expect(lastBoard()).toContain(anonymous.reference);
+    // The author: the display name of a named case, "anonymous" otherwise.
+    expect(lastBoard()).toContain(`${named.reference} | Idea | ${IT} | 📥 Received | today | Alice`);
+    expect(lastBoard()).toContain(`${anonymous.reference} | Idea | ${IT} | 📥 Received | today | anonymous`);
     for (const absent of [
       confidential.reference,
       global.reference,
       'Secret.',
       'Global.',
-      'Alice',
       'alice_member',
       'Hidden',
       'hidden_member',
@@ -883,7 +903,7 @@ describe('round 11: the open-cases board', () => {
     const lines = lastBoard().split('\n');
     expect(lines[0]).toBe('📋 Open cases (2)');
     expect(lines.slice(1, 3).sort()).toEqual(
-      [`${first.reference} | Idea | ${IT} | 👀 Seen | today`, `${held.reference} | Idea | ${IT} | 📥 Received | today`].sort(),
+      [`${first.reference} | Idea | ${IT} | 👀 Seen | today | Alice`, `${held.reference} | Idea | ${IT} | 📥 Received | today | anonymous`].sort(),
     );
     // The board follows the held card, never the other way round.
     const order = h.tg.allCalls.filter((c) => !c.failed);

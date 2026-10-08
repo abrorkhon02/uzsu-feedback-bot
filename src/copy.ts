@@ -115,6 +115,7 @@ export const menu = {
   newCase: '📝 New case',
   checkCase: '🔍 Check a case',
   privacy: '🔒 Privacy',
+  myCases: '📂 My cases',
 };
 
 /**
@@ -176,12 +177,18 @@ export const buttons = {
   note: 'Note',
   // The "case sent" message
   copyKey: '📋 Copy key',
+  // My cases
+  myCase: (status: CaseStatus, reference: string, kind: string) =>
+    `${statusEmoji[status]} ${reference} · ${kind} · ${statusLabel[status]}`,
+  previous: '◀ Prev',
+  next: 'Next ▶',
 };
 
 /** Commands shown in the private chat's command menu. */
 export const memberCommands = [
   { command: 'new', description: 'Send a new case' },
   { command: 'status', description: 'Check a case with your access key' },
+  { command: 'mycases', description: 'List the cases you sent with your name' },
   { command: 'privacy', description: 'What is stored and who reads it' },
   { command: 'myid', description: 'Show your Telegram id' },
   { command: 'cancel', description: 'Cancel what you are doing' },
@@ -284,6 +291,19 @@ export const team = {
   more: (n: number) => `and ${n} more`,
   boardTitle: (n: number) => bold(`📋 Open cases (${n})`),
   boardUpdated: (when: string) => `Updated ${when}`,
+  /** The author on the board: the submitter's display name, or "anonymous". */
+  boardAuthor: (displayName: string | null) =>
+    displayName === null ? 'anonymous' : esc(displayName.length > 32 ? `${displayName.slice(0, 32)}…` : displayName),
+  boardOpenLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string, author: string) =>
+    `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${age} | ${author}`,
+  boardClosedTitle: bold('Closed in the last 30 days'),
+  boardNoClosed: 'No cases closed in the last 30 days.',
+  boardClosedLine: (reference: string, kind: string, department: string, status: CaseStatus, author: string) =>
+    `${code(reference)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${author}`,
+  boardMoreClosed: (n: number) => `+${n} more closed in the last 30 days`,
+  boardTotals: (implemented: number, declined: number, withdrawn: number) =>
+    `Last 12 months: ${statusEmoji.IMPLEMENTED} ${implemented} implemented · ${statusEmoji.DECLINED} ${declined} declined · ` +
+    `${statusEmoji.WITHDRAWN} ${withdrawn} withdrawn`,
   /** /case for a team case in a manager's private chat: under the read-only card. */
   caseLiveLink: (url: string) => `<a href="${esc(url)}">Open the live card in the team topic</a>`,
   caseNotLive: 'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
@@ -414,6 +434,11 @@ export const member = {
     'Only text messages are accepted. Photos, files, voice messages and stickers can carry information that identifies you, so they are not accepted.',
   idleHint: 'Use the menu below to send a new case or check one. You can also paste your access key here.',
   menuPrompt: 'What would you like to do? Use the menu below.',
+  /** /mycases: the member's own named cases, one button each. */
+  myCasesTitle: (total: number, page: number, pages: number) =>
+    `${bold(`Your named cases (${total})`)}${pages > 1 ? ` · page ${page} of ${pages}` : ''}\n\nTap a case to see its status and history.`,
+  myCasesEmpty:
+    'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key (🔍 Check a case).',
   /** After the "case sent" message, carrying the menu under the chat. */
   menuAfterSent: 'Use the menu below for a new case or to check one.',
   privacy: (contact: string) =>
@@ -431,6 +456,7 @@ export const toast = {
   staleStep: 'That step expired, starting fresh',
   staleView: 'That view expired. Please send your key again',
   nothingToCancel: 'Nothing to cancel',
+  caseNotFound: 'Case not found',
 };
 
 /** One line of history: line breaks in member or reviewer text become spaces. */

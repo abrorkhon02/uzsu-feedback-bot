@@ -918,8 +918,10 @@ export class Delivery {
     }
 
     await this.pruneHeld();
-    // A board update that was refused, or held while napping.
-    if (this.board?.isPending) await this.board.update();
+    // A board update that was refused, or held while napping. Otherwise the
+    // stored board is edited when its text changed since it was last shown
+    // (a closed case left the 30-day window, an age moved on); nothing is posted.
+    if (this.board) await this.board.update({ existingOnly: !this.board.isPending });
 
     // Pushes that are due: the debounce passed, or an earlier send failed.
     const pushed = await this.dispatchDuePushes();

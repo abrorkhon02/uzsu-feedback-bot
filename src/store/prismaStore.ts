@@ -14,6 +14,7 @@ import type {
 import {
   ReferenceTakenError,
   type CaseStore,
+  type ClosedCounts,
   type NewCaseData,
   type NewEventData,
 } from './types';
@@ -391,6 +392,46 @@ export class PrismaCaseStore implements CaseStore {
       include: { submitter: true },
     });
     return rows.map(toCase);
+  }
+
+  async listClosedSince(routeKey: string, since: IsoDate): Promise<CaseRecord[]> {
+    const rows = await this.prisma.case.findMany({
+      where: { routeKey, deliveryPending: false, status: { in: CLOSED }, closedOn: { gte: isoDateToDb(since) } },
+      orderBy: [{ closedOn: 'desc' }, { reference: 'asc' }],
+      include: { submitter: true },
+    });
+    return rows.map(toCase);
+  }
+
+  async countClosed(routeKey: string): Promise<ClosedCounts> {
+    const groups = await this.prisma.case.groupBy({
+      by: ['status'],
+      where: { routeKey, deliveryPending: false, status: { in: CLOSED } },
+      _count: { _all: true },
+    });
+    const counts: ClosedCounts = { IMPLEMENTED: 0, DECLINED: 0, WITHDRAWN: 0 };
+    for (const group of groups) {
+      if (group.status === 'IMPLEMENTED' || group.status === 'DECLINED' || group.status === 'WITHDRAWN') {
+        counts[group.status] = group._count._all;
+      }
+    }
+    return counts;
+  }
+
+  async listNamedCasesOf(telegramUserId: number, offset: number, limit: number): Promise<{ total: number; records: CaseRecord[] }> {
+    // Only named cases have a submitter row; the anonymous flag is checked as well.
+    const where: Prisma.CaseWhereInput = { anonymous: false, submitter: { is: { telegramUserId: BigInt(telegramUserId) } } };
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.case.count({ where }),
+      this.prisma.case.findMany({
+        where,
+        orderBy: [{ submittedAt: 'desc' }, { reference: 'asc' }],
+        skip: offset,
+        take: limit,
+        include: { submitter: true },
+      }),
+    ]);
+    return { total, records: rows.map(toCase) };
   }
 
   async getSetting(key: string): Promise<string | null> {

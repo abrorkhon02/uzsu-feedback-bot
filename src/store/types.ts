@@ -39,6 +39,8 @@ export interface NewEventData {
   pushPending: boolean;
 }
 
+export type ClosedCounts = Record<'IMPLEMENTED' | 'DECLINED' | 'WITHDRAWN', number>;
+
 /** Thrown by insertCase when the public reference is already taken. */
 export class ReferenceTakenError extends Error {
   override readonly name = 'ReferenceTakenError';
@@ -122,6 +124,21 @@ export interface CaseStore {
    * then reference).
    */
   listOpenCases(routeKey: string): Promise<CaseRecord[]>;
+
+  /**
+   * Released cases on one route closed on or after `since`, newest close
+   * first (by close date, then reference).
+   */
+  listClosedSince(routeKey: string, since: IsoDate): Promise<CaseRecord[]>;
+  /** Released closed cases on one route, counted per closed status. */
+  countClosed(routeKey: string): Promise<ClosedCounts>;
+
+  /**
+   * One page of the NAMED cases whose submitter has this Telegram user id,
+   * newest first (by submission time, then reference), and their total.
+   * Anonymous cases have no submitter row, so they can never match.
+   */
+  listNamedCasesOf(telegramUserId: number, offset: number, limit: number): Promise<{ total: number; records: CaseRecord[] }>;
 
   /** A bot-wide setting, or null when it was never set. */
   getSetting(key: string): Promise<string | null>;

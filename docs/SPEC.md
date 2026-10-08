@@ -86,11 +86,12 @@ Changing any of it is a config edit and a restart.
 
 1. `/start` sends one message: a two-line introduction and the type buttons
    (Idea, Feedback, Working with someone, Compliance concern). A persistent
-   menu under the chat ("New case", "Check a case", "Privacy") comes with
+   menu under the chat ("New case" and "Check a case" on the first row, "My
+   cases" and "Privacy" on the second) comes with
    the bot's next message that has no inline buttons, for example the
    silent "Use the menu below for a new case or to check one." that follows
    the confirmation; a message carries only one keyboard. The private chat's
-   command menu lists /new, /status, /privacy, /myid and /cancel, so the
+   command menu lists /new, /status, /mycases, /privacy, /myid and /cancel, so the
    member never needs /start again. Builder buttons carry a token of their
    flow, so a delayed button from an earlier draft never acts on a later
    one, even when the later draft reuses the same message.
@@ -120,6 +121,19 @@ Changing any of it is a config edit and a restart.
    keeps waiting for a key. An open case offers Add detail and Withdraw; every
    view offers "Check another case" and "Main menu". After Add detail or
    Withdraw the updated view is shown again.
+6a. `/mycases` or "📂 My cases" lists the sender's own NAMED cases, newest
+   first, one button per case ("👀 UZ-XXXX · Idea · Seen"), 10 per page
+   with "◀ Prev" and "Next ▶" that edit the list in place. The cases are
+   matched by the Telegram user id stored with named cases (the
+   `submitters` row); anonymous cases have no such row, so they never
+   appear and nothing new is stored about anyone. A member without named
+   cases gets "You have no cases sent with your name. Anonymous cases are
+   never listed here: check them with their access key (🔍 Check a case)."
+   Tapping a case opens the same status view as `/status <key>`, without
+   the key. The button carries the case id only; every tap checks that the
+   case is named and that its submitter is the presser, and any other case
+   (someone else's, an anonymous one, or one that no longer exists) gets the
+   toast "Case not found" and nothing else.
 7. An old button never leaves the member stuck. A button whose step is over
    answers "That step expired, starting fresh", loses its buttons, and the
    bot shows the current step again, or the menu when nothing is in
@@ -491,11 +505,26 @@ The open-cases board:
 
 - One bot message in the team topic, posted and pinned silently. It reads
   "📋 Open cases (N)", then one line per open team case whose card is in
-  the topic (reference, type, department, status, age in days), at most 30
-  lines and then "and N more", and "Updated 5 Oct 2026, 18:04". It never
-  lists a confidential case and never names a submitter. Cases of the same
-  day are ordered by reference, never by submission time, and an anonymous
-  case's line shows no more about timing than its card.
+  the topic (reference, type, department, status, age in days, author), at
+  most 30 lines and then "and N more". The author is the submitter's
+  display name (cut to 32 characters) for a named case, as on the team
+  card, and "anonymous" otherwise; usernames and ids never appear.
+- Then "Closed in the last 30 days": team cases (Implemented, Declined,
+  Withdrawn) whose card is in the topic and whose close date (`closed_on`,
+  a Berlin calendar date) is today or one of the 29 days before, newest
+  close date first (then by reference), one line each (reference, type,
+  department, status, author), at most 10 lines and then "+N more closed
+  in the last 30 days", or "No cases closed in the last 30 days.".
+- Then the totals of closed team cases kept in the database (the last 12 months), for
+  example "Last 12 months: ✅ 12 implemented · ❌ 4 declined · ↩️ 2 withdrawn",
+  and "Updated 5 Oct 2026, 18:04". Closed cases are deleted 12 months after
+  closing (see "Retention and privacy"), so the totals cover what retention
+  keeps.
+- The board never lists a confidential case. Cases of the same day are
+  ordered by reference, never by submission time, and an anonymous case's
+  line shows no more about timing than its card. When the whole message
+  would exceed Telegram's 4096 characters, the open list is cut further
+  ("and N more").
 - The bot edits this same message whenever a team case is released, changes
   status or closes; a change that leaves every line as it was (a note, a
   reply, an added detail) does not edit it. It never posts a second board
@@ -503,13 +532,18 @@ The open-cases board:
   `bot_settings`, so a restart keeps editing the same message. If the edit
   fails because the message is gone, a new board is posted and pinned; any
   other refused edit is retried by the hourly batch.
+- The hourly batch also edits the stored board when its text changed since
+  it was last shown (a case left the 30-day window, an age moved on). This
+  is an edit of the same message, silent and without a pin; the batch never
+  posts a board, also not when none is stored or the stored one is gone,
+  and does nothing while the team chat naps.
 - While the team chat naps, board updates are held like card edits,
   `/whatsup` in the topic included, and applied on `/wakeup` there. A nap
   in a private chat never holds the board.
 
 Command menus, set at startup and written only when they differ:
 
-- every private chat: /new, /status, /privacy, /myid, /cancel;
+- every private chat: /new, /status, /mycases, /privacy, /myid, /cancel;
 - each manager's private chat (one menu per id in `managers`): /whatsup,
   /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case, /help, then the
   member commands;

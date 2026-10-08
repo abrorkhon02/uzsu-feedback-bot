@@ -115,7 +115,12 @@ describe('journey: a named idea from submission to closing', () => {
     expect(live('pinChatMessage')).toHaveLength(1);
     expect((await shownBoard()).split('\n')).toEqual([
       '📋 Open cases (1)',
-      `${result.reference} | Idea | ${OPERATIONS} | 📥 Received | today`,
+      `${result.reference} | Idea | ${OPERATIONS} | 📥 Received | today | Alice`,
+      '',
+      'Closed in the last 30 days',
+      'No cases closed in the last 30 days.',
+      '',
+      'Last 12 months: ✅ 0 implemented · ❌ 0 declined · ↩️ 0 withdrawn',
       '',
       'Updated 3 Oct 2026, 14:34',
     ]);
@@ -136,7 +141,7 @@ describe('journey: a named idea from submission to closing', () => {
     await press(h, manager, 'seen', result.caseId);
     expect(lastAnswer()).toBe('Status set to 👀 Seen.');
     expect((await shownCard(result.caseId, CHATS.team)).text).toContain('Status: 👀 Seen');
-    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 👀 Seen | today`);
+    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 👀 Seen | today | Alice`);
     // The member hears of it once the case had no new update for 60 seconds.
     expect(h.tg.messagesTo(alice.id)).toHaveLength(pushesBefore);
     await elapse(h);
@@ -150,7 +155,7 @@ describe('journey: a named idea from submission to closing', () => {
     const progressCard = await shownCard(result.caseId, CHATS.team);
     expect(progressCard.text).toContain('Status: 🛠 In progress');
     expect(progressCard.buttons).toEqual(['impl', 'decl', 'reply', 'note']);
-    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 🛠 In progress | today`);
+    expect((await shownBoard()).split('\n')[1]).toBe(`${result.reference} | Idea | ${OPERATIONS} | 🛠 In progress | today | Alice`);
 
     // 7. Reply: the prompt appears under the card in the topic, for the presser only.
     const teamTextBefore = teamMessages(h).length;
@@ -206,9 +211,19 @@ describe('journey: a named idea from submission to closing', () => {
     expect(closedCard.text).toContain('Last action: ✅ Implemented by Max');
     expect(closedCard.buttons).toEqual(['reply', 'note']);
 
-    // 9. The board drops the case, by editing the same message.
+    // 9. The case moves from the open list to the closed section, by editing the same message.
     expect(live('editMessageText')).toHaveLength(boardEditsBefore + 1);
-    expect((await shownBoard()).split('\n')).toEqual(['📋 Open cases (0)', 'No open cases.', '', 'Updated 3 Oct 2026, 14:36']);
+    expect((await shownBoard()).split('\n')).toEqual([
+      '📋 Open cases (0)',
+      'No open cases.',
+      '',
+      'Closed in the last 30 days',
+      `${result.reference} | Idea | ${OPERATIONS} | ✅ Implemented | Alice`,
+      '',
+      'Last 12 months: ✅ 1 implemented · ❌ 0 declined · ↩️ 0 withdrawn',
+      '',
+      'Updated 3 Oct 2026, 14:36',
+    ]);
     expect(live('sendMessage')).toHaveLength(1);
 
     // 10. The member's own view agrees; only the card and the board remain in the topic, and nothing was sent to a manager's private chat.
@@ -399,7 +414,7 @@ describe('journey: nap and wake up', () => {
     const lines = (await shownBoard()).split('\n');
     expect(lines[0]).toBe('📋 Open cases (2)');
     expect(lines.slice(1, 3).sort()).toEqual(
-      [`${first.reference} | Idea | ${IT} | 📥 Received | today`, `${held.reference} | Idea | ${IT} | 📥 Received | today`].sort(),
+      [`${first.reference} | Idea | ${IT} | 📥 Received | today | Alice`, `${held.reference} | Idea | ${IT} | 📥 Received | today | anonymous`].sort(),
     );
     expect(live('sendMessage')).toHaveLength(1);
     expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
@@ -548,7 +563,7 @@ describe('journey: restart', () => {
     expect(live('sendMessage')).toEqual([]);
     expect(live('pinChatMessage')).toEqual([]);
     expect(live('editMessageText').map((c) => c.payload.message_id)).toEqual([board.messageId]);
-    expect(plainText(String(live('editMessageText')[0]!.payload.text))).toContain(`${result.reference} | Idea | ${IT} | 👀 Seen | today`);
+    expect(plainText(String(live('editMessageText')[0]!.payload.text))).toContain(`${result.reference} | Idea | ${IT} | 👀 Seen | today | Alice`);
     expect(await h.app.settings.board()).toEqual(board);
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toContain('the status is now 👀 Seen');

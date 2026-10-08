@@ -17,7 +17,7 @@ import {
   testPrisma,
   type Harness,
 } from '../helpers/harness';
-import { groupText, plainText, privateMedia, privateText, user } from '../helpers/telegram';
+import { groupText, plainText, privateCallback, privateMedia, privateText, user } from '../helpers/telegram';
 
 // The anonymity guarantee, tested end to end against PostgreSQL: after
 // anonymous submissions and every submitter action on them, no column of
@@ -268,6 +268,24 @@ describe('anonymity guarantee', () => {
     // The access keys, sent once with a copy button, are stored only as hashes.
     const keys = [caseA, caseB, caseC, caseD, caseN].flatMap((c) => [c.key, c.key.replace(/-/g, '')]);
     expect((await scanDatabase(prisma, keys)).hits).toEqual([]);
+
+    // My cases: a member with only anonymous cases sees the empty state.
+    // No query links the cases to the sender: the lookup by Telegram id
+    // matches submitter rows, and anonymous cases have none.
+    expect(await h.store.listNamedCasesOf(PROBE_ID, 0, 100)).toEqual({ total: 0, records: [] });
+    const submitterRows = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM cases c JOIN submitters s ON s.id = c.submitter_id
+      WHERE c.id IN (${caseA.caseId}::uuid, ${caseB.caseId}::uuid, ${caseC.caseId}::uuid, ${caseD.caseId}::uuid)`;
+    expect(submitterRows[0]!.n).toBe(0);
+    await h.send(privateText(probe, '/mycases'));
+    expect(h.tg.lastTextTo(PROBE_ID)).toBe(
+      'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key (🔍 Check a case).',
+    );
+    // Opening an anonymous case by its id is refused like an unknown case.
+    const sentToProbe = h.tg.messagesTo(PROBE_ID).length;
+    await h.send(privateCallback(probe, `m:mine:c:${caseA.caseId}`));
+    expect(h.tg.calls.filter((c) => c.method === 'answerCallbackQuery').at(-1)!.payload.text).toBe('Case not found');
+    expect(h.tg.messagesTo(PROBE_ID)).toHaveLength(sentToProbe);
     expect(await h.app.runBatch()).toMatchObject({ notices: 1, additions: 0 });
     for (const r of SENSITIVE) {
       expect(h.tg.textsTo(r.id).filter((t) => t.includes('It was the second evening.'))).toHaveLength(1);

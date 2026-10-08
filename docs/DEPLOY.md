@@ -345,7 +345,7 @@ Global instead", in `globalReviewers`).
 Nothing is set by hand in BotFather. At every start the bot reads these
 command menus and writes each one only when it differs from `src/copy.ts`:
 
-- every private chat: /new, /status, /privacy, /myid, /cancel;
+- every private chat: /new, /status, /mycases, /privacy, /myid, /cancel;
 - each manager's private chat, one menu per id in `managers`: /whatsup,
   /takeanap, /wakeup, /shutup, /speak, /vibecheck, /case, /help, then the
   member commands;
