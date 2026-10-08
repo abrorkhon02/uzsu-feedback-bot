@@ -190,16 +190,35 @@ translation later is a copy change.
     private chat with the bot, and nothing is posted in the team chat. A
     reviewer who never started the bot gets an alert on the button.
   Once the answer is saved and the card shows it, the bot deletes its prompt
-  and the reviewer's answer; the card update and the button's short answer
-  are the confirmation, with no further message, so only the card and the
-  board remain in the topic. An answer that cannot be used (not text, too
-  long, a case that was closed meanwhile) is deleted from the topic and the
-  manager gets a short self-deleting note in their private chat, or in the
-  topic when that chat is closed. A prompt left unanswered for 24 hours is
-  deleted, and an answer to a prompt that expired, or to one lost in a
-  restart, is deleted from the topic too, with a short private note to the
-  manager. Prompts are held in memory, so after a restart the button is
-  pressed again.
+  and the reviewer's answer and sends one short silent note in the same
+  chat (the topic thread for a team prompt), deleted after 10 seconds:
+  "Public reply saved on UZ-XXXX.", "Internal note saved on UZ-XXXX.",
+  "Marked Implemented on UZ-XXXX." or "Marked Declined on UZ-XXXX.". After
+  that only the card and the board remain in the topic. When Telegram
+  refuses the card edit, the prompt and the answer stay with the note
+  "Saved. The card will update shortly." instead. An answer that cannot be
+  used (not text, too long, a case that was closed meanwhile) is deleted
+  from the topic and the manager gets a short self-deleting note in their
+  private chat, or in the topic when that chat is closed. A prompt left
+  unanswered for 24 hours is deleted, and an answer to a prompt that
+  expired, was answered already, or cannot be recognised is deleted from
+  the topic too, with a short private note to the manager.
+  Prompts are held in memory and survive a restart without storage: an
+  answer that replies to a bot message not in memory has its prompt
+  rebuilt from that message. The message must be from the bot, its text
+  must be one of the bot's own prompt texts for that chat (built from the
+  same copy, so a wording change cannot break it), and it names the case
+  reference and the action. In the topic the presser is the user in the
+  mention at the start of the prompt, as Telegram returns it (a
+  `text_mention` entity, or a `text_link` to `tg://user?id=`); without it
+  the prompt is not recovered. It expires 24 hours after the message date.
+  The usual authorization then applies unchanged. A prompt message that
+  was already answered is not recovered again while the bot runs.
+- A public reply or internal note whose text equals the same reviewer's
+  previous event of that kind on the same case, saved less than 2 minutes
+  before, is not saved again and nothing is sent: the prompt and the answer
+  are deleted and the note "Already saved." shows for 10 seconds where the
+  answer was. The same text later, or from another reviewer, is saved.
 - A text reply to the card itself from someone who may act on it gets the
   hint "Use the buttons under the case to reply or add a note", deleted after
   30 seconds; it changes nothing. Anyone else gets no answer.

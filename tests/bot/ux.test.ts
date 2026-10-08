@@ -475,16 +475,20 @@ describe('addendum: the reviewer card', () => {
 });
 
 describe('addendum: reviewer chats stay clean', () => {
-  it('sends no confirmation and deletes the prompt and the answer once captured', async () => {
+  it('deletes the prompt and the answer once captured, and leaves only a 10-second note', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     await press(h, manager, 'note', result.caseId);
     const prompt = lastPromptFor(h, manager).messageId!;
     const before = teamMessages(h).length;
     const answer = await answerPrompt(h, manager, 'Internal.');
-    expect(teamMessages(h)).toHaveLength(before);
+    expect(teamMessages(h)).toHaveLength(before + 1);
+    const note = teamMessages(h).at(-1)!;
+    expect(note.payload).toMatchObject({ message_thread_id: TEAM_TOPIC, disable_notification: true });
+    h.tg.runScheduled();
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([
       { chat_id: CHATS.team, message_id: prompt },
       { chat_id: CHATS.team, message_id: answer },
+      { chat_id: CHATS.team, message_id: note.messageId },
     ]);
   });
 

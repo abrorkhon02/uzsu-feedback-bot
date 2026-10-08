@@ -18,9 +18,11 @@ import {
   buttonFor,
   plainText,
   type ApiCall,
+  type RepliedTo,
   TEST_TOKEN,
   groupCallback,
   groupText,
+  mentionEntities,
   privateCallback,
   privateReply,
   privateText,
@@ -121,6 +123,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
   const routing = structuredClone(ROUTING);
   const tg = new TelegramStub();
   tg.background = isBoardCall;
+  tg.clock = () => now.value.getTime();
   const sleeps: number[] = [];
   const app = createApp({
     token: TEST_TOKEN,
@@ -272,15 +275,20 @@ export function lastPromptFor(h: Harness, who: User): ApiCall {
  * Answers the last forced-reply prompt the bot sent to `who`. Returns the
  * message id of the answer.
  */
-export async function answerPrompt(h: Harness, who: User, text: string | null): Promise<number> {
-  const prompt = lastPromptFor(h, who);
-  const replyTo = { messageId: prompt.messageId!, text: plainText(String(prompt.payload.text)) };
+export async function answerPrompt(h: Harness, who: User, text: string | null, prompt = lastPromptFor(h, who)): Promise<number> {
+  const replyTo = repliedTo(prompt);
   const inTopic = prompt.payload.chat_id === CHATS.team;
   const update = inTopic
     ? groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC })
-    : privateReply(who, text, { messageId: replyTo.messageId, text: String(prompt.payload.text) });
+    : privateReply(who, text, replyTo);
   await h.send(update);
   return update.message!.message_id;
+}
+
+/** A sent bot message as a reply sees it: plain text, date and mention entities, as Telegram returns them. */
+export function repliedTo(call: ApiCall): RepliedTo {
+  const html = String(call.payload.text);
+  return { messageId: call.messageId!, text: plainText(html), date: call.date ?? 0, entities: mentionEntities(html) };
 }
 
 /** Presses a text action (impl, decl, reply, note) and answers its prompt. */

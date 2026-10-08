@@ -1,5 +1,5 @@
 import type { Transformer } from 'grammy';
-import type { BotCommand, Update, User, UserFromGetMe } from 'grammy/types';
+import type { BotCommand, MessageEntity, Update, User, UserFromGetMe } from 'grammy/types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../../src/text';
 
 // Offline stand-in for the Telegram Bot API. The transformer answers every
@@ -32,6 +32,8 @@ export interface ApiCall {
   failed: boolean;
   /** message_id returned for a successful sendMessage. */
   messageId?: number;
+  /** Unix time (seconds) returned for a successful sendMessage. */
+  date?: number;
 }
 
 /** Tags the bot may use in HTML parse mode. */
@@ -116,6 +118,8 @@ export class TelegramStub {
    */
   background: (call: ApiCall) => boolean = () => false;
   origin: number | null = null;
+  /** The time the stub stamps on sent messages; the harness points it at the app clock. */
+  clock: () => number = () => 0;
   private nextMessageId = 1000;
   /** Messages by "<chatId>:<messageId>", as the chat currently shows them. */
   readonly shown = new Map<string, ShownMessage>();
@@ -228,7 +232,10 @@ export class TelegramStub {
       } as never;
     }
     const result = this.result(method, plain);
-    if (method === 'sendMessage') call.messageId = (result as { message_id: number }).message_id;
+    if (method === 'sendMessage') {
+      call.messageId = (result as { message_id: number }).message_id;
+      call.date = (result as { date: number }).date;
+    }
     this.track(method, plain, call.messageId);
     return { ok: true, result } as never;
   };
@@ -311,7 +318,7 @@ export class TelegramStub {
         this.nextMessageId += 1;
         return {
           message_id: this.nextMessageId,
-          date: 0,
+          date: Math.floor(this.clock() / 1000),
           chat,
           from: BOT_INFO,
           text: payload.text,
@@ -406,7 +413,17 @@ export function privateText(from: User, text: string): Update {
 }
 
 /** A private-chat message that replies to a bot message (a forced-reply answer). */
-export function privateReply(from: User, text: string | null, replyTo: { messageId: number; text: string }): Update {
+/** The bot message a reply answers, as Telegram hands it back: plain text, its date and entities. */
+export interface RepliedTo {
+  messageId: number;
+  text: string;
+  date?: number;
+  entities?: MessageEntity[];
+  /** Another sender than the bot. */
+  from?: User;
+}
+
+export function privateReply(from: User, text: string | null, replyTo: RepliedTo): Update {
   return {
     update_id: updateId++,
     message: {
@@ -419,10 +436,11 @@ export function privateReply(from: User, text: string | null, replyTo: { message
         : { text }),
       reply_to_message: {
         message_id: replyTo.messageId,
-        date: 0,
+        date: replyTo.date ?? 0,
         chat: { id: from.id, type: 'private', first_name: from.first_name },
-        from: BOT_INFO,
+        from: replyTo.from ?? BOT_INFO,
         text: replyTo.text,
+        ...(replyTo.entities ? { entities: replyTo.entities } : {}),
       },
     },
   } as unknown as Update;
@@ -517,7 +535,7 @@ export function groupText(
   from: User,
   chatId: number,
   text: string | null,
-  options: { replyTo?: { messageId: number; text: string }; threadId?: number; senderChat?: boolean } = {},
+  options: { replyTo?: RepliedTo; threadId?: number; senderChat?: boolean } = {},
 ): Update {
   return {
     update_id: updateId++,
@@ -533,13 +551,35 @@ export function groupText(
         ? {
             reply_to_message: {
               message_id: options.replyTo.messageId,
-              date: 0,
+              date: options.replyTo.date ?? 0,
               chat: { id: chatId, type: 'supergroup', title: 'Reviewers' },
-              from: BOT_INFO,
+              from: options.replyTo.from ?? BOT_INFO,
               text: options.replyTo.text,
+              ...(options.replyTo.entities ? { entities: options.replyTo.entities } : {}),
+              ...(options.threadId ? { message_thread_id: options.threadId, is_topic_message: true } : {}),
             },
           }
         : {}),
     },
   } as Update;
+}
+
+/**
+ * The entities Telegram returns for the bot's HTML: each tg://user?id= link
+ * becomes a text_mention entity carrying the user, at its offset in the
+ * plain text.
+ */
+export function mentionEntities(html: string): MessageEntity[] {
+  const entities: MessageEntity[] = [];
+  const pattern = /<a href="tg:\/\/user\?id=(\d+)">([\s\S]*?)<\/a>/g;
+  for (let match = pattern.exec(html); match; match = pattern.exec(html)) {
+    const name = plainText(match[2]!);
+    entities.push({
+      type: 'text_mention',
+      offset: plainText(html.slice(0, match.index)).length,
+      length: name.length,
+      user: { id: Number(match[1]), is_bot: false, first_name: name },
+    });
+  }
+  return entities;
 }

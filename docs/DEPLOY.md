@@ -149,10 +149,12 @@ Later releases, after step 2:
 pm2 restart uzsu-feedback-bot
 ```
 
-A restart loses drafts in progress and open forced-reply prompts by design:
-they are held in memory only. A member who presses an old button gets a short
-"That step expired, starting fresh" and the menu (a type button starts a new
-draft at once); reviewers press the card button again. The pause and silent
+A restart loses drafts in progress by design: they are held in memory only.
+A member who presses an old button gets a short "That step expired, starting
+fresh" and the menu (a type button starts a new draft at once). An open
+forced-reply prompt keeps working: an answer to it after a restart is
+recognised from the prompt message itself, for up to 24 hours after it was
+sent. The pause and silent
 mode settings of every chat survive a restart; held cases stay held until
 `/wakeup` in their chat.
 
@@ -412,17 +414,20 @@ Forced-reply prompts are the exception. A prompt for a team card is posted
 in the team topic; a prompt for a confidential card goes to the reviewer's
 private chat with the bot, and a reviewer who never started the bot gets an
 alert on the button. Once a reviewer's answer is saved and the card shows
-it, the bot deletes its prompt and the answer, and a prompt left unanswered
-for 24 hours is deleted on the next one-minute purge. Short hints ("Please reply
+it, the bot deletes its prompt and the answer and confirms with a short
+silent note in the same chat, deleted after 10 seconds; a prompt left
+unanswered for 24 hours is deleted on the next one-minute purge. The same
+reply or note sent again by the same reviewer within 2 minutes is dropped
+with the note "Already saved." Short hints ("Please reply
 with text.", "Use the buttons under the case to reply or add a note.") and
 command answers are deleted after 30 seconds (`/whatsup` after 2 minutes).
 In a private chat the bot may always do this; in the team topic, where
 managers' command messages, the 15-second and 30-second fallback notes,
 and the prompts and answers of text actions are deleted, it needs the "Delete messages" admin right (see above). Without
 it, or after the 48-hour window, the delete fails silently and the message
-stays. Prompts are held in memory: after a restart the bot can no
-longer delete prompts it sent before, and a reviewer presses the card button
-again.
+stays. Prompts are held in memory: after a restart the bot no longer
+purges prompts it sent before unanswered, but an answer to one is still
+saved (and the prompt then deleted) within its 24 hours.
 
 Telegram's flood control (429 with a wait time) is waited out and the call
 repeated, at most 3 times and for waits up to 30 seconds, so a long

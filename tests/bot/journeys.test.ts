@@ -206,6 +206,9 @@ describe('journey: a named idea from submission to closing', () => {
     expect(view).toContain('Status: Implemented');
     expect(view).toContain('Reply from the UzSU Germany team: We will link it from the menu.');
     expect(view).toContain('Implemented, result: The calendar is linked from /start.');
+    // Each saved answer was confirmed by a short note in the topic, deleted after 10 seconds.
+    expect(h.tg.scheduled.filter((j) => j.ms === 10_000).length).toBeGreaterThan(0);
+    h.tg.runScheduled();
     const board = (await h.app.settings.board())!;
     const lingering = [...h.tg.shown.values()].filter((m) => m.chatId === CHATS.team && !m.deleted).map((m) => m.messageId);
     expect(lingering.sort()).toEqual([card.messageId, board.messageId].sort());

@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
   CHATS,
   PEOPLE,
@@ -7,6 +8,7 @@ import {
   act,
   answerPrompt,
   cardsTo,
+  repliedTo,
   createHarness,
   lastPromptFor,
   press,
@@ -184,9 +186,17 @@ describe('team buttons', () => {
     const record = (await h.store.findCaseById(result.caseId))!;
     expect(record.status).toBe('IMPLEMENTED');
     expect(record.closedOn).toBe('2026-10-03');
-    // No confirmation: the card shows it, and the prompt and the answer are removed from the topic.
-    expect(teamMessages(h)).toHaveLength(2);
+    // The prompt and the answer are removed from the topic, and a short silent note confirms it there for 10 seconds.
+    expect(teamMessages(h)).toHaveLength(3);
+    expect(teamMessages(h).at(-1)!.payload).toMatchObject({
+      text: `Marked Implemented on <code>${result.reference}</code>.`,
+      message_thread_id: TEAM_TOPIC,
+      disable_notification: true,
+    });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
     expect(deletedIn(CHATS.team)).toEqual([prompt.messageId, answerId]);
+    h.tg.runScheduled();
+    expect(deletedIn(CHATS.team)).toEqual([prompt.messageId, answerId, teamMessages(h).at(-1)!.messageId]);
     expect(h.tg.messagesTo(manager.id)).toEqual([]);
     expect(lastCardEdit(CHATS.team)).toContain('Result:\nThe calendar is now linked from /start.');
     expect(lastCardEdit(CHATS.team)).toContain('Last action: Implemented by Rita');
@@ -344,7 +354,15 @@ describe('sensitive DM cards', () => {
     expect(prompt.call.payload.entities).toBeUndefined();
     const chairSent = h.tg.messagesTo(chair.id).length;
     const chairAnswer = await answerPrompt(h, chair, 'Handled in a personal conversation.');
-    expect(h.tg.messagesTo(chair.id)).toHaveLength(chairSent);
+    // One short silent note in the chair's own chat, and nothing in the team chat.
+    expect(h.tg.messagesTo(chair.id)).toHaveLength(chairSent + 1);
+    expect(h.tg.messagesTo(chair.id).at(-1)!.payload).toEqual({
+      chat_id: chair.id,
+      text: `Marked Declined on <code>${result.reference}</code>.`,
+      disable_notification: true,
+      parse_mode: 'HTML',
+    });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
     expect(deletedIn(chair.id)).toEqual([prompt.messageId, chairAnswer]);
     for (const reviewer of SENSITIVE) {
       const last = edits(reviewer.id).at(-1)!;
@@ -901,5 +919,166 @@ describe('prompts in private chats', () => {
     const calls = h.tg.calls.slice(before);
     expect(calls.every((c) => c.payload.chat_id !== CHATS.team)).toBe(true);
     expect(calls.some((c) => typeof c.payload.text === 'string' && c.payload.text.includes('not authorized'))).toBe(false);
+  });
+});
+
+describe('prompts across a restart, confirmations and repeats', () => {
+  const EXPIRED = 'This prompt has expired. Press the button on the case card again.';
+  /** A new process on the same data: a new app, a new store instance for PostgreSQL, a fresh Telegram stub. */
+  async function restart(): Promise<void> {
+    const at = h.now.value;
+    h = await createHarness({ store: usingPrisma() ? new PrismaCaseStore(testPrisma()) : h.store });
+    h.now.value = at;
+  }
+  const replies = (id: string) => h.store.listEvents(id).then((events) => events.filter((e) => e.kind === 'PUBLIC_REPLY'));
+  const pushesTo = (who: typeof alice, reference: string) =>
+    h.tg.textsTo(who.id).filter((t) => t.startsWith(`Reply on your case ${reference}`));
+
+  it('saves an answer to a private-chat prompt sent before a restart, once, and confirms it', async () => {
+    const result = await namedPerson();
+    await press(h, deputy, 'reply', result.caseId);
+    const prompt = lastPromptFor(h, deputy);
+    h.now.value = new Date(h.now.value.getTime() + 60_000);
+    await restart();
+
+    const answer = await answerPrompt(h, deputy, 'Answered after the restart.', prompt);
+    expect((await replies(result.caseId)).map((e) => [e.text, e.actorReviewerId])).toEqual([
+      ['Answered after the restart.', deputy.id],
+    ]);
+    expect(pushesTo(alice, result.reference)).toHaveLength(1);
+    expect(h.tg.textsTo(deputy.id)).not.toContain(EXPIRED);
+    // The prompt and the answer are removed, and a 10-second note confirms it in the same chat.
+    expect(h.tg.callsOf('deleteMessage').map((c) => c.payload)).toEqual([
+      { chat_id: deputy.id, message_id: prompt.messageId },
+      { chat_id: deputy.id, message_id: answer },
+    ]);
+    expect(h.tg.messagesTo(deputy.id).at(-1)!.payload).toMatchObject({
+      text: `Public reply saved on <code>${result.reference}</code>.`,
+      disable_notification: true,
+    });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
+
+    // A second answer to the same prompt message is not recovered again.
+    await answerPrompt(h, deputy, 'A second answer.', prompt);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(EXPIRED);
+    expect(await replies(result.caseId)).toHaveLength(1);
+  });
+
+  it('saves an answer to a topic prompt sent before a restart from its presser only', async () => {
+    const result = await namedIdea();
+    await press(h, manager, 'note', result.caseId);
+    const prompt = lastPromptFor(h, manager);
+    await restart();
+
+    // Another manager replying to the recovered prompt: deleted and ignored, silently.
+    const before = h.tg.calls.length;
+    const intruder = await answerPrompt(h, manager2, 'Not mine to answer.', prompt);
+    expect(h.tg.calls.slice(before).map((c) => c.payload)).toEqual([{ chat_id: CHATS.team, message_id: intruder }]);
+    expect(await h.store.listEvents(result.caseId)).toEqual([]);
+
+    await answerPrompt(h, manager, 'Noted after the restart.', prompt);
+    expect((await h.store.listEvents(result.caseId)).map((e) => [e.kind, e.text, e.actorReviewerId])).toEqual([
+      ['INTERNAL_NOTE', 'Noted after the restart.', manager.id],
+    ]);
+    expect(teamMessages(h).at(-1)!.payload).toMatchObject({
+      text: `Internal note saved on <code>${result.reference}</code>.`,
+      message_thread_id: TEAM_TOPIC,
+      disable_notification: true,
+    });
+    expect(h.tg.messagesTo(manager.id)).toEqual([]);
+  });
+
+  it('still treats a prompt past its 24 hours as expired after a restart', async () => {
+    const person = await namedPerson();
+    const idea = await namedIdea();
+    await press(h, deputy, 'reply', person.caseId);
+    const dmPrompt = lastPromptFor(h, deputy);
+    await press(h, manager, 'reply', idea.caseId);
+    const topicPrompt = lastPromptFor(h, manager);
+    h.now.value = new Date(h.now.value.getTime() + 24 * 60 * 60 * 1000 + 1000);
+    await restart();
+
+    await answerPrompt(h, deputy, 'Too late.', dmPrompt);
+    expect(h.tg.lastTextTo(deputy.id)).toBe(EXPIRED);
+    const answer = await answerPrompt(h, manager, 'Too late too.', topicPrompt);
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: CHATS.team, message_id: answer });
+    expect(h.tg.lastTextTo(manager.id)).toBe(EXPIRED);
+    expect(await replies(person.caseId)).toEqual([]);
+    expect(await replies(idea.caseId)).toEqual([]);
+    expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith('Reply on your case'))).toEqual([]);
+  });
+
+  it('never treats another message as a prompt', async () => {
+    const result = await namedPerson();
+    const idea = await namedIdea();
+    await press(h, secGen, 'seen', result.caseId);
+    const relay = h.tg.messagesTo(deputy.id).at(-1)!;
+    expect(plainText(String(relay.payload.text))).toBe(`Sara set ${result.reference} to Seen.`);
+    await press(h, deputy, 'reply', result.caseId);
+    const dmPrompt = lastPromptFor(h, deputy);
+    await press(h, manager, 'reply', idea.caseId);
+    const topicPrompt = lastPromptFor(h, manager);
+    await restart();
+
+    // A reply to the bot's relay: not a prompt, nothing saved.
+    await h.send(privateReply(deputy, 'A reply to a relay.', repliedTo(relay)));
+    // The prompt text sent by someone other than the bot.
+    await h.send(privateReply(deputy, 'Forged.', { ...repliedTo(dmPrompt), from: deputy }));
+    // A topic prompt without the presser's mention entity cannot name its presser.
+    const bare = await answerPrompt(h, manager, 'No mention.', { ...topicPrompt, payload: { ...topicPrompt.payload, text: plainText(String(topicPrompt.payload.text)) } });
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: CHATS.team, message_id: bare });
+    // A prompt naming a reference of another wording (a status prompt does not exist).
+    await h.send(privateReply(deputy, 'Odd.', { ...repliedTo(dmPrompt), text: `Reply to this message with the status for ${result.reference}.` }));
+    expect(h.tg.lastTextTo(deputy.id)).toBe(EXPIRED);
+    expect(await replies(result.caseId)).toEqual([]);
+    expect(await replies(idea.caseId)).toEqual([]);
+  });
+
+  it('drops the same reply or note sent again within 2 minutes, and saves it after that', async () => {
+    const result = await namedPerson();
+    await act(h, deputy, 'reply', result.caseId, 'Thank you, we are on it.');
+    expect(pushesTo(alice, result.reference)).toHaveLength(1);
+
+    h.now.value = new Date(h.now.value.getTime() + 60_000);
+    await press(h, deputy, 'reply', result.caseId);
+    const prompt = lastPromptFor(h, deputy);
+    const answer = await answerPrompt(h, deputy, 'Thank you, we are on it.');
+    expect(await replies(result.caseId)).toHaveLength(1);
+    expect(pushesTo(alice, result.reference)).toHaveLength(1);
+    // The prompt and the repeat are removed; a 10-second note says so.
+    expect(h.tg.callsOf('deleteMessage').slice(-2).map((c) => c.payload)).toEqual([
+      { chat_id: deputy.id, message_id: prompt.messageId },
+      { chat_id: deputy.id, message_id: answer },
+    ]);
+    expect(h.tg.messagesTo(deputy.id).at(-1)!.payload).toMatchObject({ text: 'Already saved.', disable_notification: true });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
+    // Other reviewers got no second relay.
+    expect(h.tg.textsTo(secGen.id).filter((t) => t.includes('Thank you, we are on it.'))).toHaveLength(1);
+
+    // Another reviewer with the same words is not a repeat.
+    await act(h, secGen, 'reply', result.caseId, 'Thank you, we are on it.');
+    expect(await replies(result.caseId)).toHaveLength(2);
+
+    // After 2 minutes the same text is saved again.
+    h.now.value = new Date(h.now.value.getTime() + 2 * 60_000);
+    await act(h, deputy, 'reply', result.caseId, 'Thank you, we are on it.');
+    expect(await replies(result.caseId)).toHaveLength(3);
+    expect(pushesTo(alice, result.reference)).toHaveLength(3);
+  });
+
+  it('drops a repeated internal note in the topic with a short note there', async () => {
+    const result = await namedIdea();
+    await act(h, manager, 'note', result.caseId, 'Same note.');
+    await press(h, manager, 'note', result.caseId);
+    await answerPrompt(h, manager, 'Same note.');
+    expect((await h.store.listEvents(result.caseId)).filter((e) => e.kind === 'INTERNAL_NOTE')).toHaveLength(1);
+    expect(teamMessages(h).at(-1)!.payload).toMatchObject({
+      text: 'Already saved.',
+      message_thread_id: TEAM_TOPIC,
+      disable_notification: true,
+    });
+    // A different note is saved.
+    await act(h, manager, 'note', result.caseId, 'Another note.');
+    expect((await h.store.listEvents(result.caseId)).filter((e) => e.kind === 'INTERNAL_NOTE')).toHaveLength(2);
   });
 });

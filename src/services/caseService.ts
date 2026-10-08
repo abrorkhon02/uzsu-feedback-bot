@@ -32,6 +32,9 @@ export interface CaseServiceOptions {
   generateAccessKey?: () => string;
 }
 
+/** A reviewer's repeated reply or note with the same text is refused within this window. */
+export const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
+
 export type ReviewerFailure = 'missing' | 'closed' | 'not_forward' | 'text_required' | 'conflict';
 export type SubmitterFailure = 'closed';
 
@@ -230,14 +233,32 @@ export class CaseService {
     return { ok: true, record: { ...record, status: to }, event };
   }
 
+  /**
+   * Saves a public reply or an internal note. A repeat is refused
+   * ('duplicate'): the same text, of the same kind, by the same reviewer,
+   * on the same case, within DUPLICATE_WINDOW_MS of that reviewer's previous
+   * event of that kind. This keeps a submitter from receiving one reply
+   * several times when a reviewer sends it again.
+   */
   async reviewerReply(
     caseId: string,
     actor: ReviewerActor,
     text: string,
     kind: 'PUBLIC_REPLY' | 'INTERNAL_NOTE',
-  ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: 'missing' }> {
+  ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: 'missing' | 'duplicate' }> {
     const record = await this.store.findCaseById(caseId);
     if (!record) return { ok: false, reason: 'missing' };
+    const previous = (await this.store.listEvents(caseId))
+      .filter((e) => e.kind === kind && e.actorReviewerId === actor.id)
+      .at(-1);
+    if (
+      previous &&
+      previous.text === text &&
+      previous.occurredAt !== null &&
+      this.clock().getTime() - previous.occurredAt.getTime() < DUPLICATE_WINDOW_MS
+    ) {
+      return { ok: false, reason: 'duplicate' };
+    }
     const event = await this.store.appendEvent(caseId, this.reviewerEvent(record, kind, actor, text));
     return { ok: true, record, event };
   }

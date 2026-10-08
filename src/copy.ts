@@ -470,6 +470,15 @@ export const reviewer = {
   /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */
   cardBehind: 'Saved. The card will update shortly.',
   saved: 'Saved. The card shows it.',
+  /** Shown for a few seconds after an answer to a prompt is saved and the card shows it. */
+  answerSaved: (action: 'impl' | 'decl' | 'reply' | 'note', reference: string) =>
+    action === 'reply'
+      ? `Public reply saved on ${code(reference)}.`
+      : action === 'note'
+        ? `Internal note saved on ${code(reference)}.`
+        : `Marked ${action === 'impl' ? 'Implemented' : 'Declined'} on ${code(reference)}.`,
+  /** The same reply or note was just saved by the same reviewer; the repeat is dropped. */
+  alreadySaved: 'Already saved.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
   textRequired: 'Please reply with text.',
   textTooLong: `Please keep it under ${MAX_REVIEWER_TEXT} characters and reply again.`,

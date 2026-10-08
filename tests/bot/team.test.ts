@@ -413,10 +413,19 @@ describe('round 9: team text actions are asked for in the topic and leave nothin
     const second = await submitCase(h, alice, idea('Second.'));
     const beforeSecond = teamSends().length;
     await act(h, manager, 'impl', second.caseId, 'A result.');
-    // Three prompts for the first case, the second card, one prompt for the second case.
-    expect(beforeSecond).toBe(before + 3 + 1);
-    expect(teamSends()).toHaveLength(beforeSecond + 1);
-    // Every prompt is deleted again, with every answer; nothing but the cards and the board stays.
+    // Three prompts and three confirmations for the first case, the second card,
+    // then one prompt and one confirmation for the second case.
+    expect(beforeSecond).toBe(before + 3 + 3 + 1);
+    expect(teamSends()).toHaveLength(beforeSecond + 2);
+    expect(teamSends().filter((c) => /saved on|Marked/.test(String(c.payload.text))).map((c) => plainText(String(c.payload.text)))).toEqual([
+      `Internal note saved on ${result.reference}.`,
+      `Public reply saved on ${result.reference}.`,
+      `Marked Declined on ${result.reference}.`,
+      `Marked Implemented on ${second.reference}.`,
+    ]);
+    // Every prompt is deleted again, with every answer and, after 10 seconds, every confirmation;
+    // nothing but the cards and the board stays.
+    h.tg.runScheduled();
     const board = (await h.app.settings.board())!;
     const lingering = [...h.tg.shown.values()].filter((m) => m.chatId === CHATS.team && !m.deleted);
     expect(lingering.map((m) => m.messageId).sort()).toEqual(
@@ -425,7 +434,7 @@ describe('round 9: team text actions are asked for in the topic and leave nothin
         ...(await Promise.all([result, second].map((r) => h.store.listCards(r.caseId)))).map((copies) => copies[0]!.messageId),
       ].sort(),
     );
-    expect(h.tg.callsOf('deleteMessage')).toHaveLength(2 * 4);
+    expect(h.tg.callsOf('deleteMessage')).toHaveLength(3 * 4);
     const card = plainText(String(h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === CHATS.team).at(-2)!.payload.text));
     expect(card).toContain('3 Oct, Rita: A reply.');
     expect((await h.store.findCaseById(second.caseId))!.status).toBe('IMPLEMENTED');
