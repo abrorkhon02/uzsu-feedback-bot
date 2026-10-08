@@ -101,7 +101,7 @@ describe('member flow', () => {
         '💬 Feedback: what went well or badly, for example an event, a process or a team.\n\n' +
         '🤝 Working with someone: a conflict or concern involving a specific person. Confidential.\n\n' +
         '🛡 Compliance concern: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n' +
-        'Ideas and feedback are read by the UzSU Germany leadership team. Confidential cases go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
+        'Ideas and feedback are read by the UzSU Executives & Leadership Team. Confidential cases go only to the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson.',
     );
     expect(rest).toContain('Step 1 of 6');
     expect(String(call.payload.text)).toContain('💡 <b>Idea</b>: a problem');
@@ -210,7 +210,7 @@ describe('member flow', () => {
       });
       return h.tg.textsTo(alice.id).find((t) => t.includes('Please check your case'))!;
     };
-    expect(await seenBy({ ...SPECS.IDEA, anonymous: false })).toContain('Seen by: the UzSU Germany leadership team');
+    expect(await seenBy({ ...SPECS.IDEA, anonymous: false })).toContain('Seen by: the UzSU Executives & Leadership Team');
     expect(await seenBy({ ...SPECS.PERSON, anonymous: false })).toContain(
       'Seen by: only the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
     );

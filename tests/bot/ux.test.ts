@@ -22,7 +22,7 @@ import { groupText, plainText, privateCallback, privateText, user } from '../hel
 const alice = user(5550001, 'Alice', 'alice_member');
 const { manager, outsider } = PEOPLE;
 const MENU = ['📝 New case', '🔍 Check a case', '🔒 Privacy'];
-const TEAM_HINT = 'Seen by the leadership team. About a specific person? Go Back and choose Working with someone.';
+const TEAM_HINT = 'Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.';
 
 let h: Harness;
 beforeEach(async () => {

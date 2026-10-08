@@ -52,7 +52,7 @@ shown on its card; they do not select a chat.
 
 What the member is told, in the preview and in `/privacy`:
 
-- ideas and feedback: seen by the UzSU Germany leadership team;
+- ideas and feedback: seen by the UzSU Executives & Leadership Team;
 - `PERSON` and `COMPLIANCE`: seen only by the Secretary-General, the Deputy
   Secretary-General and the UzSU Global Chairperson;
 - "UzSU Global only": seen only by the UzSU Global Chairperson.

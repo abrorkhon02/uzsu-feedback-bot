@@ -75,7 +75,8 @@ export const labels = {
 
 /** Who sees a case on each route, as stated to members. */
 export const audience = {
-  team: 'the UzSU Germany leadership team',
+  // HTML: every use is in an HTML message.
+  team: esc('the UzSU Executives & Leadership Team'),
   sensitive: 'the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
   global: 'the UzSU Global Chairperson',
 };
@@ -329,7 +330,7 @@ export const member = {
     `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
     `Ideas and feedback are read by ${audience.team}. Confidential cases go only to ${audience.sensitive}.`,
   chooseDepartment: 'Which part of UzSU Germany is it about?',
-  teamHint: 'Seen by the leadership team. About a specific person? Go Back and choose Working with someone.',
+  teamHint: esc('Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.'),
   chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
   chooseRoute:
     'Who should receive it?\n\n' +
