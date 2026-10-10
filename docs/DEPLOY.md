@@ -332,7 +332,10 @@ Hidden aliases keep working without appearing in any menu: `/pause`,
   bot ignores every other message in the team chat.
 - On any update from another group or channel (being added, a command, a
   button press on an old card, a message), the bot leaves at once without
-  posting or handling it, and logs only `left_unknown_chat`.
+  handling it, and logs only `left_unknown_chat`. When it was just added to
+  such a group (not a channel), it first says "Hello, you're not authorized
+  to add this bot to this group. Bye!", silently. Groups in `standbyChats`
+  are ignored without leaving.
 - Log events: `board_update_failed` (retried by the hourly batch),
   `board_pin_failed`, `manager_dm_failed`, `team_message_failed`.
 

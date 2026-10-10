@@ -450,12 +450,16 @@ describe('round 9: team text actions are asked for in the topic and leave nothin
 });
 
 describe('round 9: unknown groups and channels', () => {
-  it('leaves at once without posting, and logs only the event', async () => {
+  it('says why in a group it was added to, then leaves; a channel gets no message', async () => {
     await h.send(botMembership({ id: CHATS.other, type: 'supergroup' }, 'member', outsider));
     await h.send(botMembership({ id: -1009999999999, type: 'channel' }, 'administrator', outsider));
     await h.send(botMembership({ id: -4242, type: 'group' }, 'member', outsider));
     expect(h.tg.callsOf('leaveChat').map((c) => c.payload.chat_id)).toEqual([CHATS.other, -1009999999999, -4242]);
-    expect(h.tg.calls.filter((c) => c.method !== 'leaveChat')).toEqual([]);
+    const said = h.tg.calls.filter((c) => c.method !== 'leaveChat');
+    expect(said.map((c) => [c.method, c.payload.chat_id, c.payload.text, c.payload.disable_notification])).toEqual([
+      ['sendMessage', CHATS.other, 'Hello, you’re not authorized to add this bot to this group. Bye!', true],
+      ['sendMessage', -4242, 'Hello, you’re not authorized to add this bot to this group. Bye!', true],
+    ]);
     const logs = h.logs.join('');
     expect(logs).toContain('left unknown chat');
     for (const id of [CHATS.other, -1009999999999, -4242, outsider.id]) expect(logs).not.toContain(String(id));

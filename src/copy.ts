@@ -268,6 +268,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** Answers to manager commands, and the open-cases board in the team topic. */
 export const team = {
+  /** Said once in a group the bot was just added to without being configured for it, before it leaves. */
+  notAuthorizedGroup: 'Hello, you’re not authorized to add this bot to this group. Bye!',
   paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
   pausedHere: 'Taking a nap. New cases and updates in this chat wait until /wakeup. Other reviewers still receive theirs.',
   alreadyPaused: 'Already napping. Send /wakeup to post what is waiting.',

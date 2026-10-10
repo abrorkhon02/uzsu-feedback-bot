@@ -91,6 +91,15 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     if (routing.standbyChats?.includes(chat.id)) return;
     const status = ctx.myChatMember?.new_chat_member.status;
     if (status === 'left' || status === 'kicked') return; // Already out.
+    // Just added to a group: say why it leaves. Channels get no message, it
+    // would reach every subscriber; other updates leave without a word.
+    if ((status === 'member' || status === 'administrator') && chat.type !== 'channel') {
+      try {
+        await api.sendMessage(chat.id, team.notAuthorizedGroup, { disable_notification: true });
+      } catch (error) {
+        logError(logger, error, 'farewell_failed');
+      }
+    }
     try {
       await api.leaveChat(chat.id);
       logger.info({ event: 'left_unknown_chat' }, 'left unknown chat');
