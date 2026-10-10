@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
-import { MAX_REVIEWER_TEXT } from '../../src/copy';
+import { MAX_REVIEWER_TEXT, member } from '../../src/copy';
+import { DAILY_ADDITION_LIMIT } from '../../src/services/caseService';
 import { PUSH_DELAY_MS } from '../../src/services/delivery';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import { visibleLength } from '../../src/text';
@@ -805,5 +806,31 @@ describe('round 12: one push per burst of updates', () => {
     expect(positions.every((p) => p >= 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     expect(await h.store.listPushPending()).toEqual([]);
+  });
+});
+
+describe('security: the details added to one case are capped per day', () => {
+  async function addDetail(key: string, text: string): Promise<void> {
+    await h.send(privateText(anon, `/status ${key}`));
+    await tap(h, anon, 'm:detail');
+    await h.send(privateText(anon, text));
+  }
+  const additions = async (caseId: string) =>
+    (await h.store.listEvents(caseId)).filter((e) => e.kind === 'SUBMITTER_ADDITION').length;
+
+  it('refuses a detail over the cap without posting it, and accepts details again the next day', async () => {
+    const result = await submitCase(h, anon, { ...idea, anonymous: true });
+    for (let i = 1; i <= DAILY_ADDITION_LIMIT; i += 1) await addDetail(result.key, `Detail number ${i}.`);
+    expect(await additions(result.caseId)).toBe(DAILY_ADDITION_LIMIT);
+
+    await addDetail(result.key, 'One detail too many.');
+    expect(h.tg.textsTo(anon.id)).toContain(member.additionLimited(DAILY_ADDITION_LIMIT));
+    expect(await additions(result.caseId)).toBe(DAILY_ADDITION_LIMIT);
+    expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('One detail too many.'))).toBe(false);
+
+    advance(24 * 60 * 60 * 1000);
+    await addDetail(result.key, 'A detail on the next day.');
+    expect(await additions(result.caseId)).toBe(DAILY_ADDITION_LIMIT + 1);
+    expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('A detail on the next day.'))).toBe(true);
   });
 });

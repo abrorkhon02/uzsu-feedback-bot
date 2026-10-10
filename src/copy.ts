@@ -422,6 +422,7 @@ export const member = {
   statusHeader: (reference: string) => `${bold('Case')} ${caseLink(reference)}`,
   promptAddition: 'Write the detail you want to add.',
   additionSaved: 'Your detail was added to the case.',
+  additionLimited: (max: number) => `You can add up to ${max} details to a case per day. Please try again tomorrow.`,
   history: {
     /** The status line; a result or reason follows on its own line, then quoted. */
     statusChanged: (date: string, status: CaseStatus, text: string | null) => {

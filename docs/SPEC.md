@@ -429,6 +429,10 @@ never stored or logged with anything that identifies its sender:
 - Rate limiting (5 new cases per member per day) runs in memory, keyed by an
   HMAC of the Telegram id with a key regenerated daily and never written to
   disk.
+- A case accepts at most 10 added details per Berlin calendar day, counted
+  from the stored event dates, so no identity is involved. A detail over the
+  cap is refused with "You can add up to 10 details to a case per day. Please
+  try again tomorrow." and reaches no reviewer.
 - Logs never include update payloads, user ids, chat ids, usernames or message
   text. Errors are logged by name and code only.
 - The anonymity notice tells the member that the team receives the case at

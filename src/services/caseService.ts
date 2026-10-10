@@ -35,8 +35,16 @@ export interface CaseServiceOptions {
 /** A reviewer's repeated reply or note with the same text is refused within this window. */
 export const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
 
+/**
+ * Details a submitter may add to one case per Berlin calendar day. Every
+ * detail is posted to the reviewers at once, so without a cap the daily case
+ * limit could be bypassed by flooding an open case. Counted from the stored
+ * event dates, so no identity is involved.
+ */
+export const DAILY_ADDITION_LIMIT = 10;
+
 export type ReviewerFailure = 'missing' | 'closed' | 'not_forward' | 'text_required' | 'conflict';
-export type SubmitterFailure = 'closed';
+export type SubmitterFailure = 'closed' | 'limit';
 
 /** The reviewer behind an action: Telegram id and the name shown on the card. */
 export interface ReviewerActor {
@@ -178,6 +186,11 @@ export class CaseService {
   ): Promise<{ ok: true; record: CaseRecord; event: CaseEventRecord } | { ok: false; reason: SubmitterFailure }> {
     const record = await this.store.findCaseById(caseId);
     if (!record || !isOpen(record.status)) return { ok: false, reason: 'closed' };
+    const today = berlinDate(this.clock());
+    const addedToday = (await this.store.listEvents(caseId)).filter(
+      (e) => e.kind === 'SUBMITTER_ADDITION' && e.occurredOn === today,
+    ).length;
+    if (addedToday >= DAILY_ADDITION_LIMIT) return { ok: false, reason: 'limit' };
     const event = await this.store.appendEvent(
       caseId,
       this.submitterEvent(record, 'SUBMITTER_ADDITION', text),

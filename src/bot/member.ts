@@ -21,7 +21,7 @@ import type { DailyRateLimiter } from '../domain/rateLimiter';
 import { isOpen } from '../domain/status';
 import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/types';
 import { logError, type Logger } from '../logger';
-import type { CaseService } from '../services/caseService';
+import { DAILY_ADDITION_LIMIT, type CaseService } from '../services/caseService';
 import type { Delivery } from '../services/delivery';
 import { bold, escapeHtml as esc, packBlocks, withRetry, type Sleep } from '../text';
 import {
@@ -873,7 +873,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       const result = await cases.addDetail(caseId, text);
       await reset(ctx);
       if (!result.ok) {
-        await ctx.reply(member.caseClosed);
+        await ctx.reply(result.reason === 'limit' ? member.additionLimited(DAILY_ADDITION_LIMIT) : member.caseClosed);
       } else {
         await ctx.reply(member.additionSaved);
         await delivery.deliverSubmitterEvent(result.record, result.event);
