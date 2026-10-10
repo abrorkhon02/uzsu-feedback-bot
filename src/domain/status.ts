@@ -1,16 +1,10 @@
 import type { CaseStatus } from './types';
 
-// Case lifecycle:
-//   RECEIVED -> SEEN -> IN_PROGRESS -> IMPLEMENTED | DECLINED
-//   WITHDRAWN by the submitter from any open status.
-// Reviewers move a case forward only; skipping a step (for example
-// RECEIVED -> DECLINED) is allowed. Closed statuses are terminal.
-
 export const OPEN_STATUSES: readonly CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
 export const CLOSED_STATUSES: readonly CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
 export type ReviewerTargetStatus = 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED';
-export const REVIEWER_TARGETS: readonly ReviewerTargetStatus[] = [
+const REVIEWER_TARGETS: readonly ReviewerTargetStatus[] = [
   'SEEN',
   'IN_PROGRESS',
   'IMPLEMENTED',
@@ -30,11 +24,6 @@ export function isOpen(status: CaseStatus): boolean {
   return OPEN_STATUSES.includes(status);
 }
 
-export function isClosed(status: CaseStatus): boolean {
-  return CLOSED_STATUSES.includes(status);
-}
-
-/** IMPLEMENTED needs a result text and DECLINED needs a reason. */
 export function requiresText(target: CaseStatus): boolean {
   return target === 'IMPLEMENTED' || target === 'DECLINED';
 }
@@ -56,7 +45,6 @@ export function checkReviewerTransition(
   return { ok: true };
 }
 
-/** Reviewer status targets currently reachable from a status. */
 export function availableReviewerTargets(from: CaseStatus): ReviewerTargetStatus[] {
   return REVIEWER_TARGETS.filter((to) => {
     const check = checkReviewerTransition(from, to, 'x');

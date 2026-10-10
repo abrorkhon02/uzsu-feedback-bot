@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { dbToIsoDate, isoDateToDb } from '../domain/dates';
-import { OPEN_STATUSES } from '../domain/status';
+import { CLOSED_STATUSES, OPEN_STATUSES } from '../domain/status';
 import type {
   CardCopy,
   CardNotice,
@@ -18,8 +18,6 @@ import {
   type NewCaseData,
   type NewEventData,
 } from './types';
-
-const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
 type CaseRow = Prisma.CaseGetPayload<{ include: { submitter: true } }>;
 type EventRow = Prisma.CaseEventGetPayload<object>;
@@ -139,7 +137,7 @@ function eventCreateData(caseId: string, seq: number, event: NewEventData) {
 
 type Tx = Prisma.TransactionClient;
 
-/** Takes the next seq of a case; the increment holds the case row lock. */
+// The increment holds the case row lock, so concurrent events get distinct seq values.
 async function nextSeq(tx: Tx, caseId: string): Promise<number> {
   const { eventSeq } = await tx.case.update({
     where: { id: caseId },
@@ -255,7 +253,6 @@ export class PrismaCaseStore implements CaseStore {
 
   async appendEvent(caseId: string, event: NewEventData): Promise<CaseEventRecord> {
     return this.prisma.$transaction(async (tx) => {
-      // The increment takes a row lock, so concurrent events get distinct seq.
       const seq = await nextSeq(tx, caseId);
       const row = await tx.caseEvent.create({ data: eventCreateData(caseId, seq, event) });
       return toEvent(row);
@@ -315,7 +312,6 @@ export class PrismaCaseStore implements CaseStore {
     notices: NewCardNotice[] = [],
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      // A reposted card shows the current state.
       await tx.caseCard.updateMany({
         where: { id: copyId },
         data: { deliveryPending: false, refreshPending: false, messageId, threadId },
@@ -396,7 +392,7 @@ export class PrismaCaseStore implements CaseStore {
 
   async listClosedSince(routeKey: string, since: IsoDate): Promise<CaseRecord[]> {
     const rows = await this.prisma.case.findMany({
-      where: { routeKey, deliveryPending: false, status: { in: CLOSED }, closedOn: { gte: isoDateToDb(since) } },
+      where: { routeKey, deliveryPending: false, status: { in: [...CLOSED_STATUSES] }, closedOn: { gte: isoDateToDb(since) } },
       orderBy: [{ closedOn: 'desc' }, { reference: 'asc' }],
       include: { submitter: true },
     });
@@ -406,7 +402,7 @@ export class PrismaCaseStore implements CaseStore {
   async countClosed(routeKey: string): Promise<ClosedCounts> {
     const groups = await this.prisma.case.groupBy({
       by: ['status'],
-      where: { routeKey, deliveryPending: false, status: { in: CLOSED } },
+      where: { routeKey, deliveryPending: false, status: { in: [...CLOSED_STATUSES] } },
       _count: { _all: true },
     });
     const counts: ClosedCounts = { IMPLEMENTED: 0, DECLINED: 0, WITHDRAWN: 0 };
@@ -481,7 +477,7 @@ export class PrismaCaseStore implements CaseStore {
 
   async listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]> {
     const rows = await this.prisma.case.findMany({
-      where: { status: { in: CLOSED }, closedOn: { lte: isoDateToDb(cutoff) } },
+      where: { status: { in: [...CLOSED_STATUSES] }, closedOn: { lte: isoDateToDb(cutoff) } },
       include: { submitter: true },
     });
     return rows.map(toCase);
@@ -490,7 +486,7 @@ export class PrismaCaseStore implements CaseStore {
   async deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number> {
     return this.prisma.$transaction(async (tx) => {
       const doomed = await tx.case.findMany({
-        where: { status: { in: CLOSED }, closedOn: { lte: isoDateToDb(cutoff) } },
+        where: { status: { in: [...CLOSED_STATUSES] }, closedOn: { lte: isoDateToDb(cutoff) } },
         select: { id: true, submitterId: true },
       });
       if (doomed.length === 0) return 0;

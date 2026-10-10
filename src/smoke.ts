@@ -6,15 +6,8 @@ import { ConfigError, loadRouting, parseEnv, type RoutingConfig } from './config
 import { privateMenus } from './bot/profile';
 import { groupAdminCommands, groupCommands, memberCommands } from './copy';
 
-// Read-only check to run on the server after a deploy and restart:
-//
-//   npm run smoke
-//
-// It reads from Telegram (getMe, getChatMember, getMyCommands) and from the
-// database (SELECT only), prints one PASS or FAIL line per check and exits
-// non-zero when any check fails. It never sends, edits, pins or deletes
-// anything, and never prints the bot token or the database URL, errors
-// included.
+// Read-only post-deploy check: it never sends, edits, pins or deletes anything, runs SELECT only,
+// and never prints the bot token or the database URL, errors included.
 
 export interface CheckResult {
   name: string;
@@ -32,7 +25,6 @@ export type CommandScope =
   | { type: 'chat'; chat_id: number }
   | { type: 'chat_administrators'; chat_id: number };
 
-/** The only Telegram calls the check makes, all of them reads. */
 export interface SmokeApi {
   getMe(): Promise<{ id: number; username?: string }>;
   getChatMember(
@@ -44,22 +36,16 @@ export interface SmokeApi {
 
 export interface AppliedMigration {
   name: string;
-  /** Set when the migration ran to the end. */
   finishedAt: Date | null;
-  /** Set when an operator marked a failed migration as rolled back. */
   rolledBackAt: Date | null;
 }
 
 export interface SmokeDeps {
   api: SmokeApi;
   routing: RoutingConfig;
-  /** Runs `SELECT 1`; throws when the database is unreachable. */
   ping: () => Promise<void>;
-  /** Reads the rows of `_prisma_migrations`; throws when the table is missing. */
   readApplied: () => Promise<AppliedMigration[]>;
-  /** Names of the migration directories of this release. */
   migrationsOnDisk: () => string[];
-  /** Values that must never appear in the output. */
   secrets: readonly string[];
 }
 
@@ -81,7 +67,6 @@ export function redact(text: string, secrets: readonly string[]): string {
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, REDACTED);
 }
 
-/** An error as one short, redacted line: its name and message, never a stack. */
 export function describeError(error: unknown, secrets: readonly string[]): string {
   const name = error instanceof Error ? error.name : typeof error;
   const message = error instanceof Error ? error.message : '';
@@ -89,7 +74,6 @@ export function describeError(error: unknown, secrets: readonly string[]): strin
   return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL)}...` : text;
 }
 
-/** Everything in the environment that must stay out of the output: the token, the URL, and the URL's password. */
 export function secretsFrom(env: { BOT_TOKEN: string; DATABASE_URL: string }): string[] {
   const secrets = [env.BOT_TOKEN, env.DATABASE_URL];
   try {
@@ -115,7 +99,6 @@ export function formatResult(result: CheckResult): string {
   return `${result.ok ? 'PASS' : 'FAIL'} ${result.name}: ${result.detail}`;
 }
 
-/** Whether a menu on Telegram is the expected one: same commands, descriptions and order. */
 export function commandsMatch(actual: readonly Command[], expected: readonly Command[]): boolean {
   return (
     actual.length === expected.length &&
@@ -123,7 +106,6 @@ export function commandsMatch(actual: readonly Command[], expected: readonly Com
   );
 }
 
-/** Says how an actual menu differs from the expected one, in a few words. */
 export function describeMenuDifference(actual: readonly Command[], expected: readonly Command[]): string {
   const have = new Set(actual.map((c) => c.command));
   const want = new Set(expected.map((c) => c.command));
@@ -137,7 +119,6 @@ export function describeMenuDifference(actual: readonly Command[], expected: rea
   return parts.join(', ');
 }
 
-/** The bot must be an administrator of the team chat that may pin and delete messages. */
 export function checkBotMember(member: {
   status: string;
   can_pin_messages?: boolean;
@@ -164,11 +145,6 @@ export function checkTopic(routing: RoutingConfig): CheckResult {
   return { name, ok: true, detail: 'set' };
 }
 
-/**
- * Compares the migrations the database has finished with the directories of
- * this release. A migration that is only on disk is pending; one that failed
- * midway, or that the database has and this release lacks, fails the check.
- */
 export function checkMigrations(applied: readonly AppliedMigration[], onDisk: readonly string[]): CheckResult {
   const name = 'database migrations';
   const finished = new Set(applied.filter((m) => m.finishedAt !== null && m.rolledBackAt === null).map((m) => m.name));
@@ -186,7 +162,6 @@ export function checkMigrations(applied: readonly AppliedMigration[], onDisk: re
   return { name, ok: true, detail: `${onDisk.length} applied, none pending` };
 }
 
-/** The migration directories under `prisma/migrations`, sorted; the lock file is not one. */
 export function listMigrationDirs(path: string): string[] {
   return readdirSync(path, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -194,7 +169,6 @@ export function listMigrationDirs(path: string): string[] {
     .sort();
 }
 
-/** The menus the bot sets at startup (see syncProfile), each with a label that names no id. */
 export interface ExpectedMenu {
   label: string;
   scope: CommandScope;
@@ -210,7 +184,6 @@ export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
     { label: 'private chats', scope: { type: 'all_private_chats' }, commands: memberCommands },
     { label: 'team chat', scope: { type: 'chat', chat_id: teamChat }, commands: groupCommands },
     { label: 'team chat administrators', scope: { type: 'chat_administrators', chat_id: teamChat }, commands: groupAdminCommands },
-    // The same per-person menus syncProfile writes; a private chat id is its user's id.
     ...personal.map((menu): ExpectedMenu => ({
       label: `${menu.role} ${(seen[menu.role] += 1)} of ${count(menu.role)}`,
       scope: { type: 'chat', chat_id: menu.chatId },
@@ -219,7 +192,6 @@ export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
   ];
 }
 
-/** Runs one check; any thrown error becomes a FAIL line with a redacted message. */
 async function guard(
   name: string,
   secrets: readonly string[],
@@ -248,7 +220,6 @@ export async function checkMenus(api: SmokeApi, routing: RoutingConfig, secrets:
   return results;
 }
 
-/** Every check, in the order they print. Never throws and never writes anywhere. */
 export async function runSmoke(deps: SmokeDeps): Promise<CheckResult[]> {
   const { api, routing, secrets } = deps;
   const results: CheckResult[] = [];
@@ -326,7 +297,6 @@ async function main(): Promise<void> {
   if (failed > 0) process.exitCode = 1;
 }
 
-// Runs only as the entry point, never when a test imports this module.
 if (typeof module !== 'undefined' && typeof require !== 'undefined' && require.main === module) {
   main().catch((error: unknown) => {
     // Config errors name paths and rules only, never values.

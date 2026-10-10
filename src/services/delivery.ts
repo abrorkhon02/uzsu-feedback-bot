@@ -13,10 +13,8 @@ import type { Board } from './board';
 import type { Settings } from './settings';
 import { renderCard } from './card';
 
-/** A case's updates are pushed to its named submitter once it had no new one for this long. */
 export const PUSH_DELAY_MS = 60 * 1000;
 
-/** When pushes go out: the debounce delay, and how a timer is set (tests capture the jobs). */
 export interface PushTiming {
   delayMs: number;
   schedule: (job: () => void, ms: number) => void;
@@ -29,7 +27,6 @@ const defaultPushTiming: PushTiming = {
   },
 };
 
-/** Callback data actions on a reviewer card: r:<action>:<caseId>. */
 export const REVIEWER_ACTIONS = {
   seen: 'SEEN',
   prog: 'IN_PROGRESS',
@@ -55,17 +52,12 @@ const BUTTON_FOR_TARGET: Record<ReviewerTargetStatus, string> = {
 };
 
 export interface BatchResult {
-  /** Cases released to their reviewers. */
   cards: number;
-  /** Card copies delivered on retry (for example a reviewer's DM). */
   copies: number;
-  /** Notices to card copies delivered on retry. */
   notices: number;
   additions: number;
   withdrawals: number;
-  /** Status changes and public replies pushed to named submitters (several may share one message). */
   pushes: number;
-  /** Card copies brought up to date on retry, after a refused edit. */
   refreshes: number;
   failures: number;
 }
@@ -74,44 +66,24 @@ function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
 }
 
-/**
- * The card message is gone or can never be edited again, or the bot may no
- * longer write to the chat (403: blocked by the reviewer, or removed from the
- * group); retrying cannot help.
- */
+/** Retrying cannot help: the message is gone or frozen, or the bot may no longer write to the chat (403). */
 function isGone(error: unknown): boolean {
   if (!(error instanceof GrammyError)) return false;
   if (error.error_code === 403) return true;
   return error.error_code === 400 && /message to edit not found|message can't be edited/i.test(error.description);
 }
 
-/** Chats whose copy of a case does not show the current state yet. */
 export interface RefreshResult {
   failedChatIds: number[];
 }
 
-/** Told when a copy in `chatId` shows the current state of a case again. */
 export type CardRefreshedListener = (caseId: string, chatId: number) => void;
 
-/**
- * Everything the bot sends about a case: the card copies (the team card, or
- * one DM card per reviewer), notices replying to them, pushes to named
- * submitters, and the hourly batch that retries whatever failed.
- *
- * Card work for a case runs under one per-case lock and push dispatch under
- * another, so concurrent senders never deliver the same copy or push twice.
- */
+// Card work and push dispatch each run under a per-case lock, so concurrent senders never deliver
+// the same copy or push twice.
 export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
-  /**
-   * Per chat (the team chat, or a reviewer's private chat), the cases with
-   * card copies or notices held by /takeanap there, in the order the first
-   * item of each was held, so /wakeup posts them in that order. The order is
-   * kept in memory only: after a restart the held items post by submission
-   * date. The held items themselves are pending copies and notices in the
-   * database, so they survive a restart.
-   */
   private held = new Map<number, string[]>();
 
   constructor(
@@ -125,17 +97,13 @@ export class Delivery {
     private readonly pushTiming: PushTiming = defaultPushTiming,
   ) {}
 
-  /** Per case, the due time of the armed push timer. */
   private readonly pushArmed = new Map<string, number>();
-  /** Push dispatches started by a timer and not yet finished. */
   private readonly pushRuns = new Set<Promise<void>>();
 
-  /** The open-cases board follows every change to a team case. */
   private async boardChanged(routeKey: string | null): Promise<void> {
     if (routeKey === TEAM_ROUTE) await this.board?.update();
   }
 
-  /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
   onCardRefreshed(listener: CardRefreshedListener): void {
     this.refreshedListeners.push(listener);
   }
@@ -153,10 +121,6 @@ export class Delivery {
     return renderCard(record, events, this.routing, Number(berlinDate(this.clock()).slice(0, 4)));
   }
 
-  /**
-   * Only the actions valid for the current status: forward moves while the
-   * case is open, and on a closed case Reply and Note only.
-   */
   cardKeyboard(record: CaseRecord): InlineKeyboard {
     const keyboard = new InlineKeyboard();
     const targets = availableReviewerTargets(record.status);
@@ -169,7 +133,6 @@ export class Delivery {
     return keyboard;
   }
 
-  /** Where copies of a released case belong under the current config. */
   private desiredCopies(record: CaseRecord): Omit<NewCardCopy, 'id'>[] {
     if (record.routeKey === TEAM_ROUTE) {
       return [{ kind: 'TEAM_CARD', chatId: this.routing.team.chatId, threadId: this.routing.team.topicId }];
@@ -181,11 +144,6 @@ export class Delivery {
     return `${copy.kind}:${copy.chatId}:${copy.threadId ?? ''}`;
   }
 
-  /**
-   * Brings a released case's copies in line with the config: a copy whose
-   * chat, topic or reviewer is no longer configured gets no further updates
-   * (its row is removed), and a newly configured place gets a pending copy.
-   */
   private async reconcile(record: CaseRecord): Promise<CardCopy[]> {
     const existing = await this.cases.store.listCards(record.id);
     const desired = this.desiredCopies(record);
@@ -224,7 +182,6 @@ export class Delivery {
         );
   }
 
-  /** The text of a notice about `event`, sent as a reply to a card copy. */
   private noticeText(record: CaseRecord, event: CaseEventRecord): string | null {
     const name = event.actorName ?? reviewer.fallbackName;
     switch (event.kind) {
@@ -241,21 +198,12 @@ export class Delivery {
     }
   }
 
-  /**
-   * Notices for every detail the submitter added. A copy delivered late or
-   * reposted receives these, so every copy is complete.
-   */
   private additionNotices(copy: CardCopy, events: CaseEventRecord[]): NewCardNotice[] {
     return events
       .filter((e) => e.kind === 'SUBMITTER_ADDITION' && e.text)
       .map((e) => ({ id: newId(), cardId: copy.id, eventId: e.id }));
   }
 
-  /**
-   * Sends a pending copy's card. Delivery and the notices for the details
-   * added before are recorded in one transaction. Throws when Telegram
-   * refuses; returns null when the copy was delivered meanwhile.
-   */
   private async sendPendingCopy(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<CardCopy | null> {
     const sent = await this.sendCard(record, events, copy.chatId, copy.threadId);
     const live: CardCopy = { ...copy, messageId: sent.message_id, deliveryPending: false };
@@ -263,11 +211,6 @@ export class Delivery {
     return delivered ? live : null;
   }
 
-  /**
-   * Sends a delivered copy's pending notices in event order. Each is cleared
-   * only after Telegram accepted it; on a failure the rest wait for the
-   * hourly batch, which keeps them in order. Returns the number sent.
-   */
   private async drainNotices(
     record: CaseRecord,
     copy: CardCopy,
@@ -290,11 +233,6 @@ export class Delivery {
     return { sent, failed: false };
   }
 
-  /**
-   * Sends every pending copy and every pending notice of the given copies.
-   * Failures stay pending for the hourly batch, and `failed` reports that
-   * one happened. Must run under the case's card lock.
-   */
   private async settleCopies(
     record: CaseRecord,
     copies: CardCopy[],
@@ -304,8 +242,6 @@ export class Delivery {
     for (const original of copies) {
       let copy = original;
       if (await this.isNapping(copy.chatId)) {
-        // /takeanap holds this chat's copy and its notices where they are;
-        // copies in other chats go on.
         if (copy.deliveryPending || (await this.cases.store.listPendingNotices(copy.id)).length > 0) {
           this.hold(copy.chatId, record.id);
         }
@@ -330,7 +266,6 @@ export class Delivery {
     return result;
   }
 
-  /** Whether /takeanap holds new copies and notices in this chat. */
   private async isNapping(chatId: number): Promise<boolean> {
     return (await this.settings?.isPaused(chatId)) ?? false;
   }
@@ -344,16 +279,11 @@ export class Delivery {
   private withCards<T>(caseId: string, work: (record: CaseRecord) => Promise<T>, idle: T): Promise<T> {
     return this.lock.run(`cards:${caseId}`, async () => {
       const record = await this.cases.findById(caseId);
-      // A case reaches reviewers only once released (normally at creation).
       if (!record || record.deliveryPending) return idle;
       return work(record);
     });
   }
 
-  /**
-   * Releases a pending case to its reviewers and sends its copies. Returns
-   * true when this call released it.
-   */
   async release(record: CaseRecord): Promise<boolean> {
     const copies = this.desiredCopies(record).map((c) => ({ ...c, id: newId() }));
     const released = await this.cases.store.releaseCase(record.id, copies);
@@ -362,16 +292,7 @@ export class Delivery {
     return released;
   }
 
-  /**
-   * Edits the given delivered copies to the current state. A copy's
-   * refresh flag is cleared once Telegram accepts the edit (or the card is
-   * already current, or its message is gone for good); otherwise it stays
-   * set for the hourly batch. While the team chat naps, team card edits
-   * wait too: the flag stays set and /wakeup or the batch applies them.
-   * Private-chat card edits never wait: they make no sound. Must run
-   * under the case's card lock. Returns the chats whose copy is still
-   * behind, and how many copies were edited.
-   */
+  /** Team card edits wait while the team chat naps; private-chat edits never wait, since they make no sound. */
   private async editCopies(
     record: CaseRecord,
     copies: CardCopy[],
@@ -406,12 +327,6 @@ export class Delivery {
     return { failedChatIds, edited };
   }
 
-  /**
-   * Sends the pending copies and pending notices of a released case, and
-   * retries the edit of copies whose refresh was refused. With `chatId`,
-   * only the copy in that chat is touched. Returns how many of each were
-   * sent, and whether a send failed.
-   */
   syncCards(
     caseId: string,
     options: { chatId?: number } = {},
@@ -430,12 +345,6 @@ export class Delivery {
     );
   }
 
-  /**
-   * Shows the current state on every copy, sending anything pending too.
-   * Every delivered copy is first marked as behind, so a refused edit is
-   * retried by the hourly batch. For a team case the open-cases board
-   * follows. Returns the chats whose copy is still behind.
-   */
   async refreshCards(caseId: string): Promise<RefreshResult> {
     let routeKey: string | null = null;
     const result = await this.withCards(
@@ -455,12 +364,6 @@ export class Delivery {
     return result;
   }
 
-  /**
-   * Queues a notice about a released event for every delivered copy, except
-   * copies in `excludeChatId` (the chat the acting reviewer already sees),
-   * then sends what is pending. A copy still pending receives the details
-   * added before once its card is delivered.
-   */
   postEvent(caseId: string, eventId: string, options: { excludeChatId?: number } = {}): Promise<void> {
     return this.withCards(
       caseId,
@@ -482,13 +385,8 @@ export class Delivery {
   }
 
   /**
-   * Reposts the card for /case at the given place, which must hold one of
-   * the case's copies, followed by every released detail the submitter
-   * added, through the same pending-notice path as a late delivery. Once
-   * the new message is recorded on the copy, the copy's previous card
-   * message is deleted (best effort), so the chat keeps one card per case.
-   * If that delete fails, the old message stays; its buttons are refused,
-   * since a press counts only on the recorded message.
+   * When the old card message cannot be deleted it stays, and its buttons are
+   * refused: a press counts only on the recorded message.
    */
   repostCard(caseId: string, place: { chatId: number; threadId: number | null }): Promise<boolean> {
     return this.withCards(
@@ -519,7 +417,6 @@ export class Delivery {
     );
   }
 
-  /** Deletes a message; a refusal (no right, or past 48 hours) leaves it. */
   private async deleteQuietly(chatId: number, messageId: number): Promise<void> {
     try {
       await this.api.deleteMessage(chatId, messageId);
@@ -528,12 +425,6 @@ export class Delivery {
     }
   }
 
-  /**
-   * A read-only view of a released team case for a manager's private chat:
-   * the card text as it reads now, and where its live card is in the team
-   * topic (null when it has no live message yet, for example while the
-   * team chat naps or the delivery waits for a retry). Writes nothing.
-   */
   async teamCardView(caseId: string): Promise<{ text: string; live: { chatId: number; threadId: number | null; messageId: number } | null } | null> {
     const record = await this.cases.findById(caseId);
     if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
@@ -548,7 +439,6 @@ export class Delivery {
     return { text: this.renderCardText(record, events), live };
   }
 
-  /** Best-effort removal of every copy, used by the retention job. */
   async deleteCards(record: CaseRecord): Promise<void> {
     for (const copy of await this.cases.store.listCards(record.id)) {
       if (copy.messageId === null) continue;
@@ -560,7 +450,7 @@ export class Delivery {
     }
   }
 
-  /** Logs how many reviewer DM copies and notices are failing; counts only, never ids. */
+  /** Counts only, never ids. */
   async reportPendingDms(): Promise<void> {
     const { cards, notices, reviewers } = await this.cases.store.countPendingDms();
     this.logger.info(
@@ -569,18 +459,10 @@ export class Delivery {
     );
   }
 
-  /**
-   * Arms the debounce for a case after a pushable event was saved (a status
-   * change or a public reply): the pushes are sent together once the case
-   * has had no new pushable event for the push delay. The timer is only an
-   * optimisation; pending pushes are rows, and startup and the hourly batch
-   * send whatever is due.
-   */
   queuePush(caseId: string): void {
     this.armPush(caseId, this.clock().getTime() + this.pushTiming.delayMs);
   }
 
-  /** Runs the push dispatch of `caseId` at `dueAt`, unless a timer for that time or later is already armed. */
   private armPush(caseId: string, dueAt: number): void {
     if ((this.pushArmed.get(caseId) ?? 0) >= dueAt) return;
     this.pushArmed.set(caseId, dueAt);
@@ -595,31 +477,13 @@ export class Delivery {
     }, delay);
   }
 
-  /** Resolves once every push dispatch started by a debounce timer has finished. */
   async pushesSettled(): Promise<void> {
     while (this.pushRuns.size > 0) await Promise.all([...this.pushRuns]);
   }
 
   /**
-   * Sends the pending pushes of a case to its named submitter, once they
-   * are due: when the newest pending pushable event is at least the push
-   * delay old. Until then nothing is sent and a timer is armed for the due
-   * time. Anonymous submitters are never pushed to.
-   *
-   * One pending event is sent in its own wording (push.statusChanged,
-   * push.publicReply). Two or more are combined into one message listing
-   * each in history order, split into several messages, in order, only
-   * when Telegram's length limit requires it; no event is dropped. A
-   * pending status is left out (cleared, not sent) only when a later status
-   * change or the withdrawal outside this batch already superseded it, so
-   * the member never receives an outdated status on its own.
-   *
-   * All dispatch for one case runs under a per-case lock and re-reads the
-   * pending pushes inside it, so a timer and a batch never send the same
-   * event twice. Each message's events are cleared once Telegram accepts
-   * it; on a failure the rest wait for the next batch, which keeps them in
-   * order; a 403 (the bot was blocked) clears them instead.
-   * Returns the number of events pushed.
+   * Anonymous submitters are never pushed to. The pending pushes are re-read
+   * under the lock, so a timer and a batch never send one twice.
    */
   dispatchPushes(caseId: string): Promise<number> {
     return this.lock.run(`push:${caseId}`, async () => {
@@ -679,11 +543,6 @@ export class Delivery {
     });
   }
 
-  /**
-   * Sends the pushes of every case that has pending ones and is due (used
-   * at startup and by the hourly batch); arms a timer for the rest.
-   * Returns the number of events pushed.
-   */
   async dispatchDuePushes(): Promise<{ pushes: number; failures: number }> {
     const result = { pushes: 0, failures: 0 };
     const caseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
@@ -698,7 +557,6 @@ export class Delivery {
     return result;
   }
 
-  /** A pushable event in its own wording, or null for an event that is never pushed. */
   private pushText(record: CaseRecord, event: CaseEventRecord): string | null {
     if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
       return push.statusChanged(record.reference, event.toStatus, event.text);
@@ -707,7 +565,6 @@ export class Delivery {
     return null;
   }
 
-  /** The messages for a case's due pushes: one event in its own wording, several combined. */
   private pushMessages(record: CaseRecord, items: CaseEventRecord[]): { text: string; events: CaseEventRecord[] }[] {
     if (items.length === 1) return [{ text: this.pushText(record, items[0]!)!, events: items }];
     const messages: { text: string; events: CaseEventRecord[] }[] = [];
@@ -730,10 +587,6 @@ export class Delivery {
     return messages;
   }
 
-  /**
-   * Immediate release of a new case, named or anonymous. Failed copies are
-   * retried by the hourly batch.
-   */
   async deliverCase(record: CaseRecord): Promise<void> {
     try {
       await this.release(record);
@@ -742,14 +595,10 @@ export class Delivery {
     }
   }
 
-  /**
-   * Immediate delivery of a submitter action (an added detail or the
-   * withdrawal), named or anonymous. Failures are retried by the batch.
-   */
   async deliverSubmitterEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     try {
       const fresh = await this.cases.findById(record.id);
-      if (!fresh || fresh.deliveryPending) return; // The batch releases the case first.
+      if (!fresh || fresh.deliveryPending) return;
       await this.deliverEvent(fresh, event);
       await this.cases.store.markEventDelivered(event.id);
     } catch (error) {
@@ -757,14 +606,8 @@ export class Delivery {
     }
   }
 
-  /**
-   * Fans a submitter event out to the card copies as pending notices. Once
-   * this returns, every copy's notice is durable, so the event itself can be
-   * marked delivered; sending is retried per copy.
-   */
   private async deliverEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     if (event.kind === 'SUBMITTER_ADDITION' && event.text) {
-      // The card's last action changes too.
       await this.refreshCards(record.id);
       await this.postEvent(record.id, event.id);
     } else if (event.kind === 'WITHDRAWN') {
@@ -773,13 +616,6 @@ export class Delivery {
     }
   }
 
-  /**
-   * Cases in the order their held or failed items should post: first the
-   * order in which /takeanap held them in `chatId` (the team chat when
-   * omitted), then by submission date and reference. With `onlyChat`, only
-   * the cases whose route has a copy in `chatId`: team-route cases for the
-   * team chat, confidential cases sent to that reviewer otherwise.
-   */
   private async postingOrder(
     caseIds: string[],
     options: { chatId?: number; onlyChat?: boolean } = {},
@@ -808,10 +644,6 @@ export class Delivery {
       .map((k) => k.id);
   }
 
-  /**
-   * Forgets held cases whose items have all been posted. Only ids held
-   * before the lookup are candidates: a case held while it runs stays.
-   */
   private async pruneHeld(): Promise<void> {
     if (this.held.size === 0) return;
     const checked = new Map([...this.held].map(([chatId, ids]) => [chatId, new Set(ids)]));
@@ -824,14 +656,6 @@ export class Delivery {
     }
   }
 
-  /**
-   * Posts what /takeanap held in one chat, in order, after /wakeup there:
-   * the copies in that chat only (the team card for the team chat, the
-   * reviewer's own copy for a private chat). Copies in other chats are
-   * neither sent nor counted here. Stops at the first failure, so a later
-   * case never overtakes an earlier one; the rest wait for the batch.
-   * Returns how many cards and notices went out.
-   */
   async postHeld(chatId: number): Promise<{ cards: number; notices: number }> {
     const result = { cards: 0, notices: 0 };
     const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), {
@@ -854,13 +678,6 @@ export class Delivery {
     return result;
   }
 
-  /**
-   * Hourly retry of deliveries that failed when they were first attempted:
-   * cases not yet released, submitter actions not yet fanned out, card
-   * copies and notices not yet accepted by Telegram, and pushes to named
-   * submitters. Everything is delivered immediately in the normal flow; the
-   * batch never holds anything back.
-   */
   async runBatch(): Promise<BatchResult> {
     const result: BatchResult = {
       cards: 0,
@@ -890,7 +707,6 @@ export class Delivery {
           if (await this.release(record)) result.cards += 1;
           record = { ...record, deliveryPending: false };
         }
-        // In seq order, as listPendingEvents returns them.
         for (const event of eventsByCase.get(caseId) ?? []) {
           await this.deliverEvent(record, event);
           await this.cases.store.markEventDelivered(event.id);
@@ -903,8 +719,6 @@ export class Delivery {
       }
     }
 
-    // Copies, notices and card edits that failed earlier, such as DMs to a
-    // reviewer who had not yet started the bot.
     for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
       try {
         const sent = await this.syncCards(caseId);
@@ -918,12 +732,8 @@ export class Delivery {
     }
 
     await this.pruneHeld();
-    // A board update that was refused, or held while napping. Otherwise the
-    // stored board is edited when its text changed since it was last shown
-    // (a closed case left the 30-day window, an age moved on); nothing is posted.
     if (this.board) await this.board.update({ existingOnly: !this.board.isPending });
 
-    // Pushes that are due: the debounce passed, or an earlier send failed.
     const pushed = await this.dispatchDuePushes();
     result.pushes += pushed.pushes;
     result.failures += pushed.failures;

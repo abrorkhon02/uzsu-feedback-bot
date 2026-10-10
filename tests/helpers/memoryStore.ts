@@ -8,7 +8,7 @@ import type {
   CaseStatus,
   IsoDate,
 } from '../../src/domain/types';
-import { isOpen } from '../../src/domain/status';
+import { CLOSED_STATUSES, isOpen } from '../../src/domain/status';
 import {
   ReferenceTakenError,
   type CaseStore,
@@ -17,7 +17,6 @@ import {
   type NewEventData,
 } from '../../src/store/types';
 
-const CLOSED: CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
 type Row = CaseRecord & { eventSeq: number; accessKeyHash: string };
 
@@ -318,7 +317,7 @@ export class MemoryCaseStore implements CaseStore {
   }
 
   private closedOn(routeKey: string): Row[] {
-    return [...this.cases.values()].filter((c) => c.routeKey === routeKey && !c.deliveryPending && CLOSED.includes(c.status));
+    return [...this.cases.values()].filter((c) => c.routeKey === routeKey && !c.deliveryPending && CLOSED_STATUSES.includes(c.status));
   }
 
   listClosedSince(routeKey: string, since: IsoDate): Promise<CaseRecord[]> {
@@ -387,7 +386,7 @@ export class MemoryCaseStore implements CaseStore {
 
   private closedRows(cutoff: IsoDate): Row[] {
     return [...this.cases.values()].filter(
-      (row) => CLOSED.includes(row.status) && row.closedOn !== null && row.closedOn <= cutoff,
+      (row) => CLOSED_STATUSES.includes(row.status) && row.closedOn !== null && row.closedOn <= cutoff,
     );
   }
 

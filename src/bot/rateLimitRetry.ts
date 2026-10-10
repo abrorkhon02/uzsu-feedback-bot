@@ -1,9 +1,7 @@
 import type { Transformer } from 'grammy';
 import type { Sleep } from '../text';
 
-/** Retries of one call refused with 429 before the error is passed on. */
 export const MAX_RETRY_ATTEMPTS = 3;
-/** A 429 asking to wait longer than this is passed on at once. */
 export const MAX_RETRY_DELAY_SECONDS = 30;
 
 interface RateLimitOptions {
@@ -12,13 +10,7 @@ interface RateLimitOptions {
   sleep: Sleep;
 }
 
-/**
- * Waits out Telegram's flood control (429 with `retry_after`) and repeats the
- * call, the same contract as grammY's auto-retry plugin: at most
- * `maxRetryAttempts` repeats, and none when the requested wait exceeds
- * `maxDelaySeconds`. Every other result is passed on unchanged, so a long
- * /wakeup posts in order instead of skipping a refused message.
- */
+// The contract of grammY's auto-retry plugin, so a long /wakeup keeps its order instead of skipping a refused message.
 export function rateLimitRetry(options: RateLimitOptions): Transformer {
   return async (prev, method, payload, signal) => {
     let result = await prev(method, payload, signal);

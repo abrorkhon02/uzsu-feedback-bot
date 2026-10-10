@@ -1,7 +1,6 @@
-/** Upper bound for one outgoing message, below Telegram's 4096 limit. */
 export const MESSAGE_CHUNK = 4000;
 
-/** Telegram's limit for one message, counted after HTML parsing. */
+/** Telegram counts this limit after HTML parsing. */
 export const TELEGRAM_MAX_TEXT = 4096;
 
 /** Escapes text for Telegram's HTML parse mode. Every user-supplied value goes through this. */
@@ -9,27 +8,18 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Bold, already-safe HTML. */
 export const bold = (html: string) => `<b>${html}</b>`;
-/** Monospace, tap-to-copy; escapes its argument. */
 export const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
 
-/** A quoted block; escapes its argument. */
 export const quote = (text: string) => `<blockquote>${escapeHtml(text)}</blockquote>`;
 
-/**
- * Where the bot's username comes from, for the case deep links. Set once by
- * createApp from the bot's own getMe answer (botInfo); before that, or
- * without it, references are shown as plain text.
- */
 let botUsername: () => string | undefined = () => undefined;
 
 export function setBotUsername(source: () => string | undefined): void {
   botUsername = source;
 }
 
-/** The deep link that opens a case in the bot: https://t.me/<bot>?start=case_<REF>. */
-export function caseDeepLink(reference: string): string | null {
+function caseDeepLink(reference: string): string | null {
   let username: string | undefined;
   try {
     username = botUsername();
@@ -48,12 +38,6 @@ export function caseLink(reference: string): string {
   return url ? `<a href="${escapeHtml(url)}">${escapeHtml(reference)}</a>` : escapeHtml(reference);
 }
 
-/**
- * Packs whole blocks into messages of at most `max` characters as Telegram
- * counts them (tags not counted), joined by
- * `separator`, so a block (a blockquote with its heading) is never cut
- * across two messages. A single block longer than `max` is split by lines.
- */
 export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\n'): string[] {
   const parts: string[] = [];
   let current: string | null = null;
@@ -75,12 +59,11 @@ export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\
   return parts.length > 0 ? parts : [''];
 }
 
-/** Length of HTML as Telegram counts it: tags removed, entities as one character. */
+/** Telegram counts text with tags removed and each entity as one character. */
 export function visibleLength(html: string): number {
   return html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#\d+);/g, '_').length;
 }
 
-/** Cuts escaped HTML text to at most `max` characters without splitting an entity. */
 function safeCut(text: string, max: number): number {
   const amp = text.lastIndexOf('&', max - 1);
   if (amp >= 0 && amp > max - 8) {
@@ -90,11 +73,6 @@ function safeCut(text: string, max: number): number {
   return max;
 }
 
-/**
- * Splits text into messages of at most `max` characters, breaking at line
- * ends where possible and inside a line only when the line itself is longer.
- * A break inside a line never splits an HTML entity; tags never span lines.
- */
 export function splitMessage(text: string, max = MESSAGE_CHUNK): string[] {
   const parts: string[] = [];
   let current = '';
@@ -124,11 +102,6 @@ export function splitMessage(text: string, max = MESSAGE_CHUNK): string[] {
 export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Runs `fn` up to `delaysMs.length + 1` times, waiting the given delay
- * before each retry. `onFailure` sees every failed attempt; the last error
- * is rethrown.
- */
 export async function withRetry<T>(
   fn: () => Promise<T>,
   options: { delaysMs: number[]; sleep: Sleep; onFailure: (error: unknown, attempt: number) => void },

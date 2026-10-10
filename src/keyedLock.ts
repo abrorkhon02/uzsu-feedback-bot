@@ -1,8 +1,4 @@
-/**
- * Serialises async work per key inside this process: work for one key runs
- * strictly one after another, work for different keys runs freely. The bot
- * runs as a single instance, so an in-process lock is enough.
- */
+// An in-process lock is enough: the bot runs as a single instance.
 export class KeyedLock {
   private readonly tails = new Map<string, Promise<unknown>>();
 
@@ -17,7 +13,6 @@ export class KeyedLock {
     return result;
   }
 
-  /** Keys with work queued or running. Exposed for tests. */
   get size(): number {
     return this.tails.size;
   }

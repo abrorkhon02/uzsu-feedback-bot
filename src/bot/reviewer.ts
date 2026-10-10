@@ -11,17 +11,14 @@ import type { Message } from 'grammy/types';
 import type { BotContext } from './context';
 import { reviewerName } from './names';
 
-export const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
-/** Short hints in a reviewer chat are deleted after this long. */
-export const HINT_TTL_MS = 30 * 1000;
-/** The note that an answer was saved (or was a repeat) is deleted after this long. */
-export const CONFIRM_TTL_MS = 10 * 1000;
+const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
+const HINT_TTL_MS = 30 * 1000;
+const CONFIRM_TTL_MS = 10 * 1000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID})$`);
 
 type TextAction = 'impl' | 'decl' | 'reply' | 'note';
 
-/** The prompt text of each text action, as copy.ts writes it. */
 const PROMPT_TEXT: Record<TextAction, (reference: string) => string> = {
   impl: reviewer.promptResult,
   decl: reviewer.promptReason,
@@ -29,7 +26,6 @@ const PROMPT_TEXT: Record<TextAction, (reference: string) => string> = {
   note: reviewer.promptNote,
 };
 
-/** HTML as the reader sees it, which is the `text` Telegram hands back for a sent message. */
 function htmlToPlain(html: string): string {
   return html
     .replace(/<[^>]*>/g, '')
@@ -44,12 +40,6 @@ const REFERENCE_SLOT = 'REFERENCESLOT';
 const NAME_SLOT = 'NAMESLOT';
 const REFERENCE_GROUP = `(${REFERENCE_PATTERN.source.replace(/^\^|\$$/g, '')})`;
 
-/**
- * Matchers for the prompt texts the bot writes, built from the same copy
- * functions so they follow any change of wording: the private-chat form
- * (capitalized), and the topic form (a mention of the presser, then the
- * prompt). Each captures the case reference.
- */
 const PROMPT_MATCHERS: { action: TextAction; dm: RegExp; topic: RegExp }[] = (
   Object.keys(PROMPT_TEXT) as TextAction[]
 ).map((action) => {
@@ -63,10 +53,6 @@ const PROMPT_MATCHERS: { action: TextAction; dm: RegExp; topic: RegExp }[] = (
   return { action, dm: new RegExp(`^${dm}$`), topic: new RegExp(`^${topic}$`) };
 });
 
-/**
- * Matchers for the reference prompt of a bare /case, built from the same
- * copy: the private-chat text, and the topic form (a mention, then the prompt).
- */
 const CASE_PROMPT_MATCHERS = {
   dm: new RegExp(`^${escapeRegExp(htmlToPlain(reviewer.casePromptDm))}$`),
   topic: new RegExp(
@@ -74,12 +60,7 @@ const CASE_PROMPT_MATCHERS = {
   ),
 };
 
-/**
- * The user a topic prompt addresses, from the mention at its start:
- * Telegram turns the bot's tg://user?id= link into a text_mention entity
- * carrying the user; a text_link to tg://user?id= is read too. Null when
- * neither is there.
- */
+// Telegram turns the bot's tg://user?id= link into a text_mention entity; a text_link is read too.
 function mentionedUser(message: Message): number | null {
   for (const entity of message.entities ?? []) {
     if (entity.offset !== 0) continue;
@@ -92,23 +73,16 @@ function mentionedUser(message: Message): number | null {
   return null;
 }
 
-/**
- * A forced-reply prompt awaiting text: a text action on a case, or the
- * reference for a bare /case (no case yet).
- */
 type PendingPrompt = PromptPlace & ({ action: TextAction; caseId: string } | { action: 'case'; caseId: null });
 type TextPrompt = PendingPrompt & { action: TextAction; caseId: string };
 
 interface PromptPlace {
-  /** Where the prompt was sent: the reviewer's private chat, or the team chat for a team card. */
   chatId: number;
   messageId: number;
-  /** The reviewer who pressed the button; in the team topic only they may answer. */
   actorId: number;
   expiresAt: number;
 }
 
-/** Runs `job` once after `ms`; the default does not keep the process alive. */
 export type Schedule = (job: () => void, ms: number) => void;
 export const realSchedule: Schedule = (job, ms) => {
   setTimeout(job, ms).unref();
@@ -122,24 +96,18 @@ export interface ReviewerDeps {
   api: Api;
   now?: () => number;
   schedule?: Schedule;
-  /** /case <args> in the team topic (team.ts topicCaseLookup). */
   topicCase: (args: string) => Promise<void>;
 }
 
 export interface ReviewerFlow {
   composer: Composer<BotContext>;
-  /** Deletes the bot's prompts that expired unanswered. Returns how many. */
   purgePrompts: () => Promise<number>;
-  /** A bare /case from a manager in the topic: posts the reference prompt there. */
   askCaseReference: (ctx: BotContext) => Promise<void>;
 }
 
-/** A saved prompt and answer kept until the card they belong to shows the change. */
 interface DeferredCleanup {
   caseId: string;
-  /** The chat of the card copy that has to be brought up to date. */
   cardChatId: number;
-  /** The chat holding the prompt and the answer. */
   chatId: number;
   messageIds: number[];
 }
@@ -158,57 +126,11 @@ function failureText(reason: ReviewerFailure): string {
   }
 }
 
-/**
- * Reviewer flow. Authorization is by allowlist and by place:
- * - a team-route case (IDEA, FEEDBACK): buttons only in the team topic, by
- *   a user in `managers`; /case in the topic reposts the card there
- *   (team.ts), and /case in a manager's private chat shows the card there
- *   read-only, with a link to the live card in the topic;
- * - a sensitive or global case: buttons and /case only in the acting
- *   reviewer's own private chat with the bot, by a user in
- *   `sensitiveReviewers` or `globalReviewers`.
- * A button counts only on the card message recorded for the copy: a press
- * on an older card message (one /case replaced but could not delete) is
- * refused without acting.
- *
- * Text actions (Implemented, Declined, Reply, Note) ask for the text by
- * forced reply, where the card is:
- * - a team card: the prompt is posted in the team topic, as a reply to the
- *   card, silent, with a text mention of the manager who pressed the button
- *   and a selective force reply, so only that manager gets the reply box.
- *   The answer counts only in the team chat, in the topic, as a reply to
- *   that prompt, from the same manager while still in `managers`. Text from
- *   anyone else replying to the prompt is deleted and ignored;
- * - a sensitive or global card: the prompt goes to the reviewer's private
- *   chat, nothing reaches the team chat, and the answer counts only there,
- *   from a reviewer still allowed to act on the case. A reviewer who never
- *   started the bot gets an alert on the button.
- * Status buttons answer with a toast.
- *
- * The chats stay clean: a prompt and the answer are deleted once the answer
- * is saved and the card shows it, and a short silent note in the same chat
- * (the topic thread for a team prompt) confirms it for CONFIRM_TTL_MS. An
- * expired prompt is deleted, and short hints delete themselves after
- * HINT_TTL_MS. A hint for a manager who answered in the topic goes to their
- * private chat, or, when that fails, to the topic as a self-deleting
- * message. If Telegram refuses the card edit, the prompt and the answer
- * stay until the hourly batch brings the card up to date.
- *
- * A bare /case asks for the reference the same way (in the topic for a
- * manager, in the private chat for a reviewer); the answer runs /case.
- *
- * Prompts survive a restart without storage: an answer to a bot message
- * that is not a prompt in memory has its prompt rebuilt from that message
- * (recoverPrompt), and is then authorized exactly as before. A repeated
- * public reply or note (same text, same reviewer, within two minutes) is
- * refused by the case service and answered with "Already saved.".
- */
-/**
- * A link to a message in a forum topic of a supergroup:
- * https://t.me/c/<chat id without -100>/<topic id>/<message id>. Without a
- * topic the topic part is left out.
- */
-export function topicMessageLink(place: { chatId: number; threadId: number | null; messageId: number }): string {
+// Authorization is by allowlist and by place: a team case is acted on only in the team topic by
+// a user in `managers`; a sensitive or global case only in the acting reviewer's own private chat
+// by a user allowed on its route. A button counts only on the card message recorded for the copy,
+// and a team prompt is answered only by the manager who pressed the button.
+function topicMessageLink(place: { chatId: number; threadId: number | null; messageId: number }): string {
   const internal = String(place.chatId).replace(/^-100/, '');
   return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
 }
@@ -219,18 +141,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
 
-  // Forced-reply prompts awaiting text, keyed by "<chatId>:<messageId>".
-  // Held in memory; after a restart a prompt is recovered from the message
-  // the answer replies to (see recoverPrompt).
   const prompts = new Map<string, PendingPrompt>();
-  // Prompts already answered (or refused), with their expiry, so a second
-  // answer to the same prompt message is never recovered and saved again.
+  // Prompts already answered, so a second answer to the same prompt message is never recovered and saved again.
   const closed = new Map<string, number>();
-  // Prompts and answers whose card edit Telegram refused. They stay in the
-  // chat until the batch brings that card up to date (memory only).
   const deferred: DeferredCleanup[] = [];
 
-  /** Deletes a message, silently: the bot may lack the right or the 48-hour window. */
   async function quietDelete(chatId: number, messageId: number): Promise<void> {
     try {
       await api.deleteMessage(chatId, messageId);
@@ -261,7 +176,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return removed;
   }
 
-  /** A silent message that deletes itself after `ttl`. Throws when Telegram refuses it. */
   async function selfDeleting(chatId: number, text: string, ttl: number, threadId?: number): Promise<void> {
     const sent = await api.sendMessage(chatId, text, {
       disable_notification: true,
@@ -270,15 +184,10 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     schedule(() => void quietDelete(sent.chat.id, sent.message_id), ttl);
   }
 
-  /** A short silent reply in the current chat that deletes itself after HINT_TTL_MS. */
   async function hint(ctx: BotContext, text: string): Promise<void> {
     await selfDeleting(ctx.chat!.id, text, HINT_TTL_MS, ctx.msg?.is_topic_message ? ctx.msg.message_thread_id : undefined);
   }
 
-  /**
-   * A hint for a manager who wrote in the team chat: sent to their private
-   * chat, or, when that fails, as a 30-second hint in the topic.
-   */
   async function managerHint(ctx: BotContext, text: string): Promise<void> {
     try {
       await selfDeleting(ctx.from!.id, text, HINT_TTL_MS);
@@ -288,22 +197,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
   }
 
-  /** The prompt no longer accepts an answer. */
   function closePrompt(key: string, prompt: PendingPrompt): void {
     prompts.delete(key);
     closed.set(key, prompt.expiresAt);
   }
 
-  /**
-   * A prompt that is not in memory (the bot restarted since it was sent),
-   * rebuilt from the bot message the answer replies to: the text must be
-   * one of the bot's own prompt texts for this kind of chat, naming a case
-   * reference; in the topic the presser is the user mentioned at its start.
-   * It expires PROMPT_TTL_MS after the message date. Null when any of this
-   * does not hold, or the prompt was already answered; the caller then
-   * treats the reply as to an expired prompt. Authorization is checked
-   * afterwards exactly as for a prompt in memory.
-   */
+  /** Rebuilt from the bot's own message after a restart. It grants nothing: authorization is checked afterwards. */
   async function recoverPrompt(ctx: BotContext, replyTo: Message, form: 'dm' | 'topic'): Promise<PendingPrompt | null> {
     const key = `${ctx.chat!.id}:${replyTo.message_id}`;
     if (closed.has(key) || replyTo.from?.id !== ctx.me.id || !replyTo.text) return null;
@@ -326,11 +225,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return null;
   }
 
-  /**
-   * A short silent note in the chat of the answer (the topic thread for a
-   * team prompt) that deletes itself after CONFIRM_TTL_MS. A refusal is
-   * logged; the answer is saved either way.
-   */
   async function confirm(ctx: BotContext, text: string, topic: boolean): Promise<void> {
     try {
       await selfDeleting(ctx.chat!.id, text, CONFIRM_TTL_MS, topic ? routing.team.topicId : undefined);
@@ -339,19 +233,16 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
   }
 
-  /** Released to reviewers: not a case whose first delivery failed and awaits the retry. */
   function visible(record: CaseRecord | null): record is CaseRecord {
     return record !== null && !record.deliveryPending;
   }
 
-  /** A manager, in person, in the team topic. */
   function isManagerInTopic(ctx: BotContext): boolean {
     const from = ctx.from;
     if (!from || ctx.chat?.id !== routing.team.chatId || ctx.msg?.sender_chat) return false;
     return routing.managers.includes(from.id) && ctx.msg?.message_thread_id === routing.team.topicId;
   }
 
-  /** Whether the sender may act on the case's card from where this update came. */
   function isAuthorized(ctx: BotContext, record: CaseRecord): boolean {
     const chat = ctx.chat;
     const from = ctx.from;
@@ -364,12 +255,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return chat.type === 'private' && chat.id === from.id;
   }
 
-  /**
-   * Whether the sender may answer a prompt about the case. A team prompt is
-   * answered in the topic by the manager who pressed the button, while still
-   * a manager; any other prompt in the reviewer's own private chat, while
-   * still allowed to act.
-   */
   function mayAnswer(ctx: BotContext, record: CaseRecord, prompt: TextPrompt): boolean {
     const chat = ctx.chat;
     const from = ctx.from;
@@ -379,7 +264,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return chat.type === 'private' && chat.id === from.id;
   }
 
-  /** The chat of the card copy a reviewer acts on: the team chat, or their own private chat. */
   function cardChatOf(record: CaseRecord, from: number): number {
     return record.routeKey === TEAM_ROUTE ? routing.team.chatId : from;
   }
@@ -396,8 +280,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   ): Promise<{ ok: true; cardCurrent: boolean } | { ok: false; message: string }> {
     const result = await cases.reviewerSetStatus(record.id, target, actor(ctx), text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
-    // Every copy shows the new status; other reviewers' DM copies also get
-    // a short notice, since an edit alone does not notify them.
+    // An edit does not notify, so other reviewers' copies also get a notice.
     const cardChat = cardChatOf(record, ctx.from!.id);
     const refresh = await delivery.refreshCards(record.id);
     await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
@@ -405,7 +288,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     return { ok: true, cardCurrent: !refresh.failedChatIds.includes(cardChat) };
   }
 
-  /** Whether the pressed message is the card message recorded for the presser's copy. */
   async function isCurrentCard(ctx: BotContext, record: CaseRecord): Promise<boolean> {
     const pressed = ctx.callbackQuery?.message?.message_id;
     const cardChat = cardChatOf(record, ctx.from!.id);
@@ -458,9 +340,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     let sent;
     try {
       sent = inTopic
-        ? // A team card: the prompt goes under the card in the topic. The text
-          // mention and the selective force reply give the reply box to the
-          // presser alone.
+        ? // The text mention and the selective force reply give the reply box to the presser alone.
           await api.sendMessage(routing.team.chatId, reviewer.topicPrompt(ctx.from.id, reviewerName(ctx.from), promptText), {
             message_thread_id: routing.team.topicId,
             ...(ctx.msg ? { reply_parameters: { message_id: ctx.msg.message_id, allow_sending_without_reply: true } } : {}),
@@ -493,28 +373,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await ctx.answerCallbackQuery({ text: inTopic ? reviewer.promptInTopic : reviewer.promptSent });
   });
 
-  // The last read-only team card view sent to each manager's private chat,
-  // keyed by "<chatId>:<caseId>", so a repeated /case replaces it. Memory
-  // only: after a restart an older view stays.
   const caseViews = new Map<string, number>();
 
-  // /case UZ-XXXX in a private chat, answered there (the team topic is
-  // handled in team.ts; other groups are left). A sensitive or global case
-  // is reposted in the reviewer's own chat with its buttons, and the copy's
-  // previous card message is deleted. A team case is shown to a manager
-  // read-only (no buttons), with a link to the live card in the topic, or a
-  // note that it is not posted yet; nothing is sent to the team chat and no
-  // copy is recorded. Any other request from a reviewer gets the same
-  // answer, so it reveals nothing about the case. Anyone who reviews
-  // nothing gets the member flow.
-  // A bare /case (picked from the command menu) asks for the reference
-  // with a forced reply; the answer runs /case <answer> (see below).
+  // Any reference a reviewer may not see gets the same answer as an unknown one, so it reveals nothing.
   const reviewsAnything = (id: number) =>
     [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(id);
 
-  // /start case_<REF> (a case link in a message) from a reviewer: the same
-  // as /case <REF> in the private chat. A reviewer path wins over a member
-  // who is also the case's submitter; everyone else gets the member flow.
   composer.chatType('private').command('start', async (ctx, next) => {
     const link = /^case_(\S*)$/.exec(ctx.match.trim());
     if (!link || !reviewsAnything(ctx.from.id)) return next();
@@ -539,7 +403,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await caseInPrivate(ctx, ctx.match);
   });
 
-  /** /case <args> in a reviewer's private chat, answered there. */
   async function caseInPrivate(ctx: BotContext, args: string): Promise<void> {
     const from = ctx.from!.id;
     const chatId = ctx.chat!.id;
@@ -563,7 +426,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await ctx.reply(reviewer.caseNotHere);
   }
 
-  /** A bare /case from a manager in the topic: the reference prompt, under a mention of the manager. */
   async function askCaseReference(ctx: BotContext): Promise<void> {
     const from = ctx.from!;
     let sent;
@@ -588,13 +450,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     });
   }
 
-  /**
-   * The answer to a reference prompt, from the user it asked. A reference
-   * closes the prompt, deletes the prompt and the answer, and runs /case
-   * with it, so a confidential reference gets the same generic reply in the
-   * topic as a typed one. Anything else gets the usage, and the prompt stays
-   * answerable until it expires (the answer is deleted in the topic).
-   */
+  /** Runs /case with the answer, so a confidential reference gets the same generic reply as a typed one. */
   async function answerCasePrompt(ctx: BotContext, key: string, prompt: PendingPrompt, topic: boolean): Promise<void> {
     const msg = ctx.message!;
     const text = msg.text?.trim() ?? '';
@@ -614,12 +470,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     else await caseInPrivate(ctx, text);
   }
 
-  /**
-   * Saves the answer to a prompt and brings the card and the chats up to
-   * date. `topic` is true for a team prompt answered in the team topic:
-   * unusable answers are deleted there, and short notes go to the manager's
-   * private chat, never as a lasting message in the topic.
-   */
   async function completeAnswer(
     ctx: BotContext,
     key: string,
@@ -647,7 +497,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       const kind = prompt.action === 'reply' ? 'PUBLIC_REPLY' : 'INTERNAL_NOTE';
       const result = await cases.reviewerReply(record.id, actor(ctx), text, kind);
       if (!result.ok && result.reason === 'duplicate') {
-        // The same text was just saved: nothing is saved or sent again.
         closePrompt(key, prompt);
         await quietDelete(prompt.chatId, prompt.messageId);
         await quietDelete(ctx.chat!.id, msg.message_id);
@@ -657,14 +506,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       if (!result.ok) {
         failure = reviewer.caseMissing;
       } else {
-        // The card records the reply or note; other reviewers get a notice.
         const refresh = await delivery.refreshCards(record.id);
         cardCurrent = !refresh.failedChatIds.includes(cardChat);
         await delivery.postEvent(record.id, result.event.id, { excludeChatId: cardChat });
         if (kind === 'PUBLIC_REPLY') delivery.queuePush(result.record.id);
       }
     }
-    // The answer is saved (or refused), so the prompt no longer accepts one.
     closePrompt(key, prompt);
     if (failure) {
       await quietDelete(prompt.chatId, prompt.messageId);
@@ -673,8 +520,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       return;
     }
     if (!cardCurrent) {
-      // The card does not show the answer yet: the prompt and the answer stay
-      // as the visible record until the batch updates the card.
       deferred.push({
         caseId: record.id,
         cardChatId: cardChat,
@@ -684,22 +529,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       await say(reviewer.cardBehind);
       return;
     }
-    // The card is the record; the prompt and the answer are done with, and
-    // a short note says the answer was saved.
     await quietDelete(prompt.chatId, prompt.messageId);
     await quietDelete(ctx.chat!.id, msg.message_id);
     await confirm(ctx, reviewer.answerSaved(prompt.action, record.reference), topic);
   }
 
-  // In the team chat: replies to the bot's messages in the topic.
-  // - A reply to a team prompt is the answer, from the manager who pressed
-  //   the button; from anyone else it is deleted and ignored, silently.
-  // - A reply to a prompt sent before a restart counts the same way once the
-  //   prompt is recovered from the replied-to message.
-  // - A reply to a prompt that expired, was answered already, or cannot be
-  //   recovered is deleted; the manager gets a short note in their private chat.
-  // - A manager's text reply to a card gets a hint in their private chat;
-  //   everyone else is ignored.
   composer.on('message', async (ctx, next) => {
     if (ctx.chat.id !== routing.team.chatId) return next();
     const replyTo = ctx.message.reply_to_message;
@@ -709,7 +543,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await purgePrompts();
     const prompt = prompts.get(key) ?? (inTopic ? await recoverPrompt(ctx, replyTo, 'topic') : null);
     if (prompt?.action === 'case') {
-      // Only the manager it asked, in the topic, while still a manager.
       if (!(isManagerInTopic(ctx) && ctx.from.id === prompt.actorId)) {
         await quietDelete(ctx.chat.id, ctx.message.message_id);
         return;
@@ -748,7 +581,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     if (copy) await managerHint(ctx, reviewer.useButtons);
   });
 
-  // Answers to forced-reply prompts, in a reviewer's private chat.
   composer.chatType('private').on('message', async (ctx, next) => {
     const replyTo = ctx.message.reply_to_message;
     if (!replyTo || replyTo.from?.id !== ctx.me.id) return next();
@@ -756,7 +588,6 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await purgePrompts();
     const prompt = prompts.get(key) ?? (await recoverPrompt(ctx, replyTo, 'dm'));
     if (prompt?.action === 'case') {
-      // Asked in this private chat; the answer counts while the sender still reviews anything.
       if (ctx.from.id !== prompt.actorId || !reviewsAnything(ctx.from.id)) return next();
       await answerCasePrompt(ctx, key, prompt, false);
       return;
@@ -770,10 +601,8 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         await hint(ctx, reviewer.promptExpired);
         return;
       }
-      // A direct text reply to a private-chat card: a short hint for someone
-      // who may act on it there, and no change either way.
       const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
-      if (!copy) return next(); // Not a reviewer message, for example a member's reply.
+      if (!copy) return next();
       const record = await cases.findById(copy.caseId);
       if (visible(record) && isAuthorized(ctx, record)) await hint(ctx, reviewer.useButtons);
       return;

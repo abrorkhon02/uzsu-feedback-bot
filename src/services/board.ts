@@ -9,21 +9,16 @@ import type { CaseStore } from '../store/types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 import type { Settings } from './settings';
 
-/** At most this many case lines on the board, then "and N more". */
-export const BOARD_MAX_LINES = 30;
-/** At most this many closed cases on the board, then "+N more closed in the last 30 days". */
-export const BOARD_MAX_CLOSED_LINES = 10;
-/** Closed cases stay on the board while their close date is fewer than this many days ago. */
-export const BOARD_CLOSED_DAYS = 30;
+const BOARD_MAX_LINES = 30;
+const BOARD_MAX_CLOSED_LINES = 10;
+const BOARD_CLOSED_DAYS = 30;
 
-/** What an update did: edited or posted the board, found it current, held it (napping), or failed. */
 export type BoardOutcome = 'updated' | 'current' | 'held' | 'failed';
 
 function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
 }
 
-/** The board message is gone (deleted by an admin) or can never be edited again. */
 function isGone(error: unknown): boolean {
   return (
     error instanceof GrammyError &&
@@ -32,26 +27,10 @@ function isGone(error: unknown): boolean {
   );
 }
 
-/**
- * The open-cases board: one bot message in the team topic, pinned silently,
- * listing the open team cases whose card is in the topic, one line each
- * (reference, type, department, status, age in days, author), the team
- * cases closed in the last 30 days (newest close date first), the all-time
- * totals of closed team cases, and when it was last updated. The author is
- * the submitter's display name for a named case and "anonymous" otherwise,
- * as on the team card. It never lists a confidential case.
- *
- * The same message is edited whenever a team case is released or changes;
- * a new board is posted only when none is stored or the stored one is gone.
- * The message is kept in bot_settings. While the team chat naps, updates
- * wait and are applied on /wakeup there, like the team card edits. A failed
- * edit is retried by the hourly batch.
- */
+// Lists team-route cases only: a confidential case never appears on the board.
 export class Board {
   private readonly lock = new KeyedLock();
-  /** An update is owed: held while napping, or refused by Telegram. */
   private pending = false;
-  /** The case lines last shown, so an unchanged list is not edited again. */
   private shown: string | null = null;
 
   constructor(
@@ -63,12 +42,10 @@ export class Board {
     private readonly clock: Clock = systemClock,
   ) {}
 
-  /** Whether an update is owed (held while napping, or refused). */
   get isPending(): boolean {
     return this.pending;
   }
 
-  /** The cases among `records` whose card is in the team topic, in the same order. */
   private async posted(records: CaseRecord[]): Promise<CaseRecord[]> {
     const posted: CaseRecord[] = [];
     for (const record of records) {
@@ -87,10 +64,6 @@ export class Board {
     return team.boardAuthor(record.anonymous || !record.submitter ? null : record.submitter.displayName);
   }
 
-  /**
-   * The board text without its update line. The open list is cut ("and N
-   * more") until the whole message, update line included, fits Telegram's limit.
-   */
   private async body(): Promise<string> {
     const today = berlinDate(this.clock());
     const open = await this.posted(await this.store.listOpenCases(TEAM_ROUTE));
@@ -122,7 +95,6 @@ export class Board {
       team.boardTotals(totals.IMPLEMENTED, totals.DECLINED, totals.WITHDRAWN),
     ];
 
-    // Room for the blank line and the update line that follow the body.
     const room = TELEGRAM_MAX_TEXT - visibleLength(`\n\n${team.boardUpdated(readableDateTime(this.clock()))}`);
     const compose = (shown: number) => {
       const lines = openLines.slice(0, shown);
@@ -138,21 +110,10 @@ export class Board {
     return text;
   }
 
-  /** The current list as a plain message, for when the board cannot be pinned. */
   async text(): Promise<string> {
     return `${await this.body()}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
   }
 
-  /**
-   * Brings the board up to date: edits the stored message, or posts and
-   * pins a new one when none is stored or the stored one is gone. With
-   * `force`, an unchanged list is edited too (its update time moves).
-   * While napping nothing is sent and the update is owed until /wakeup.
-   * With `existingOnly` (the hourly refresh, for the closed window and the
-   * ages) only a stored board is edited: nothing is posted or pinned.
-   * Never throws; failures are logged by name and code and left to the
-   * hourly batch.
-   */
   update(options: { force?: boolean; existingOnly?: boolean } = {}): Promise<BoardOutcome> {
     return this.lock.run('board', async () => {
       try {
@@ -160,7 +121,6 @@ export class Board {
         const here = stored && stored.chatId === this.routing.team.chatId ? stored : null;
         if (options.existingOnly && !here) return 'current';
         if (await this.settings.isPaused(this.routing.team.chatId)) {
-          // A refresh owes nothing: the next batch after /wakeup repeats it.
           if (!options.existingOnly) this.pending = true;
           return 'held';
         }
@@ -175,7 +135,6 @@ export class Board {
           this.pending = false;
           return 'updated';
         }
-        // The stored board is gone: the next change to a team case posts a new one.
         if (options.existingOnly) return 'current';
         await this.post(text);
         this.shown = body;
@@ -189,7 +148,6 @@ export class Board {
     });
   }
 
-  /** Edits the board. False when the message is gone; throws on any other refusal. */
   private async edit(messageId: number, text: string): Promise<boolean> {
     try {
       await this.api.editMessageText(this.routing.team.chatId, messageId, text);
@@ -201,7 +159,6 @@ export class Board {
     }
   }
 
-  /** Posts a new board, stores it, and pins it silently (a refused pin is logged). */
   private async post(text: string): Promise<void> {
     const sent = await this.api.sendMessage(this.routing.team.chatId, text, {
       message_thread_id: this.routing.team.topicId,
@@ -211,10 +168,6 @@ export class Board {
     await this.pin();
   }
 
-  /**
-   * Pins the stored board silently. Returns false when Telegram refuses,
-   * most often because the bot lacks the "Pin messages" right.
-   */
   async pin(): Promise<boolean> {
     const stored = await this.settings.board();
     if (!stored || stored.chatId !== this.routing.team.chatId) return false;

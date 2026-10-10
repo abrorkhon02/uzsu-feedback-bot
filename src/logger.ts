@@ -5,7 +5,7 @@ export type { Logger };
 // Logging rules: no update objects, user ids, chat ids, usernames or
 // message text are ever passed to the logger. The redaction list below is a
 // second line of defence for a field that slips through by mistake.
-export const REDACT_PATHS = [
+const REDACT_PATHS = [
   'update',
   'ctx',
   'message',
@@ -81,7 +81,6 @@ export function errorSummary(error: unknown): ErrorSummary {
   return summary;
 }
 
-/** Logs an error by name and code only. */
 export function logError(logger: Logger, error: unknown, event: string): void {
   logger.error({ err: errorSummary(error) }, event);
 }

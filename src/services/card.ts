@@ -4,14 +4,6 @@ import { readableDate, readableDateTime, shortDate } from '../domain/dates';
 import type { CaseEventRecord, CaseRecord } from '../domain/types';
 import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 
-/**
- * The reviewer card: the record of a case in Telegram. It shows the
- * department and region (or who the confidential case was sent to), the
- * status, the submitter, the text, the closing result or reason, every
- * public reply and internal note with the reviewer's name, and the last
- * action. It stays within Telegram's limit: the oldest notes go first, then
- * the oldest replies, then the text is shortened.
- */
 export function renderCard(
   record: CaseRecord,
   events: CaseEventRecord[],
@@ -31,7 +23,6 @@ export function renderCard(
       lines.push(field(c.department, esc(dept?.label ?? record.department ?? '')));
       if (record.region) lines.push(field(c.region, esc(record.region)));
     } else {
-      // The database allows only the sensitive and global routes here.
       lines.push(field(c.sentTo, esc(record.routeKey === GLOBAL_ROUTE ? routeLabel.global : routeLabel.sensitive)));
     }
     lines.push(field(c.status, bold(statusText(record.status))));

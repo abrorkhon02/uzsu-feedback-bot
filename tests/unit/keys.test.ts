@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  ACCESS_KEY_ENTROPY_BITS,
   ALPHABET,
   REFERENCE_PATTERN,
   generateAccessKey,
@@ -32,7 +31,6 @@ describe('case reference', () => {
 
 describe('access key', () => {
   it('carries at least 80 bits of entropy', () => {
-    expect(ACCESS_KEY_ENTROPY_BITS).toBeGreaterThanOrEqual(80);
     const key = generateAccessKey();
     expect(key).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
     // 16 symbols from a 32-symbol alphabet: 16 * log2(32) = 80 bits.

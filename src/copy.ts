@@ -1,9 +1,5 @@
-// All member-facing and reviewer-facing text. Translation later is a change
-// to this module only.
-//
-// Messages are sent in Telegram's HTML parse mode. Static strings here are
-// HTML-safe; every function escapes the values it is given, so member and
-// reviewer input is never interpreted as markup. Callback toasts
+// Messages use Telegram's HTML parse mode: static strings are HTML-safe and every function escapes
+// the values it is given, so member and reviewer input is never read as markup. Callback toasts
 // (answerCallbackQuery) are plain text and must not contain markup.
 
 import type { CaseStatus, CaseType, Sentiment } from './domain/types';
@@ -12,17 +8,15 @@ import { bold, caseLink, code, escapeHtml as esc, quote } from './text';
 export const MAX_MEMBER_TEXT = 1200;
 export const MAX_REVIEWER_TEXT = 800;
 export const DAILY_CASE_LIMIT = 5;
-export const SIGNATURE = 'UzSU Germany team';
+const SIGNATURE = 'UzSU Germany team';
 
-/** Type names on reviewer cards. */
-export const typeLabel: Record<CaseType, string> = {
+const typeLabel: Record<CaseType, string> = {
   IDEA: 'Idea',
   FEEDBACK: 'Feedback',
   PERSON: 'A situation involving someone',
   COMPLIANCE: 'Compliance concern',
 };
 
-/** Type names as members see them, on the buttons and in /status. */
 export const memberTypeLabel: Record<CaseType, string> = {
   IDEA: 'Idea',
   FEEDBACK: 'Feedback',
@@ -30,7 +24,7 @@ export const memberTypeLabel: Record<CaseType, string> = {
   COMPLIANCE: 'Compliance concern',
 };
 
-export const statusLabel: Record<CaseStatus, string> = {
+const statusLabel: Record<CaseStatus, string> = {
   RECEIVED: 'Received',
   SEEN: 'Seen',
   IN_PROGRESS: 'In progress',
@@ -39,8 +33,7 @@ export const statusLabel: Record<CaseStatus, string> = {
   WITHDRAWN: 'Withdrawn',
 };
 
-/** The emoji shown before each status label. */
-export const statusEmoji: Record<CaseStatus, string> = {
+const statusEmoji: Record<CaseStatus, string> = {
   RECEIVED: '📥',
   SEEN: '👀',
   IN_PROGRESS: '🛠',
@@ -49,19 +42,13 @@ export const statusEmoji: Record<CaseStatus, string> = {
   WITHDRAWN: '↩️',
 };
 
-/**
- * A status as the bot shows it: its emoji, then its label, for example
- * "✅ Implemented". `statusLabel` alone stays for text that must carry no
- * emoji.
- */
 export const statusText = (status: CaseStatus) => `${statusEmoji[status]} ${statusLabel[status]}`;
 
-export const sentimentLabel: Record<Sentiment, string> = {
+const sentimentLabel: Record<Sentiment, string> = {
   POSITIVE: 'Positive',
   NEGATIVE: 'Negative',
 };
 
-/** "Idea", or "Feedback (negative)" for feedback with a sentiment. */
 export function caseKindLabel(
   type: CaseType,
   sentiment: Sentiment | null | undefined,
@@ -72,10 +59,8 @@ export function caseKindLabel(
     : names[type];
 }
 
-/** A bold field label followed by an HTML value. */
 export const field = (label: string, valueHtml: string) => `${bold(`${label}:`)} ${valueHtml}`;
 
-/** Field labels in the preview and the /status view. */
 export const labels = {
   type: 'Type',
   to: 'To',
@@ -90,15 +75,12 @@ export const labels = {
   anonymousSuffix: '(anonymous)',
 };
 
-/** Who sees a case on each route, as stated to members. */
-export const audience = {
-  // HTML: every use is in an HTML message.
+const audience = {
   team: esc('the UzSU Executives & Leadership Team'),
   sensitive: 'the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
   global: 'the UzSU Global Chairperson',
 };
 
-/** "Seen by" in the preview. */
 export const seenBy = {
   team: audience.team,
   sensitive: `only ${audience.sensitive}`,
@@ -110,7 +92,6 @@ export const routeLabel = {
   global: 'UzSU Global Chairperson',
 };
 
-/** The persistent menu under the private chat (reply keyboard). */
 export const menu = {
   newCase: '📝 New case',
   checkCase: '🔍 Check a case',
@@ -118,13 +99,7 @@ export const menu = {
   myCases: '📂 My cases',
 };
 
-/**
- * How members see the departments: an emoji, a short name and what belongs
- * there, keyed by the department key in config/routing.json. Reviewer cards
- * keep the config labels. A department without an entry here is shown to
- * members by its config label.
- */
-export const memberDepartments: Record<string, { emoji: string; name: string; description: string }> = {
+const memberDepartments: Record<string, { emoji: string; name: string; description: string }> = {
   OPERATIONS: { emoji: '🎉', name: 'Events and regions', description: 'events, meetups and the regional teams.' },
   INFOCOM: { emoji: '📣', name: 'Content and social media', description: 'posts, videos, announcements, our channels.' },
   FINANCE: { emoji: '💶', name: 'Finance and partners', description: 'membership fees, sponsors, partner discounts.' },
@@ -136,7 +111,6 @@ export const memberDepartments: Record<string, { emoji: string; name: string; de
   },
 };
 
-/** A department as members see it: its name, its button and its line in the department step. */
 export function memberDepartment(key: string, configLabel: string): { name: string; button: string; line: string } {
   const entry = memberDepartments[key];
   if (!entry) return { name: configLabel, button: configLabel, line: bold(esc(configLabel)) };
@@ -168,16 +142,13 @@ export const buttons = {
   mainMenu: 'Main menu',
   confirmWithdraw: 'Yes, withdraw',
   keepCase: 'No, keep it',
-  // Reviewer card
   seen: 'Seen',
   inProgress: 'In progress',
   implemented: 'Implemented',
   declined: 'Declined',
   reply: 'Reply',
   note: 'Note',
-  // The "case sent" message
   copyKey: '📋 Copy key',
-  // My cases
   myCase: (status: CaseStatus, reference: string, kind: string) =>
     `${statusEmoji[status]} ${reference} · ${kind} · ${statusLabel[status]}`,
   useKey: '🔑 Use an access key',
@@ -185,7 +156,6 @@ export const buttons = {
   next: 'Next ▶',
 };
 
-/** Commands shown in the private chat's command menu. */
 export const memberCommands = [
   { command: 'new', description: 'Send a new case' },
   { command: 'status', description: 'Check a case with your access key' },
@@ -195,12 +165,7 @@ export const memberCommands = [
   { command: 'cancel', description: 'Cancel what you are doing' },
 ];
 
-/**
- * The per-chat switches. Each acts on the chat it is sent in: in the team
- * topic (managers only) on the team chat, in a private chat on that chat
- * alone (managers, sensitive reviewers and global reviewers).
- */
-export const switchCommands = [
+const switchCommands = [
   { command: 'takeanap', description: 'hold new cases and updates in this chat' },
   { command: 'wakeup', description: 'post what this chat held' },
   { command: 'shutup', description: 'silent mode in this chat' },
@@ -208,15 +173,8 @@ export const switchCommands = [
   { command: 'vibecheck', description: 'settings of this chat' },
 ];
 
-/** The switch command names, as typed (aliases map onto them). */
 export const switchCommandNames = switchCommands.map((c) => c.command);
 
-/**
- * Manager commands, as the menu in each manager's private chat shows them
- * (followed there by the member commands). Only the ids in `managers` may
- * use them. Each also answers to hidden aliases that are not in the menu.
- */
-/** /case, answered in the chat it is sent in. */
 const caseCommand = { command: 'case', description: 'show a case card here: /case UZ-XXXX' };
 
 export const managerCommands = [
@@ -226,19 +184,13 @@ export const managerCommands = [
   { command: 'help', description: 'list the commands' },
 ];
 
-/**
- * The menu in the private chat of each sensitive or global reviewer who is
- * not a manager (followed there by the member commands).
- */
 export const reviewerCommands = [...switchCommands, caseCommand];
 
-/** The team chat's menu for every member of the chat. */
 export const groupCommands = [
   { command: 'whatsup', description: 'refresh the pinned open-cases board' },
   { command: 'help', description: 'list the commands' },
 ];
 
-/** The team chat's menu for its admins (the switches and /case still need `managers`). */
 export const groupAdminCommands = [
   { command: 'whatsup', description: 'refresh the pinned open-cases board' },
   ...switchCommands,
@@ -246,10 +198,8 @@ export const groupAdminCommands = [
   { command: 'help', description: 'list the commands' },
 ];
 
-/** Commands usable in the team topic. */
 export const groupCommandNames = ['whatsup', ...switchCommandNames, 'case', 'help'];
 
-/** Hidden aliases of the manager commands, mapped to the menu names. */
 export const teamCommandAliases: Record<string, string> = {
   pause: 'takeanap',
   resume: 'wakeup',
@@ -267,9 +217,7 @@ export const teamCommandAliases: Record<string, string> = {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Answers to manager commands, and the open-cases board in the team topic. */
 export const team = {
-  /** Said once in a group the bot was just added to without being configured for it, before it leaves. */
   notAuthorizedGroup: 'Hello, you’re not authorized to add this bot to this group. Bye!',
   paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
   pausedHere: 'Taking a nap. New cases and updates in this chat wait until /wakeup. Other reviewers still receive theirs.',
@@ -294,7 +242,6 @@ export const team = {
   more: (n: number) => `and ${n} more`,
   boardTitle: (n: number) => bold(`📋 Open cases (${n})`),
   boardUpdated: (when: string) => `Updated ${when}`,
-  /** The author on the board: the submitter's display name, or "anonymous". */
   boardAuthor: (displayName: string | null) =>
     displayName === null ? 'anonymous' : esc(displayName.length > 32 ? `${displayName.slice(0, 32)}…` : displayName),
   boardOpenLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string, author: string) =>
@@ -307,16 +254,13 @@ export const team = {
   boardTotals: (implemented: number, declined: number, withdrawn: number) =>
     `Last 12 months: ${statusEmoji.IMPLEMENTED} ${implemented} implemented · ${statusEmoji.DECLINED} ${declined} declined · ` +
     `${statusEmoji.WITHDRAWN} ${withdrawn} withdrawn`,
-  /** /case for a team case in a manager's private chat: under the read-only card. */
   caseLiveLink: (url: string) => `<a href="${esc(url)}">Open the live card in the team topic</a>`,
   caseNotLive: 'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
-  /** /vibecheck in the team topic. */
   settings: (paused: boolean, quiet: boolean, open: number) =>
     `${bold('Vibe check')}\n` +
     `${field('Napping (new cases held)', paused ? 'yes' : 'no')}\n` +
     `${field('Silent mode (no sounds)', quiet ? 'yes' : 'no')}\n` +
     `${field('Open cases', String(open))}`,
-  /** /vibecheck in a private chat: this chat, and for a manager the team topic too. */
   chatSettings: (here: { paused: boolean; quiet: boolean }, teamTopic?: { paused: boolean; quiet: boolean; open: number }) =>
     `${bold('Vibe check')}\n` +
     `${bold('This chat')}\n` +
@@ -328,7 +272,6 @@ export const team = {
         `${field('Silent mode (no sounds)', teamTopic.quiet ? 'yes' : 'no')}\n` +
         `${field('Open cases', String(teamTopic.open))}`
       : ''),
-  /** /help in a manager's private chat. */
   help: () =>
     `${bold('Manager commands')}\n` +
     'Send them here, in your private chat with the bot.\n\n' +
@@ -337,7 +280,6 @@ export const team = {
     'here on this chat, in the team topic on the team chat. /case answers where it is sent: here it shows a team ' +
     'card read-only with a link to the live card, in the team topic it posts the card again there. In the team ' +
     'topic /whatsup refreshes the pinned board and /help lists what works there.',
-  /** /help in the team topic: only what works there. */
   groupHelp: () =>
     `${bold('Commands here')}\n` +
     '/whatsup: refresh the pinned open-cases board\n\n' +
@@ -350,7 +292,6 @@ export const team = {
     '/help: this list',
 };
 
-/** The bot's profile texts (plain text, set through the Bot API). */
 export const profile = {
   shortDescription: 'Send ideas, feedback and concerns to UzSU Germany, named or anonymous.',
   description:
@@ -416,7 +357,6 @@ export const member = {
   sendFailed: 'Sorry, the case could not be saved. Please try again in a few minutes.',
   askKey: `Send your private access key, for example ${code('K7QF-2M9X-H4TR-8WPD')}.`,
   keyNotFound: 'No case matches this key. Check it and send it again.',
-  /** The section after History in the status view: every public reply, quoted. */
   repliesTitle: bold(`💬 Replies from the ${SIGNATURE}`),
   replyEntry: (date: string, text: string) => `<i>${esc(date)}</i>\n${quote(text)}`,
   statusHeader: (reference: string) => `${bold('Case')} ${caseLink(reference)}`,
@@ -424,7 +364,6 @@ export const member = {
   additionSaved: 'Your detail was added to the case.',
   additionLimited: (max: number) => `You can add up to ${max} details to a case per day. Please try again tomorrow.`,
   history: {
-    /** The status line; a result or reason follows on its own line, then quoted. */
     statusChanged: (date: string, status: CaseStatus, text: string | null) => {
       const head = `${date}: ${statusText(status)}`;
       if (!text) return head;
@@ -441,12 +380,10 @@ export const member = {
     'Only text messages are accepted. Photos, files, voice messages and stickers can carry information that identifies you, so they are not accepted.',
   idleHint: 'Use the menu below to send a new case or check one. You can also paste your access key here.',
   menuPrompt: 'What would you like to do? Use the menu below.',
-  /** /mycases: the member's own named cases, one button each. */
   myCasesTitle: (total: number, page: number, pages: number) =>
     `${bold(`Your named cases (${total})`)}${pages > 1 ? ` · page ${page} of ${pages}` : ''}\n\nTap a case to see its status and history.`,
   myCasesEmpty:
     'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key.',
-  /** After the "case sent" message, carrying the menu under the chat. */
   menuAfterSent: 'Use the menu below for a new case or to check one.',
   privacy: (contact: string) =>
     `${bold('Privacy notice')}\n\n` +
@@ -458,7 +395,6 @@ export const member = {
     `${bold('Deletion requests and questions:')} ${esc(contact)}`,
 };
 
-/** Short answers to a tapped button (plain text). */
 export const toast = {
   staleStep: 'That step expired, starting fresh',
   staleView: 'That view expired. Please send your key again',
@@ -466,10 +402,8 @@ export const toast = {
   caseNotFound: 'Case not found',
 };
 
-/** "Result" for an implemented case, "Reason" for a declined one. */
 const closingLabel = (status: CaseStatus) => (status === 'IMPLEMENTED' ? 'Result' : 'Reason');
 
-/** One line of history: line breaks in member or reviewer text become spaces. */
 function oneLine(text: string): string {
   return text.replace(/\s*\n\s*/g, ' ');
 }
@@ -482,7 +416,6 @@ export const push = {
   },
   publicReply: (reference: string, text: string) =>
     `Reply on your case ${caseLink(reference)}:\n\n${quote(text)}\n\n${SIGNATURE}`,
-  /** Several updates on one case in one message: a header, one block per update, the signature. */
   updates: (reference: string, blocks: string[]) =>
     [`Updates on your case ${caseLink(reference)}:`, ...blocks, SIGNATURE].join('\n\n'),
   statusBlock: (status: CaseStatus, text: string | null) =>
@@ -490,9 +423,7 @@ export const push = {
   replyBlock: (text: string) => `• Reply:\n${quote(text)}`,
 };
 
-/** Shared by every forced-reply prompt; used to recognise a stale prompt. */
 export const PROMPT_MARKER = 'reply to this message with';
-
 
 export const reviewer = {
   fallbackName: 'Reviewer',
@@ -510,7 +441,6 @@ export const reviewer = {
     `${PROMPT_MARKER} the public reply for ${caseLink(reference)}. The submitter will see it, signed "${SIGNATURE}".`,
   promptNote: (reference: string) =>
     `${PROMPT_MARKER} the internal note for ${caseLink(reference)}. The submitter never sees it.`,
-  /** A prompt on its own, in a reviewer's private chat. */
   capitalized: (prompt: string) => prompt.charAt(0).toUpperCase() + prompt.slice(1),
   relayStatus: (name: string, reference: string, status: CaseStatus) =>
     `${esc(name)} set ${caseLink(reference)} to ${bold(statusText(status))}.`,
@@ -519,34 +449,24 @@ export const reviewer = {
   relayNote: (name: string, reference: string, text: string) =>
     `${esc(name)} added an internal note on ${caseLink(reference)}:\n\n${esc(text)}`,
   promptSent: 'Reply to the bot’s message to continue.',
-  /** Toast on a team card's text button: the prompt is under the card in the topic (plain text). */
   promptInTopic: 'Reply to the bot’s message in the topic.',
-  /** Toast when the prompt could not be posted in the topic (plain text). */
   promptFailed: 'The prompt could not be posted. Press the button again.',
-  /** A prompt in the team topic: a text mention of the manager who pressed the button, then the prompt. */
   topicPrompt: (userId: number, name: string, prompt: string) => `<a href="tg://user?id=${userId}">${esc(name)}</a>, ${prompt}`,
-  /** Alert when the bot cannot write to a manager who never started it (plain text). */
   startBotFirst: (username: string) => `Open @${username} and press Start first`,
-  /** Saved, but Telegram refused the card edit; the batch retries it (plain text, also a toast). */
   cardBehind: 'Saved. The card will update shortly.',
-  saved: 'Saved. The card shows it.',
-  /** Shown for a few seconds after an answer to a prompt is saved and the card shows it. */
   answerSaved: (action: 'impl' | 'decl' | 'reply' | 'note', reference: string) =>
     action === 'reply'
       ? `Public reply saved on ${caseLink(reference)}.`
       : action === 'note'
         ? `Internal note saved on ${caseLink(reference)}.`
         : `Marked ${statusText(action === 'impl' ? 'IMPLEMENTED' : 'DECLINED')} on ${caseLink(reference)}.`,
-  /** The same reply or note was just saved by the same reviewer; the repeat is dropped. */
   alreadySaved: 'Already saved.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
   textRequired: 'Please reply with text.',
   textTooLong: `Please keep it under ${MAX_REVIEWER_TEXT} characters and reply again.`,
   useButtons: 'Use the buttons under the case to reply or add a note.',
   caseUsage: 'Usage: /case UZ-XXXX',
-  /** A bare /case in the topic: after the mention of the manager who sent it. */
   casePromptTopic: 'reply with the case reference, for example UZ-XXXX.',
-  /** A bare /case in a reviewer's private chat. */
   casePromptDm: 'Send the case reference, for example UZ-XXXX.',
   casePromptExpired: 'This prompt has expired. Send /case again.',
   caseNotHere: 'No case with that reference is available here.',
@@ -577,7 +497,6 @@ export const reviewer = {
     entry: (date: string, name: string, text: string) => `<i>${date}, ${esc(name)}:</i> ${esc(text)}`,
     earlierNotes: (n: number) => `<i>(${n} earlier ${n === 1 ? 'note' : 'notes'})</i>`,
     earlierReplies: (n: number) => `<i>(${n} earlier ${n === 1 ? 'reply' : 'replies'})</i>`,
-    shortened: '<i>(shortened)</i>',
     lastAction: (action: string, by: string) => `<i>Last action: ${esc(action)} by ${esc(by)}</i>`,
     actionReply: 'Public reply',
     actionNote: 'Internal note',

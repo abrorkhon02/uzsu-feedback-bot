@@ -1,12 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
-// Environment and routing configuration, both validated at boot. A failed
-// validation stops the process before the bot connects to Telegram.
-
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
-export const envSchema = z.object({
+const envSchema = z.object({
   BOT_TOKEN: z
     .string()
     .regex(/^\d{5,}:[A-Za-z0-9_-]{30,}$/, 'BOT_TOKEN must look like a Telegram bot token'),
@@ -32,21 +29,12 @@ const departmentSchema = z
   })
   .strict();
 
-/**
- * Routing:
- * - IDEA and FEEDBACK cases of every department go to one forum topic of
- *   the team group (`team`), where `managers` may act on them.
- * - PERSON and COMPLIANCE cases go by private message to each of
- *   `sensitiveReviewers`, or with "UzSU Global only" to each of
- *   `globalReviewers`. Nothing about them reaches the team chat.
- * An id may appear in both reviewer lists: one person can hold both roles.
- */
-export const routingSchema = z
+// PERSON and COMPLIANCE cases go only to the reviewer lists by private message, never to the team chat.
+const routingSchema = z
   .object({
     team: z
       .object({
         chatId: z.number().int().refine((n) => n < 0, 'chatId must be a group chat id (negative number)'),
-        // The "Internal Feedback" forum topic. Required: managers act only from it.
         topicId: z.number().int().positive(),
       })
       .strict(),
@@ -55,8 +43,6 @@ export const routingSchema = z
     sensitiveReviewers: userIdListSchema,
     globalReviewers: userIdListSchema,
     privacyContact: z.string().trim().min(3).max(200),
-    // Groups the bot stays in without acting there, for example the previous
-    // team chat while another one is tried. Updates from them are ignored.
     standbyChats: z
       .array(z.number().int().refine((n) => n < 0, 'standbyChats holds group chat ids (negative numbers)'))
       .max(10)
@@ -122,17 +108,14 @@ export function loadRouting(path: string): RoutingConfig {
   return parseRouting(raw);
 }
 
-// Route keys stored on a case.
 export const TEAM_ROUTE = 'team';
 export const SENSITIVE_ROUTE = 'sensitive';
 export const GLOBAL_ROUTE = 'global';
-export type RouteKey = typeof TEAM_ROUTE | typeof SENSITIVE_ROUTE | typeof GLOBAL_ROUTE;
 
 export function findDepartment(routing: RoutingConfig, key: string): Department | undefined {
   return routing.departments.find((d) => d.key === key);
 }
 
-/** Users who may act on cases of a route; empty for an unknown route. */
 export function allowedActors(routing: RoutingConfig, routeKey: string): readonly number[] {
   if (routeKey === TEAM_ROUTE) return routing.managers;
   if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
@@ -140,18 +123,12 @@ export function allowedActors(routing: RoutingConfig, routeKey: string): readonl
   return [];
 }
 
-/** Reviewers who receive a DM card for a route; empty for the team route. */
 export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly number[] {
   if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
   if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
   return [];
 }
 
-/**
- * Users whose private chat with the bot has its own switches (/takeanap,
- * /wakeup, /shutup, /speak, /vibecheck): managers, sensitive reviewers and
- * global reviewers. A private chat id is the user's id.
- */
 export function isSwitchUser(routing: RoutingConfig, userId: number): boolean {
   return (
     routing.managers.includes(userId) ||

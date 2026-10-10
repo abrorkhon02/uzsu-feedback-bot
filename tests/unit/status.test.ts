@@ -3,7 +3,6 @@ import {
   availableReviewerTargets,
   canWithdraw,
   checkReviewerTransition,
-  isClosed,
   requiresText,
 } from '../../src/domain/status';
 import { CASE_STATUSES } from '../../src/domain/types';
@@ -34,7 +33,6 @@ describe('status transitions', () => {
 
   it('treats closed statuses as terminal', () => {
     for (const from of ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'] as const) {
-      expect(isClosed(from)).toBe(true);
       expect(checkReviewerTransition(from, 'SEEN')).toEqual({ ok: false, reason: 'closed' });
       expect(checkReviewerTransition(from, 'DECLINED', 'x')).toEqual({ ok: false, reason: 'closed' });
       expect(availableReviewerTargets(from)).toEqual([]);

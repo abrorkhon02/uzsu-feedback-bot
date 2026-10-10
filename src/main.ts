@@ -49,17 +49,12 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
   await prisma.$connect();
-  // The bot's own username (getMe) is needed for the case links in every
-  // message, the pushes sent below included.
+  // getMe first: every case link, in the pushes below too, needs the bot's username.
   await app.bot.init();
   await app.reportPendingDms();
-  // Pushes saved before a restart whose debounce has passed go out now;
-  // the others get a timer.
   await app.dispatchDuePushes().catch((error: unknown) => logError(logger, error, 'startup_push_failed'));
-  // Command menu and profile texts; written only when they differ.
   await app.syncProfile();
   await app.bot.start({
-    // my_chat_member: the bot learns it was added to a group, and leaves unknown ones.
     allowed_updates: ['message', 'callback_query', 'my_chat_member'],
     onStart: () => logger.info('bot started'),
   });

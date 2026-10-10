@@ -11,19 +11,11 @@ import type { Settings } from '../services/settings';
 import type { BotContext } from './context';
 import { realSchedule, type Schedule } from './reviewer';
 
-/** Answers in a manager's private chat delete themselves after this long. */
-export const TEAM_REPLY_TTL_MS = 30 * 1000;
-/** The /whatsup list deletes itself after this long (private chat, or the topic when the board cannot be pinned). */
-export const CASES_TTL_MS = 2 * 60 * 1000;
-/** At most this many lines in the private-chat /whatsup list. */
-export const CASES_MAX_LINES = 30;
-/**
- * Switch confirmations in the topic (/takeanap, /wakeup, /shutup, /speak,
- * /vibecheck), and the /case refusal there, delete themselves after this long.
- */
-export const GROUP_CONFIRM_TTL_MS = 15 * 1000;
-/** /help in the topic deletes itself after this long. */
-export const GROUP_HELP_TTL_MS = 30 * 1000;
+const TEAM_REPLY_TTL_MS = 30 * 1000;
+const CASES_TTL_MS = 2 * 60 * 1000;
+const CASES_MAX_LINES = 30;
+const GROUP_CONFIRM_TTL_MS = 15 * 1000;
+const GROUP_HELP_TTL_MS = 30 * 1000;
 
 export interface TeamDeps {
   routing: RoutingConfig;
@@ -35,9 +27,7 @@ export interface TeamDeps {
   api: Api;
   now?: () => number;
   schedule?: Schedule;
-  /** /case <args> in the topic, from a manager (topicCaseLookup). */
   topicCase: (args: string) => Promise<void>;
-  /** A bare /case in the topic: asks the manager for the reference (the reviewer flow's prompt). */
   askCaseReference: (ctx: BotContext) => Promise<void>;
 }
 
@@ -50,13 +40,7 @@ export interface TopicCaseDeps {
   schedule?: Schedule;
 }
 
-/**
- * /case in the topic, from a manager: reposts a released team case's card
- * there. Every other reference gets the same short reply as an unknown
- * one, and nothing about it is looked up beyond its route; text that is no
- * reference gets the usage. Both replies delete themselves. Shared by the
- * typed command and the answer to the reference prompt.
- */
+/** Any reference other than a released team case gets the same reply as an unknown one, so it reveals nothing. */
 export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
   const { routing, cases, delivery, logger, api } = deps;
   const schedule = deps.schedule ?? realSchedule;
@@ -93,64 +77,23 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
   };
 }
 
-/** Manager commands handled here; /case lives in the reviewer flow. */
 const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !== 'case');
 
-/**
- * Commands in the team topic and in managers' private chats, and keeping
- * the bot out of every other group.
- *
- * The switches (/takeanap, /wakeup, /shutup, /speak, /vibecheck) act on the
- * chat they are sent in: the team chat when sent in the team topic, or the
- * private chat they are sent in.
- *
- * In the team topic (anywhere else in the team chat, commands are ignored):
- * - /whatsup, from anyone: the command is deleted and the pinned open-cases
- *   board is refreshed and pinned again; nothing new is posted. When the
- *   board cannot be pinned, the list is posted once and deletes itself
- *   after 2 minutes.
- * - the switches, from managers only: the command is deleted and the
- *   answer is a short message that deletes itself after 15 seconds. From
- *   anyone else the command is deleted without a word.
- * - /help: the commands usable there, deleted after 30 seconds.
- * - /case UZ-XXXX, from managers only: the command is deleted and a team
- *   case's card is posted again in the topic as a lasting message, with
- *   its buttons and the details added before; the previous card message is
- *   deleted, so the topic keeps one card per case. Nothing else is said.
- *   For any other reference (confidential, global, unknown, not released)
- *   a manager gets the same 15-second "no case" reply as for an unknown
- *   one, so it reveals nothing. From anyone else the command is deleted
- *   without a word. A bare /case (picked from the command menu) asks the
- *   manager for the reference with a forced-reply prompt in the topic; the
- *   answer runs /case <answer> (see the reviewer flow).
- *
- * In a manager's private chat every manager command works; a sensitive or
- * global reviewer's private chat takes the switches. The answers stay
- * there, silent and self-deleting. Anyone else gets the member flow's usual
- * answer.
- *
- * On any update from a group or channel other than the team chat (being
- * added, a command, a button press on an old card), the bot leaves it at
- * once without posting or handling it, and logs only that it did.
- */
 export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   const { routing, cases, delivery, settings, board, logger, api } = deps;
   const now = deps.now ?? Date.now;
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
 
-  // Any update from a group or channel other than the configured team chat
-  // (an old team chat, or one the bot was added to by mistake): the bot
-  // leaves it at once, answers nothing there, and handles no command from it.
-  // A chat in `standbyChats` is ignored the same way, but the bot stays in it.
+  // The bot acts only in the configured team chat: it leaves every other group or channel at once,
+  // except the standbyChats, which it ignores.
   composer.use(async (ctx, next) => {
     const chat = ctx.chat;
     if (!chat || chat.type === 'private' || chat.id === routing.team.chatId) return next();
     if (routing.standbyChats?.includes(chat.id)) return;
     const status = ctx.myChatMember?.new_chat_member.status;
-    if (status === 'left' || status === 'kicked') return; // Already out.
-    // Just added to a group: say why it leaves. Channels get no message, it
-    // would reach every subscriber; other updates leave without a word.
+    if (status === 'left' || status === 'kicked') return;
+    // A channel gets no farewell: it would reach every subscriber.
     if ((status === 'member' || status === 'administrator') && chat.type !== 'channel') {
       try {
         await api.sendMessage(chat.id, team.notAuthorizedGroup, { disable_notification: true });
@@ -182,7 +125,6 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     schedule(() => void quietDelete(sent.chat.id, sent.message_id), ttl);
   }
 
-  /** A silent answer in the manager's private chat that deletes itself after `ttl`. */
   async function answer(ctx: BotContext, text: string, ttl = TEAM_REPLY_TTL_MS): Promise<void> {
     try {
       await selfDeleting(ctx.from!.id, text, ttl);
@@ -191,7 +133,6 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   }
 
-  /** A message in the topic that deletes itself after `ttl`. */
   async function inTopic(text: string, ttl: number): Promise<void> {
     try {
       await selfDeleting(routing.team.chatId, text, ttl, routing.team.topicId);
@@ -200,26 +141,20 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   }
 
-  /** A manager, in person (not as an anonymous admin). */
+  /** In person, not as an anonymous admin. */
   function isManager(ctx: BotContext): boolean {
     return Boolean(ctx.from && !ctx.msg?.sender_chat && routing.managers.includes(ctx.from.id));
   }
 
-  /** The command name as typed, mapped from a hidden alias to its menu name. */
   function commandName(ctx: BotContext): string {
     const typed = (ctx.msg?.text ?? '').slice(1).split(/[\s@]/)[0]!.toLowerCase();
     return teamCommandAliases[typed] ?? typed;
   }
 
-
   async function openCases() {
     return cases.store.listOpenCases(TEAM_ROUTE);
   }
 
-  /**
-   * The switches, acting on `chatId` (the team chat, or the private chat
-   * they were sent in). `say` delivers the answer where it belongs.
-   */
   async function runSwitch(name: string, chatId: number, ctx: BotContext, say: (text: string) => Promise<void>): Promise<void> {
     const isTeam = chatId === routing.team.chatId;
     switch (name) {
@@ -257,8 +192,6 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   }
 
-  // Private chat, managers only: keyed by the menu names; the hidden aliases
-  // map onto them. The switches are handled by runSwitch.
   const handlers: Record<string, (ctx: BotContext) => Promise<void>> = {
     whatsup: async (ctx) => {
       const open = await openCases();
@@ -287,16 +220,13 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     const name = commandName(ctx);
     const from = ctx.from.id;
     if (switchCommandNames.includes(name) && isSwitchUser(routing, from)) {
-      // A private chat's id is its user's id.
       await runSwitch(name, ctx.chat.id, ctx, (text) => answer(ctx, text));
       return;
     }
-    // Not a manager: the member flow answers as it does for any other text.
     if (!routing.managers.includes(from)) return next();
     await handlers[name]?.(ctx);
   });
 
-  // The team chat: only the topic counts.
   const inTeam = composer.filter((ctx) => ctx.chat?.id === routing.team.chatId);
   inTeam.command([...commandNames, 'case'], async (ctx) => {
     const msg = ctx.msg;
@@ -306,15 +236,13 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     if (!groupCommandNames.includes(name)) return;
     await quietDelete(ctx.chat.id, msg.message_id);
     if (name === 'case') {
-      if (!isManager(ctx)) return; // Deleted without a word for everyone else.
-      // Picked from the command menu, /case arrives without a reference:
-      // the manager is asked for it, and the answer runs /case <answer>.
+      if (!isManager(ctx)) return;
       if (ctx.match.trim() === '') return deps.askCaseReference(ctx);
       await deps.topicCase(ctx.match);
       return;
     }
     if (switchCommandNames.includes(name)) {
-      if (!isManager(ctx)) return; // Deleted without a word for everyone else.
+      if (!isManager(ctx)) return;
       await runSwitch(name, routing.team.chatId, ctx, (text) => inTopic(text, GROUP_CONFIRM_TTL_MS));
       return;
     }
@@ -322,8 +250,6 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
       await inTopic(team.groupHelp(), GROUP_HELP_TTL_MS);
       return;
     }
-    // /whatsup, from anyone in the topic: refresh and pin the board again.
-    // While the team chat naps the board waits for /wakeup, like the cards.
     const outcome = await board.update({ force: true });
     if (outcome === 'held') return;
     if (!(await board.pin())) await inTopic(await board.text(), CASES_TTL_MS);

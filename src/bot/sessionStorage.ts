@@ -5,12 +5,8 @@ interface Entry<T> {
   expiresAt: number;
 }
 
-/**
- * In-memory session storage that, unlike grammY's MemorySessionStorage,
- * also drops idle entries without waiting for the same chat to come back:
- * purge() removes expired entries and lets `scrub` clear expired parts of
- * live ones. The bot calls purge() on a timer. Nothing is written to disk.
- */
+// Unlike grammY's MemorySessionStorage, purge() drops idle entries without waiting for the
+// same chat to return, so drafts and status contexts never linger in memory. Nothing is written to disk.
 export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
   private readonly entries = new Map<string, Entry<T>>();
 
@@ -40,7 +36,6 @@ export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
     this.entries.delete(key);
   }
 
-  /** Removes expired entries and scrubs the rest. Returns the number removed. */
   purge(): number {
     const t = this.now();
     let removed = 0;
@@ -55,7 +50,6 @@ export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
     return removed;
   }
 
-  /** Stored values, for tests and inspection. */
   values(): T[] {
     return [...this.entries.values()].map((e) => e.value);
   }
