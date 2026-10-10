@@ -84,9 +84,11 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   // Any update from a group or channel other than the configured team chat
   // (an old team chat, or one the bot was added to by mistake): the bot
   // leaves it at once, answers nothing there, and handles no command from it.
+  // A chat in `standbyChats` is ignored the same way, but the bot stays in it.
   composer.use(async (ctx, next) => {
     const chat = ctx.chat;
     if (!chat || chat.type === 'private' || chat.id === routing.team.chatId) return next();
+    if (routing.standbyChats?.includes(chat.id)) return;
     const status = ctx.myChatMember?.new_chat_member.status;
     if (status === 'left' || status === 'kicked') return; // Already out.
     try {

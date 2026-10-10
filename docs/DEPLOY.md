@@ -507,7 +507,9 @@ Team chat or topic:
 - Put the new chat id into the config and restart before adding the bot to
   the new group; a running bot leaves any group that is not the configured
   team chat, and leaves the old group on the next update it gets from
-  there.
+  there. To keep the bot in the old group (for example while another team
+  chat is tried), list its id in `standbyChats` in `config/routing.json`:
+  the bot then ignores every update from that group without leaving it.
 
 Departments and regions are labels on the case. Adding or renaming one
 changes what members can choose; a removed department's open cases keep

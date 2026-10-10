@@ -55,6 +55,12 @@ export const routingSchema = z
     sensitiveReviewers: userIdListSchema,
     globalReviewers: userIdListSchema,
     privacyContact: z.string().trim().min(3).max(200),
+    // Groups the bot stays in without acting there, for example the previous
+    // team chat while another one is tried. Updates from them are ignored.
+    standbyChats: z
+      .array(z.number().int().refine((n) => n < 0, 'standbyChats holds group chat ids (negative numbers)'))
+      .max(10)
+      .optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

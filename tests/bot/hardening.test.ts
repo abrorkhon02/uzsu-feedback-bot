@@ -307,6 +307,13 @@ describe('item 7: the team topic moved, reviewers changed', () => {
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
     const edits = h.tg.calls.filter((c) => c.method === 'editMessageText');
     expect(edits.at(-1)!.payload.chat_id).toBe(NEW_TEAM_CHAT);
+
+    // On standby, the old chat is ignored but not left.
+    h.routing.standbyChats = [CHATS.team];
+    const quiet = h.tg.calls.length;
+    await h.send(groupCallback(reviewer, CHATS.team, `r:impl:${result.caseId}`, TEAM_TOPIC));
+    expect(h.tg.calls.slice(quiet)).toEqual([]);
+    expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
   });
 
   it('delivers an anonymous addition from the batch to the new topic', async () => {
