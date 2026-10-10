@@ -8,7 +8,7 @@ import { logError, type Logger } from './logger';
 import { memberComposer } from './bot/member';
 import { realSchedule, reviewerFlow, type Schedule } from './bot/reviewer';
 import { syncProfile, type ProfileSyncResult } from './bot/profile';
-import { teamComposer } from './bot/team';
+import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
 import { Board } from './services/board';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
@@ -132,6 +132,27 @@ export function createApp(options: AppOptions): App {
   // Errors are logged by name and code only; the update is never logged.
   bot.catch((error) => logError(options.logger, error.error, 'update_failed'));
 
+  // /case in the team topic, shared by the typed command and the answer to its reference prompt.
+  const topicCase = topicCaseLookup({
+    routing: options.routing,
+    cases,
+    delivery,
+    logger: options.logger,
+    api: bot.api,
+    schedule: options.schedule ?? realSchedule,
+  });
+  // Reviewer handlers run after the team commands: a reviewer's answer to a forced-reply prompt
+  // in a private chat must not reach the member flow.
+  const reviewers = reviewerFlow({
+    routing: options.routing,
+    cases,
+    delivery,
+    logger: options.logger,
+    api: bot.api,
+    now,
+    schedule: options.schedule ?? realSchedule,
+    topicCase,
+  });
   // Manager commands in the team topic, and leaving unknown groups.
   bot.use(
     teamComposer({
@@ -144,19 +165,10 @@ export function createApp(options: AppOptions): App {
       api: bot.api,
       now,
       schedule: options.schedule ?? realSchedule,
+      topicCase,
+      askCaseReference: reviewers.askCaseReference,
     }),
   );
-  // Reviewer handlers run next: a reviewer's answer to a forced-reply prompt
-  // in a private chat must not reach the member flow.
-  const reviewers = reviewerFlow({
-    routing: options.routing,
-    cases,
-    delivery,
-    logger: options.logger,
-    api: bot.api,
-    now,
-    schedule: options.schedule ?? realSchedule,
-  });
   bot.use(reviewers.composer);
   bot.use(
     memberComposer({

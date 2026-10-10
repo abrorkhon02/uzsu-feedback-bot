@@ -64,6 +64,17 @@ const PROMPT_MATCHERS: { action: TextAction; dm: RegExp; topic: RegExp }[] = (
 });
 
 /**
+ * Matchers for the reference prompt of a bare /case, built from the same
+ * copy: the private-chat text, and the topic form (a mention, then the prompt).
+ */
+const CASE_PROMPT_MATCHERS = {
+  dm: new RegExp(`^${escapeRegExp(htmlToPlain(reviewer.casePromptDm))}$`),
+  topic: new RegExp(
+    `^${htmlToPlain(reviewer.topicPrompt(0, NAME_SLOT, reviewer.casePromptTopic)).split(NAME_SLOT).map(escapeRegExp).join('[\\s\\S]+')}$`,
+  ),
+};
+
+/**
  * The user a topic prompt addresses, from the mention at its start:
  * Telegram turns the bot's tg://user?id= link into a text_mention entity
  * carrying the user; a text_link to tg://user?id= is read too. Null when
@@ -81,9 +92,14 @@ function mentionedUser(message: Message): number | null {
   return null;
 }
 
-interface PendingPrompt {
-  caseId: string;
-  action: TextAction;
+/**
+ * A forced-reply prompt awaiting text: a text action on a case, or the
+ * reference for a bare /case (no case yet).
+ */
+type PendingPrompt = PromptPlace & ({ action: TextAction; caseId: string } | { action: 'case'; caseId: null });
+type TextPrompt = PendingPrompt & { action: TextAction; caseId: string };
+
+interface PromptPlace {
   /** Where the prompt was sent: the reviewer's private chat, or the team chat for a team card. */
   chatId: number;
   messageId: number;
@@ -106,12 +122,16 @@ export interface ReviewerDeps {
   api: Api;
   now?: () => number;
   schedule?: Schedule;
+  /** /case <args> in the team topic (team.ts topicCaseLookup). */
+  topicCase: (args: string) => Promise<void>;
 }
 
 export interface ReviewerFlow {
   composer: Composer<BotContext>;
   /** Deletes the bot's prompts that expired unanswered. Returns how many. */
   purgePrompts: () => Promise<number>;
+  /** A bare /case from a manager in the topic: posts the reference prompt there. */
+  askCaseReference: (ctx: BotContext) => Promise<void>;
 }
 
 /** A saved prompt and answer kept until the card they belong to shows the change. */
@@ -173,6 +193,9 @@ function failureText(reason: ReviewerFailure): string {
  * private chat, or, when that fails, to the topic as a self-deleting
  * message. If Telegram refuses the card edit, the prompt and the answer
  * stay until the hourly batch brings the card up to date.
+ *
+ * A bare /case asks for the reference the same way (in the topic for a
+ * manager, in the private chat for a reviewer); the answer runs /case.
  *
  * Prompts survive a restart without storage: an answer to a bot message
  * that is not a prompt in memory has its prompt rebuilt from that message
@@ -286,6 +309,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     if (closed.has(key) || replyTo.from?.id !== ctx.me.id || !replyTo.text) return null;
     const expiresAt = replyTo.date * 1000 + PROMPT_TTL_MS;
     if (expiresAt <= now()) return null;
+    if (CASE_PROMPT_MATCHERS[form].test(replyTo.text)) {
+      const actorId = form === 'dm' ? ctx.chat!.id : mentionedUser(replyTo);
+      if (actorId === null) return null;
+      return { caseId: null, action: 'case', chatId: ctx.chat!.id, messageId: replyTo.message_id, actorId, expiresAt };
+    }
     for (const matcher of PROMPT_MATCHERS) {
       const match = matcher[form].exec(replyTo.text);
       if (!match) continue;
@@ -342,7 +370,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
    * a manager; any other prompt in the reviewer's own private chat, while
    * still allowed to act.
    */
-  function mayAnswer(ctx: BotContext, record: CaseRecord, prompt: PendingPrompt): boolean {
+  function mayAnswer(ctx: BotContext, record: CaseRecord, prompt: TextPrompt): boolean {
     const chat = ctx.chat;
     const from = ctx.from;
     if (!chat || !from) return false;
@@ -479,11 +507,34 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   // copy is recorded. Any other request from a reviewer gets the same
   // answer, so it reveals nothing about the case. Anyone who reviews
   // nothing gets the member flow.
+  // A bare /case (picked from the command menu) asks for the reference
+  // with a forced reply; the answer runs /case <answer> (see below).
+  const reviewsAnything = (id: number) =>
+    [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(id);
+
   composer.chatType('private').command('case', async (ctx, next) => {
-    const from = ctx.from.id;
-    const reviews = [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(from);
-    if (!reviews) return next();
-    const reference = normalizeReference(ctx.match);
+    if (!reviewsAnything(ctx.from.id)) return next();
+    if (ctx.match.trim() === '') {
+      const sent = await ctx.reply(reviewer.casePromptDm, { reply_markup: { force_reply: true }, disable_notification: true });
+      await purgePrompts();
+      prompts.set(`${sent.chat.id}:${sent.message_id}`, {
+        caseId: null,
+        action: 'case',
+        chatId: sent.chat.id,
+        messageId: sent.message_id,
+        actorId: ctx.from.id,
+        expiresAt: now() + PROMPT_TTL_MS,
+      });
+      return;
+    }
+    await caseInPrivate(ctx, ctx.match);
+  });
+
+  /** /case <args> in a reviewer's private chat, answered there. */
+  async function caseInPrivate(ctx: BotContext, args: string): Promise<void> {
+    const from = ctx.from!.id;
+    const chatId = ctx.chat!.id;
+    const reference = normalizeReference(args);
     if (!reference) return void (await ctx.reply(reviewer.caseUsage));
     const record = await cases.findByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
@@ -491,17 +542,68 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       if (view) {
         const footer = view.live ? team.caseLiveLink(topicMessageLink(view.live)) : team.caseNotLive;
         const sent = await ctx.reply(`${view.text}\n\n${footer}`, { link_preview_options: { is_disabled: true } });
-        const key = `${ctx.chat.id}:${record.id}`;
+        const key = `${chatId}:${record.id}`;
         const previous = caseViews.get(key);
         caseViews.set(key, sent.message_id);
-        if (previous !== undefined) await quietDelete(ctx.chat.id, previous);
+        if (previous !== undefined) await quietDelete(chatId, previous);
         return;
       }
     } else if (visible(record) && isAuthorized(ctx, record)) {
-      if (await delivery.repostCard(record.id, { chatId: ctx.chat.id, threadId: null })) return;
+      if (await delivery.repostCard(record.id, { chatId, threadId: null })) return;
     }
     await ctx.reply(reviewer.caseNotHere);
-  });
+  }
+
+  /** A bare /case from a manager in the topic: the reference prompt, under a mention of the manager. */
+  async function askCaseReference(ctx: BotContext): Promise<void> {
+    const from = ctx.from!;
+    let sent;
+    try {
+      sent = await api.sendMessage(routing.team.chatId, reviewer.topicPrompt(from.id, reviewerName(from), reviewer.casePromptTopic), {
+        message_thread_id: routing.team.topicId,
+        reply_markup: { force_reply: true, selective: true },
+        disable_notification: true,
+      });
+    } catch (error) {
+      logError(logger, error, 'prompt_topic_failed');
+      return;
+    }
+    await purgePrompts();
+    prompts.set(`${sent.chat.id}:${sent.message_id}`, {
+      caseId: null,
+      action: 'case',
+      chatId: sent.chat.id,
+      messageId: sent.message_id,
+      actorId: from.id,
+      expiresAt: now() + PROMPT_TTL_MS,
+    });
+  }
+
+  /**
+   * The answer to a reference prompt, from the user it asked. A reference
+   * closes the prompt, deletes the prompt and the answer, and runs /case
+   * with it, so a confidential reference gets the same generic reply in the
+   * topic as a typed one. Anything else gets the usage, and the prompt stays
+   * answerable until it expires (the answer is deleted in the topic).
+   */
+  async function answerCasePrompt(ctx: BotContext, key: string, prompt: PendingPrompt, topic: boolean): Promise<void> {
+    const msg = ctx.message!;
+    const text = msg.text?.trim() ?? '';
+    if (!normalizeReference(text)) {
+      if (topic) {
+        await quietDelete(ctx.chat!.id, msg.message_id);
+        await deps.topicCase(text);
+      } else {
+        await ctx.reply(reviewer.caseUsage);
+      }
+      return;
+    }
+    closePrompt(key, prompt);
+    await quietDelete(prompt.chatId, prompt.messageId);
+    await quietDelete(ctx.chat!.id, msg.message_id);
+    if (topic) await deps.topicCase(text);
+    else await caseInPrivate(ctx, text);
+  }
 
   /**
    * Saves the answer to a prompt and brings the card and the chats up to
@@ -512,7 +614,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   async function completeAnswer(
     ctx: BotContext,
     key: string,
-    prompt: PendingPrompt,
+    prompt: TextPrompt,
     record: CaseRecord,
     topic: boolean,
   ): Promise<void> {
@@ -597,6 +699,15 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const key = `${ctx.chat.id}:${replyTo.message_id}`;
     await purgePrompts();
     const prompt = prompts.get(key) ?? (inTopic ? await recoverPrompt(ctx, replyTo, 'topic') : null);
+    if (prompt?.action === 'case') {
+      // Only the manager it asked, in the topic, while still a manager.
+      if (!(isManagerInTopic(ctx) && ctx.from.id === prompt.actorId)) {
+        await quietDelete(ctx.chat.id, ctx.message.message_id);
+        return;
+      }
+      await answerCasePrompt(ctx, key, prompt, true);
+      return;
+    }
     if (prompt) {
       const record = await cases.findById(prompt.caseId);
       if (!visible(record)) {
@@ -615,11 +726,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       await completeAnswer(ctx, key, prompt, record, true);
       return;
     }
-    if (replyTo.text?.toLowerCase().includes(PROMPT_MARKER)) {
+    const expiredCase = Boolean(replyTo.text && CASE_PROMPT_MATCHERS.topic.test(replyTo.text));
+    if (expiredCase || replyTo.text?.toLowerCase().includes(PROMPT_MARKER)) {
       if (!inTopic) return;
       const manager = isManagerInTopic(ctx);
       await quietDelete(ctx.chat.id, ctx.message.message_id);
-      if (manager) await managerHint(ctx, reviewer.promptExpired);
+      if (manager) await managerHint(ctx, expiredCase ? reviewer.casePromptExpired : reviewer.promptExpired);
       return;
     }
     if (!isManagerInTopic(ctx)) return;
@@ -634,7 +746,17 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const key = `${ctx.chat.id}:${replyTo.message_id}`;
     await purgePrompts();
     const prompt = prompts.get(key) ?? (await recoverPrompt(ctx, replyTo, 'dm'));
+    if (prompt?.action === 'case') {
+      // Asked in this private chat; the answer counts while the sender still reviews anything.
+      if (ctx.from.id !== prompt.actorId || !reviewsAnything(ctx.from.id)) return next();
+      await answerCasePrompt(ctx, key, prompt, false);
+      return;
+    }
     if (!prompt) {
+      if (replyTo.text && CASE_PROMPT_MATCHERS.dm.test(replyTo.text)) {
+        await hint(ctx, reviewer.casePromptExpired);
+        return;
+      }
       if (replyTo.text?.toLowerCase().includes(PROMPT_MARKER)) {
         await hint(ctx, reviewer.promptExpired);
         return;
@@ -661,5 +783,5 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await completeAnswer(ctx, key, prompt, record, false);
   });
 
-  return { composer, purgePrompts };
+  return { composer, purgePrompts, askCaseReference };
 }

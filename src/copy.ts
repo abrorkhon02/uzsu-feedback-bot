@@ -540,6 +540,11 @@ export const reviewer = {
   textTooLong: `Please keep it under ${MAX_REVIEWER_TEXT} characters and reply again.`,
   useButtons: 'Use the buttons under the case to reply or add a note.',
   caseUsage: 'Usage: /case UZ-XXXX',
+  /** A bare /case in the topic: after the mention of the manager who sent it. */
+  casePromptTopic: 'reply with the case reference, for example UZ-XXXX.',
+  /** A bare /case in a reviewer's private chat. */
+  casePromptDm: 'Send the case reference, for example UZ-XXXX.',
+  casePromptExpired: 'This prompt has expired. Send /case again.',
   caseNotHere: 'No case with that reference is available here.',
   additionNamed: (reference: string, when: string, text: string) =>
     `Added detail on ${code(reference)} (${when}):\n\n${esc(text)}`,

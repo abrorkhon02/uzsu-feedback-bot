@@ -35,6 +35,62 @@ export interface TeamDeps {
   api: Api;
   now?: () => number;
   schedule?: Schedule;
+  /** /case <args> in the topic, from a manager (topicCaseLookup). */
+  topicCase: (args: string) => Promise<void>;
+  /** A bare /case in the topic: asks the manager for the reference (the reviewer flow's prompt). */
+  askCaseReference: (ctx: BotContext) => Promise<void>;
+}
+
+export interface TopicCaseDeps {
+  routing: RoutingConfig;
+  cases: CaseService;
+  delivery: Delivery;
+  logger: Logger;
+  api: Api;
+  schedule?: Schedule;
+}
+
+/**
+ * /case in the topic, from a manager: reposts a released team case's card
+ * there. Every other reference gets the same short reply as an unknown
+ * one, and nothing about it is looked up beyond its route; text that is no
+ * reference gets the usage. Both replies delete themselves. Shared by the
+ * typed command and the answer to the reference prompt.
+ */
+export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
+  const { routing, cases, delivery, logger, api } = deps;
+  const schedule = deps.schedule ?? realSchedule;
+
+  async function inTopic(text: string): Promise<void> {
+    try {
+      const sent = await api.sendMessage(routing.team.chatId, text, {
+        disable_notification: true,
+        message_thread_id: routing.team.topicId,
+      });
+      schedule(() => {
+        api.deleteMessage(sent.chat.id, sent.message_id).catch(() => {
+          // Without delete rights the message stays.
+        });
+      }, GROUP_CONFIRM_TTL_MS);
+    } catch (error) {
+      logError(logger, error, 'team_message_failed');
+    }
+  }
+
+  return async (args: string) => {
+    const reference = normalizeReference(args);
+    if (!reference) return inTopic(reviewer.caseUsage);
+    const record = await cases.findByReference(reference);
+    if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
+      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
+      try {
+        if (await delivery.repostCard(record.id, place)) return;
+      } catch (error) {
+        logError(logger, error, 'case_repost_failed');
+      }
+    }
+    await inTopic(reviewer.caseNotHere);
+  };
 }
 
 /** Manager commands handled here; /case lives in the reviewer flow. */
@@ -64,7 +120,9 @@ const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !
  *   For any other reference (confidential, global, unknown, not released)
  *   a manager gets the same 15-second "no case" reply as for an unknown
  *   one, so it reveals nothing. From anyone else the command is deleted
- *   without a word.
+ *   without a word. A bare /case (picked from the command menu) asks the
+ *   manager for the reference with a forced-reply prompt in the topic; the
+ *   answer runs /case <answer> (see the reviewer flow).
  *
  * In a manager's private chat every manager command works; a sensitive or
  * global reviewer's private chat takes the switches. The answers stay
@@ -153,25 +211,6 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     return teamCommandAliases[typed] ?? typed;
   }
 
-  /**
-   * /case in the topic, from a manager: reposts a released team case's card
-   * there. Every other reference gets the same short reply as an unknown
-   * one, and nothing about it is looked up beyond its route.
-   */
-  async function caseInTopic(args: string): Promise<void> {
-    const reference = normalizeReference(args);
-    if (!reference) return inTopic(reviewer.caseUsage, GROUP_CONFIRM_TTL_MS);
-    const record = await cases.findByReference(reference);
-    if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
-      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
-      try {
-        if (await delivery.repostCard(record.id, place)) return;
-      } catch (error) {
-        logError(logger, error, 'case_repost_failed');
-      }
-    }
-    await inTopic(reviewer.caseNotHere, GROUP_CONFIRM_TTL_MS);
-  }
 
   async function openCases() {
     return cases.store.listOpenCases(TEAM_ROUTE);
@@ -268,7 +307,10 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     await quietDelete(ctx.chat.id, msg.message_id);
     if (name === 'case') {
       if (!isManager(ctx)) return; // Deleted without a word for everyone else.
-      await caseInTopic(ctx.match);
+      // Picked from the command menu, /case arrives without a reference:
+      // the manager is asked for it, and the answer runs /case <answer>.
+      if (ctx.match.trim() === '') return deps.askCaseReference(ctx);
+      await deps.topicCase(ctx.match);
       return;
     }
     if (switchCommandNames.includes(name)) {

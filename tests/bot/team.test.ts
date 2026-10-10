@@ -217,7 +217,8 @@ describe('round 11: who may use which command where', () => {
   it('answers /case in the topic itself: a short silent reply to a manager, nothing to anyone else', async () => {
     for (const [text, reply] of [
       ['/case UZ-ZZZZ', 'No case with that reference is available here.'],
-      ['/case', 'Usage: /case UZ-XXXX'],
+      // A bare /case asks for the reference instead (tests/bot/case-prompt.test.ts).
+      ['/case not-a-reference', 'Usage: /case UZ-XXXX'],
     ] as const) {
       const before = h.tg.calls.length;
       await command(manager, text);

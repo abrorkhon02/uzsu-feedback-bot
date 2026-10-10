@@ -310,7 +310,26 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
     details, and the previous card message of that copy is deleted;
   - any other request from a reviewer in a private chat gets one uniform
     answer that reveals nothing about the case; someone who reviews
-    nothing gets the member flow's usual answer.
+    nothing gets the member flow's usual answer;
+  - a bare `/case` (no reference, or only spaces: Telegram clients send a
+    command the moment it is picked from the command menu) asks for the
+    reference instead, and the answer runs `/case <answer>` exactly as if
+    typed. In the team topic, from a manager, the command is deleted and a
+    silent prompt is posted in the topic, not as a reply, opening with a
+    text mention of the manager and carrying a selective force reply:
+    "Rita, reply with the case reference, for example UZ-XXXX.". Only that
+    manager's reply in the topic counts; anyone else's reply to it is
+    deleted without an answer. In a reviewer's private chat the prompt is
+    "Send the case reference, for example UZ-XXXX." with a force reply.
+    A reference closes the prompt: the prompt and the answer are deleted,
+    then `/case` runs, so a confidential or unknown reference gets the same
+    generic reply in the topic as a typed one. Any other answer gets the
+    usage line (in the topic, deleted after 15 seconds, and the answer is
+    deleted) and the prompt stays answerable. The prompt expires after 24
+    hours and is recovered after a restart like the text-action prompts; a
+    reply to an expired or answered one gets "This prompt has expired.
+    Send /case again." (in the topic: the reply is deleted and the note goes
+    to the manager's private chat).
   Deleting the previous card message is best effort. When it fails (no
   "Delete messages" right, or past 48 hours) the old message stays, and its
   buttons answer "This card was posted again. Use the newest card." without
@@ -445,8 +464,9 @@ In the team topic (anywhere else in the team chat commands are ignored):
 - `/case UZ-XXXX`, from managers only: the command is deleted and a team
   card is posted again in the topic, replacing the old card message; any
   other reference gets the uniform "no case" reply for 15 seconds (see
-  Reviewer flow). From anyone else the command is deleted without an
-  answer.
+  Reviewer flow). A bare `/case` asks the manager for the reference with a
+  forced-reply prompt in the topic (see Reviewer flow). From anyone else
+  the command is deleted without an answer.
 - Every other message is ignored, except a manager's direct reply to a
   card or to a prompt (see Reviewer flow).
 
