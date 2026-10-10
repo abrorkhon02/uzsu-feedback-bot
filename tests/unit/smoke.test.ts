@@ -19,12 +19,10 @@ import {
   redact,
   secretsFrom,
   runSmoke,
-  type AppliedMigration,
-  type SmokeApi,
-  type SmokeDeps,
 } from '../../src/smoke';
 import { ROUTING } from '../helpers/harness';
 import { TEST_TOKEN, TelegramStub, scopeKey } from '../helpers/telegram';
+import type { AppliedMigration, SmokeApi, SmokeDeps } from '../../src/smoke.types';
 
 const TOKEN = '123456:SECRET-TOKEN-ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
 const DB_URL = 'postgresql://botuser:s3cretpass@db.internal:5432/feedback';

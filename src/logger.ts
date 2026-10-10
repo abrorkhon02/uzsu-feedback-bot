@@ -1,6 +1,5 @@
-import pino, { type DestinationStream, type Logger } from 'pino';
-
-export type { Logger };
+import pino, { type DestinationStream } from 'pino';
+import type { ErrorSummary, Logger } from './logger.types';
 
 // Logging rules: no update objects, user ids, chat ids, usernames or
 // message text are ever passed to the logger. The redaction list below is a
@@ -54,11 +53,6 @@ export function createLogger(level: string, destination?: DestinationStream): Lo
     serializers: { err: errorSummary, error: errorSummary },
   };
   return destination ? pino(options, destination) : pino(options);
-}
-
-export interface ErrorSummary {
-  name: string;
-  code?: string | number;
 }
 
 /**

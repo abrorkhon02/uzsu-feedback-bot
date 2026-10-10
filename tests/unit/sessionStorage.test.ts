@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { initialSession, scrubSession, SESSION_TTL_MS, STATUS_CONTEXT_TTL_MS, type SessionData } from '../../src/bot/context';
+import { initialSession, scrubSession, SESSION_TTL_MS, STATUS_CONTEXT_TTL_MS } from '../../src/bot/context';
 import { PurgingMemoryStorage } from '../../src/bot/sessionStorage';
+import type { SessionData } from '../../src/bot/context.types';
 
 describe('PurgingMemoryStorage', () => {
   it('drops idle entries on purge without the key being read again', () => {

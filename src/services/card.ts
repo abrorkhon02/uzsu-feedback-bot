@@ -1,8 +1,9 @@
-import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE } from '../config';
 import { caseKindLabel, field, reviewer, routeLabel, statusText } from '../copy';
 import { readableDate, readableDateTime, shortDate } from '../domain/dates';
-import type { CaseEventRecord, CaseRecord } from '../domain/types';
+import type { CaseEventRecord, CaseRecord } from '../domain/domain.types';
 import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import type { RoutingConfig } from '../config.types';
 
 export function renderCard(
   record: CaseRecord,

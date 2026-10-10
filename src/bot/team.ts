@@ -1,44 +1,18 @@
-import { Composer, type Api } from 'grammy';
-import { findDepartment, isSwitchUser, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { Composer } from 'grammy';
+import { findDepartment, isSwitchUser, TEAM_ROUTE } from '../config';
 import { caseKindLabel, groupCommandNames, managerCommands, reviewer, switchCommandNames, team, teamCommandAliases } from '../copy';
 import { berlinDate, daysBetween } from '../domain/dates';
 import { normalizeReference } from '../domain/keys';
-import { logError, type Logger } from '../logger';
-import type { Board } from '../services/board';
-import type { CaseService } from '../services/caseService';
-import type { Delivery } from '../services/delivery';
-import type { Settings } from '../services/settings';
-import type { BotContext } from './context';
-import { realSchedule, type Schedule } from './reviewer';
+import { logError } from '../logger';
+import { realSchedule } from './reviewer';
+import type { TeamDeps, TopicCaseDeps } from './team.types';
+import type { BotContext } from './context.types';
 
 const TEAM_REPLY_TTL_MS = 30 * 1000;
 const CASES_TTL_MS = 2 * 60 * 1000;
 const CASES_MAX_LINES = 30;
 const GROUP_CONFIRM_TTL_MS = 15 * 1000;
 const GROUP_HELP_TTL_MS = 30 * 1000;
-
-export interface TeamDeps {
-  routing: RoutingConfig;
-  cases: CaseService;
-  delivery: Delivery;
-  settings: Settings;
-  board: Board;
-  logger: Logger;
-  api: Api;
-  now?: () => number;
-  schedule?: Schedule;
-  topicCase: (args: string) => Promise<void>;
-  askCaseReference: (ctx: BotContext) => Promise<void>;
-}
-
-export interface TopicCaseDeps {
-  routing: RoutingConfig;
-  cases: CaseService;
-  delivery: Delivery;
-  logger: Logger;
-  api: Api;
-  schedule?: Schedule;
-}
 
 /** Any reference other than a released team case gets the same reply as an unknown one, so it reveals nothing. */
 export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {

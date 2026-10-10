@@ -1,15 +1,7 @@
 
 export type CaseType = 'IDEA' | 'FEEDBACK' | 'PERSON' | 'COMPLIANCE';
 
-export const CASE_STATUSES = [
-  'RECEIVED',
-  'SEEN',
-  'IN_PROGRESS',
-  'IMPLEMENTED',
-  'DECLINED',
-  'WITHDRAWN',
-] as const;
-export type CaseStatus = (typeof CASE_STATUSES)[number];
+export type CaseStatus = 'RECEIVED' | 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED' | 'WITHDRAWN';
 
 export type Sentiment = 'POSITIVE' | 'NEGATIVE';
 
@@ -105,3 +97,11 @@ export interface CaseDraftInput {
   solution: string | null;
   routeKey: string;
 }
+
+export type ReviewerTargetStatus = 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED';
+
+export type TransitionCheck =
+  | { ok: true }
+  | { ok: false; reason: 'closed' | 'not_forward' | 'text_required' };
+
+export type Clock = () => Date;

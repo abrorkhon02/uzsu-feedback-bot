@@ -1,54 +1,25 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
-import type { UserFromGetMe } from 'grammy/types';
-import { isSwitchUser, type RoutingConfig } from './config';
+import { isSwitchUser } from './config';
 import { DAILY_CASE_LIMIT, toast } from './copy';
-import { systemClock, type Clock } from './domain/dates';
+import { systemClock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
-import { logError, type Logger } from './logger';
+import { logError } from './logger';
 import { memberComposer } from './bot/member';
-import { realSchedule, reviewerFlow, type Schedule } from './bot/reviewer';
-import { syncProfile, type ProfileSyncResult } from './bot/profile';
+import { realSchedule, reviewerFlow } from './bot/reviewer';
+import { syncProfile } from './bot/profile';
 import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
 import { Board } from './services/board';
-import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
+import { scrubSession, SESSION_TTL_MS } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
-import { realSleep, setBotUsername, type Sleep } from './text';
+import { realSleep, setBotUsername } from './text';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
-import { CaseService, type CaseServiceOptions } from './services/caseService';
+import { CaseService } from './services/caseService';
 import { Delivery, PUSH_DELAY_MS } from './services/delivery';
 import { runRetention } from './services/retention';
-import type { CaseStore } from './store/types';
-
-export interface AppOptions {
-  token: string;
-  routing: RoutingConfig;
-  store: CaseStore;
-  logger: Logger;
-  clock?: Clock;
-  botInfo?: UserFromGetMe;
-  caseOptions?: CaseServiceOptions;
-  sleep?: Sleep;
-  schedule?: Schedule;
-  pushSchedule?: Schedule;
-  /** Installed before the HTML parse mode so it sees the final payload. */
-  transport?: Transformer;
-}
-
-export interface App {
-  bot: Bot<BotContext>;
-  cases: CaseService;
-  delivery: Delivery;
-  sessions: PurgingMemoryStorage<SessionData>;
-  runBatch: () => ReturnType<Delivery['runBatch']>;
-  dispatchDuePushes: () => ReturnType<Delivery['dispatchDuePushes']>;
-  reportPendingDms: () => Promise<void>;
-  runRetention: () => Promise<number>;
-  purgeSessions: () => Promise<number>;
-  syncProfile: () => Promise<ProfileSyncResult>;
-  settings: Settings;
-  board: Board;
-}
+import type { AppOptions, App } from './app.types';
+import type { BotContext, SessionData } from './bot/context.types';
+import type { RoutingConfig } from './config.types';
 
 const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
 

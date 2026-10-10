@@ -2,52 +2,15 @@ import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { Api } from 'grammy';
-import { ConfigError, loadRouting, parseEnv, type RoutingConfig } from './config';
+import { ConfigError, loadRouting, parseEnv } from './config';
 import { privateMenus } from './bot/profile';
 import { groupAdminCommands, groupCommands, memberCommands } from './copy';
+import type { Command } from './bot/profile.types';
+import type { AppliedMigration, CheckResult, ExpectedMenu, MigrationRow, SmokeApi, SmokeDeps } from './smoke.types';
+import type { RoutingConfig } from './config.types';
 
 // Read-only post-deploy check: it never sends, edits, pins or deletes anything, runs SELECT only,
 // and never prints the bot token or the database URL, errors included.
-
-export interface CheckResult {
-  name: string;
-  ok: boolean;
-  detail: string;
-}
-
-export interface Command {
-  command: string;
-  description: string;
-}
-
-export type CommandScope =
-  | { type: 'all_private_chats' }
-  | { type: 'chat'; chat_id: number }
-  | { type: 'chat_administrators'; chat_id: number };
-
-export interface SmokeApi {
-  getMe(): Promise<{ id: number; username?: string }>;
-  getChatMember(
-    chatId: number,
-    userId: number,
-  ): Promise<{ status: string; can_pin_messages?: boolean; can_delete_messages?: boolean }>;
-  getMyCommands(other: { scope: CommandScope }): Promise<Command[]>;
-}
-
-export interface AppliedMigration {
-  name: string;
-  finishedAt: Date | null;
-  rolledBackAt: Date | null;
-}
-
-export interface SmokeDeps {
-  api: SmokeApi;
-  routing: RoutingConfig;
-  ping: () => Promise<void>;
-  readApplied: () => Promise<AppliedMigration[]>;
-  migrationsOnDisk: () => string[];
-  secrets: readonly string[];
-}
 
 const REDACTED = '[redacted]';
 const MAX_DETAIL = 200;
@@ -169,12 +132,6 @@ export function listMigrationDirs(path: string): string[] {
     .sort();
 }
 
-export interface ExpectedMenu {
-  label: string;
-  scope: CommandScope;
-  commands: Command[];
-}
-
 export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
   const teamChat = routing.team.chatId;
   const personal = privateMenus(routing);
@@ -260,12 +217,6 @@ export async function runSmoke(deps: SmokeDeps): Promise<CheckResult[]> {
     })),
   );
   return results;
-}
-
-interface MigrationRow {
-  migration_name: string;
-  finished_at: Date | null;
-  rolled_back_at: Date | null;
 }
 
 async function main(): Promise<void> {

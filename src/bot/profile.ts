@@ -1,30 +1,9 @@
 import type { Api } from 'grammy';
-import type { RoutingConfig } from '../config';
 import { groupAdminCommands, groupCommands, managerCommands, memberCommands, profile, reviewerCommands } from '../copy';
-import { logError, type Logger } from '../logger';
-
-export interface ProfileSyncResult {
-  commands: boolean;
-  groupCommands: boolean;
-  adminCommands: boolean;
-  managerMenus: number;
-  reviewerMenus: number;
-  shortDescription: boolean;
-  description: boolean;
-}
-
-type CommandScope =
-  | { type: 'all_private_chats' }
-  | { type: 'chat'; chat_id: number }
-  | { type: 'chat_administrators'; chat_id: number };
-
-type Command = { command: string; description: string };
-
-export interface PrivateMenu {
-  role: 'manager' | 'reviewer';
-  chatId: number;
-  commands: Command[];
-}
+import { logError } from '../logger';
+import type { ProfileSyncResult, CommandScope, Command, PrivateMenu } from './profile.types';
+import type { RoutingConfig } from '../config.types';
+import type { Logger } from '../logger.types';
 
 export function privateMenus(routing: RoutingConfig): PrivateMenu[] {
   const reviewers = [...new Set([...routing.sensitiveReviewers, ...routing.globalReviewers])].filter(

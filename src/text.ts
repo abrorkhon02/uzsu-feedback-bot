@@ -1,3 +1,4 @@
+import type { RetryOptions, Sleep } from './text.types';
 export const MESSAGE_CHUNK = 4000;
 
 /** Telegram counts this limit after HTML parsing. */
@@ -99,12 +100,11 @@ export function splitMessage(text: string, max = MESSAGE_CHUNK): string[] {
   return parts.length > 0 ? parts : [''];
 }
 
-export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  options: { delaysMs: number[]; sleep: Sleep; onFailure: (error: unknown, attempt: number) => void },
+  options: RetryOptions,
 ): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {

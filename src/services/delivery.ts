@@ -1,24 +1,48 @@
 import { GrammyError, InlineKeyboard, type Api } from 'grammy';
-import { dmRecipients, findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { dmRecipients, findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE } from '../config';
 import { buttons, push, reviewer, routeLabel } from '../copy';
-import { berlinDate, readableDate, readableDateTime, systemClock, type Clock } from '../domain/dates';
-import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
+import { berlinDate, readableDate, readableDateTime, systemClock } from '../domain/dates';
+import { availableReviewerTargets } from '../domain/status';
 import { newId } from '../domain/keys';
-import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
+import type {
+  CardCopy,
+  CaseEventRecord,
+  CaseRecord,
+  Clock,
+  NewCardCopy,
+  NewCardNotice,
+  ReviewerTargetStatus,
+} from '../domain/domain.types';
 import { KeyedLock } from '../keyedLock';
-import { logError, type Logger } from '../logger';
+import { logError } from '../logger';
 import { MESSAGE_CHUNK, visibleLength } from '../text';
 import type { CaseService } from './caseService';
 import type { Board } from './board';
 import type { Settings } from './settings';
 import { renderCard } from './card';
+import type {
+  BatchResult,
+  CardPlace,
+  CardRefreshedListener,
+  DrainResult,
+  EditResult,
+  PostedCounts,
+  PostEventOptions,
+  PostingOrderOptions,
+  PushDispatchResult,
+  PushMessage,
+  PushTiming,
+  RefreshResult,
+  ReviewerAction,
+  SettleResult,
+  SyncOptions,
+  SyncResult,
+  TeamCardView,
+} from './delivery.types';
+import type { RoutingConfig } from '../config.types';
+import type { Logger } from '../logger.types';
 
 export const PUSH_DELAY_MS = 60 * 1000;
-
-export interface PushTiming {
-  delayMs: number;
-  schedule: (job: () => void, ms: number) => void;
-}
 
 const defaultPushTiming: PushTiming = {
   delayMs: PUSH_DELAY_MS,
@@ -35,7 +59,6 @@ export const REVIEWER_ACTIONS = {
   reply: 'REPLY',
   note: 'NOTE',
 } as const;
-export type ReviewerAction = keyof typeof REVIEWER_ACTIONS;
 
 const ACTION_FOR_TARGET: Record<ReviewerTargetStatus, ReviewerAction> = {
   SEEN: 'seen',
@@ -51,17 +74,6 @@ const BUTTON_FOR_TARGET: Record<ReviewerTargetStatus, string> = {
   DECLINED: buttons.declined,
 };
 
-export interface BatchResult {
-  cards: number;
-  copies: number;
-  notices: number;
-  additions: number;
-  withdrawals: number;
-  pushes: number;
-  refreshes: number;
-  failures: number;
-}
-
 function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
 }
@@ -73,20 +85,16 @@ function isGone(error: unknown): boolean {
   return error.error_code === 400 && /message to edit not found|message can't be edited/i.test(error.description);
 }
 
-export interface RefreshResult {
-  failedChatIds: number[];
-}
-
-export type CardRefreshedListener = (caseId: string, chatId: number) => void;
-
 // Card work and push dispatch each run under a per-case lock, so concurrent senders never deliver
 // the same copy or push twice.
 export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
   private held = new Map<number, string[]>();
+  private readonly pushArmed = new Map<string, number>();
+  private readonly pushRuns = new Set<Promise<void>>();
 
-  constructor(
+  public constructor(
     private readonly api: Api,
     private readonly routing: RoutingConfig,
     private readonly cases: CaseService,
@@ -97,18 +105,15 @@ export class Delivery {
     private readonly pushTiming: PushTiming = defaultPushTiming,
   ) {}
 
-  private readonly pushArmed = new Map<string, number>();
-  private readonly pushRuns = new Set<Promise<void>>();
-
-  private async boardChanged(routeKey: string | null): Promise<void> {
-    if (routeKey === TEAM_ROUTE) await this.board?.update();
+  private static copyKey(copy: Pick<CardCopy, 'kind' | 'chatId' | 'threadId'>): string {
+    return `${copy.kind}:${copy.chatId}:${copy.threadId ?? ''}`;
   }
 
-  onCardRefreshed(listener: CardRefreshedListener): void {
+  public onCardRefreshed(listener: CardRefreshedListener): void {
     this.refreshedListeners.push(listener);
   }
 
-  routeDescription(record: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
+  public routeDescription(record: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
     if (record.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitive;
     if (record.routeKey === GLOBAL_ROUTE) return routeLabel.global;
     if (record.routeKey !== TEAM_ROUTE) return record.routeKey;
@@ -117,11 +122,250 @@ export class Delivery {
     return record.region ? `${label}, ${record.region}` : label;
   }
 
-  renderCardText(record: CaseRecord, events: CaseEventRecord[]): string {
+  public async refreshCards(caseId: string): Promise<RefreshResult> {
+    let routeKey: string | null = null;
+    const result = await this.withCards(
+      caseId,
+      async (record) => {
+        routeKey = record.routeKey;
+        const events = await this.cases.listEvents(caseId);
+        const copies = await this.reconcile(record);
+        await this.cases.store.markRefreshPending(caseId);
+        const { failedChatIds } = await this.editCopies(record, copies, events);
+        await this.settleCopies(record, copies, events);
+        return { failedChatIds };
+      },
+      { failedChatIds: [] },
+    );
+    await this.boardChanged(routeKey);
+    return result;
+  }
+
+  public postEvent(caseId: string, eventId: string, options: PostEventOptions = {}): Promise<void> {
+    return this.withCards(
+      caseId,
+      async (record) => {
+        const events = await this.cases.listEvents(caseId);
+        const event = events.find((e) => e.id === eventId);
+        const copies = await this.reconcile(record);
+        if (event) {
+          await this.cases.store.queueNotices(
+            copies
+              .filter((c) => c.messageId !== null && c.chatId !== options.excludeChatId)
+              .map((c) => ({ id: newId(), cardId: c.id, eventId })),
+          );
+        }
+        await this.settleCopies(record, copies, events);
+      },
+      undefined,
+    );
+  }
+
+  /**
+   * When the old card message cannot be deleted it stays, and its buttons are
+   * refused: a press counts only on the recorded message.
+   */
+  public repostCard(caseId: string, place: CardPlace): Promise<boolean> {
+    return this.withCards(
+      caseId,
+      async (record) => {
+        const events = await this.cases.listEvents(caseId);
+        const copy = (await this.reconcile(record)).find((c) => c.chatId === place.chatId);
+        if (!copy) return false;
+        if (copy.deliveryPending) {
+          const live = await this.sendPendingCopy(record, copy, events);
+          if (live) await this.drainNotices(record, live, events);
+          return true;
+        }
+        const sent = await this.sendCard(record, events, place.chatId, place.threadId);
+        const live: CardCopy = {
+          ...copy,
+          messageId: sent.message_id,
+          threadId: copy.kind === 'DM_CARD' ? null : place.threadId,
+        };
+        await this.cases.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
+        if (copy.messageId !== null && copy.messageId !== sent.message_id) {
+          await this.deleteQuietly(copy.chatId, copy.messageId);
+        }
+        await this.drainNotices(record, live, events);
+        return true;
+      },
+      false,
+    );
+  }
+
+  public async teamCardView(caseId: string): Promise<TeamCardView | null> {
+    const record = await this.cases.findById(caseId);
+    if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
+    const events = await this.cases.listEvents(caseId);
+    const copy = (await this.cases.store.listCards(caseId)).find(
+      (c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId,
+    );
+    const live =
+      copy && copy.messageId !== null && !copy.deliveryPending
+        ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId }
+        : null;
+    return { text: this.renderCardText(record, events), live };
+  }
+
+  public async deleteCards(record: CaseRecord): Promise<void> {
+    for (const copy of await this.cases.store.listCards(record.id)) {
+      if (copy.messageId === null) continue;
+      try {
+        await this.api.deleteMessage(copy.chatId, copy.messageId);
+      } catch (error) {
+        logError(this.logger, error, 'card_delete_failed');
+      }
+    }
+  }
+
+  /** Counts only, never ids. */
+  public async reportPendingDms(): Promise<void> {
+    const { cards, notices, reviewers } = await this.cases.store.countPendingDms();
+    this.logger.info(
+      { pendingDmCards: cards, pendingDmNotices: notices, reviewersWithPendingDms: reviewers },
+      'pending reviewer DMs',
+    );
+  }
+
+  public queuePush(caseId: string): void {
+    this.armPush(caseId, this.clock().getTime() + this.pushTiming.delayMs);
+  }
+
+  public async pushesSettled(): Promise<void> {
+    while (this.pushRuns.size > 0) await Promise.all([...this.pushRuns]);
+  }
+
+  public async dispatchDuePushes(): Promise<PushDispatchResult> {
+    const result = { pushes: 0, failures: 0 };
+    const caseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
+    for (const caseId of caseIds) {
+      try {
+        result.pushes += await this.dispatchPushes(caseId);
+      } catch (error) {
+        result.failures += 1;
+        logError(this.logger, error, 'batch_push_failed');
+      }
+    }
+    return result;
+  }
+
+  public async deliverCase(record: CaseRecord): Promise<void> {
+    try {
+      await this.release(record);
+    } catch (error) {
+      logError(this.logger, error, 'case_delivery_failed');
+    }
+  }
+
+  public async deliverSubmitterEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
+    try {
+      const fresh = await this.cases.findById(record.id);
+      if (!fresh || fresh.deliveryPending) return;
+      await this.deliverEvent(fresh, event);
+      await this.cases.store.markEventDelivered(event.id);
+    } catch (error) {
+      logError(this.logger, error, 'event_delivery_failed');
+    }
+  }
+
+  public async postHeld(chatId: number): Promise<PostedCounts> {
+    const result = { cards: 0, notices: 0 };
+    const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), {
+      chatId,
+      onlyChat: true,
+    });
+    for (const caseId of ids) {
+      try {
+        const sent = await this.syncCards(caseId, { chatId });
+        result.cards += sent.cards;
+        result.notices += sent.notices;
+        if (sent.failed) break;
+      } catch (error) {
+        logError(this.logger, error, 'resume_item_failed');
+        break;
+      }
+    }
+    await this.pruneHeld();
+    if (chatId === this.routing.team.chatId && this.board?.isPending) await this.board.update();
+    return result;
+  }
+
+  public async runBatch(): Promise<BatchResult> {
+    const result: BatchResult = {
+      cards: 0,
+      copies: 0,
+      notices: 0,
+      additions: 0,
+      withdrawals: 0,
+      pushes: 0,
+      refreshes: 0,
+      failures: 0,
+    };
+    const pendingCaseIds = await this.cases.store.listPendingCaseIds();
+    const pendingEvents = await this.cases.store.listPendingEvents();
+    const eventsByCase = new Map<string, CaseEventRecord[]>();
+    for (const event of pendingEvents) {
+      const list = eventsByCase.get(event.caseId) ?? [];
+      list.push(event);
+      eventsByCase.set(event.caseId, list);
+    }
+    const caseIds = [...new Set([...pendingCaseIds, ...eventsByCase.keys()])];
+
+    for (const caseId of caseIds) {
+      try {
+        let record = await this.cases.findById(caseId);
+        if (!record) continue;
+        if (record.deliveryPending) {
+          if (await this.release(record)) result.cards += 1;
+          record = { ...record, deliveryPending: false };
+        }
+        for (const event of eventsByCase.get(caseId) ?? []) {
+          await this.deliverEvent(record, event);
+          await this.cases.store.markEventDelivered(event.id);
+          if (event.kind === 'SUBMITTER_ADDITION') result.additions += 1;
+          else if (event.kind === 'WITHDRAWN') result.withdrawals += 1;
+        }
+      } catch (error) {
+        result.failures += 1;
+        logError(this.logger, error, 'batch_item_failed');
+      }
+    }
+
+    for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
+      try {
+        const sent = await this.syncCards(caseId);
+        result.copies += sent.cards;
+        result.notices += sent.notices;
+        result.refreshes += sent.refreshes;
+      } catch (error) {
+        result.failures += 1;
+        logError(this.logger, error, 'batch_copy_failed');
+      }
+    }
+
+    await this.pruneHeld();
+    if (this.board) await this.board.update({ existingOnly: !this.board.isPending });
+
+    const pushed = await this.dispatchDuePushes();
+    result.pushes += pushed.pushes;
+    result.failures += pushed.failures;
+
+    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0 || result.refreshes > 0) {
+      this.logger.info({ ...result }, 'batch retried');
+    }
+    return result;
+  }
+
+  private async boardChanged(routeKey: string | null): Promise<void> {
+    if (routeKey === TEAM_ROUTE) await this.board?.update();
+  }
+
+  private renderCardText(record: CaseRecord, events: CaseEventRecord[]): string {
     return renderCard(record, events, this.routing, Number(berlinDate(this.clock()).slice(0, 4)));
   }
 
-  cardKeyboard(record: CaseRecord): InlineKeyboard {
+  private cardKeyboard(record: CaseRecord): InlineKeyboard {
     const keyboard = new InlineKeyboard();
     const targets = availableReviewerTargets(record.status);
     targets.forEach((target, index) => {
@@ -138,10 +382,6 @@ export class Delivery {
       return [{ kind: 'TEAM_CARD', chatId: this.routing.team.chatId, threadId: this.routing.team.topicId }];
     }
     return dmRecipients(this.routing, record.routeKey).map((chatId) => ({ kind: 'DM_CARD', chatId, threadId: null }));
-  }
-
-  private static copyKey(copy: { kind: CardKind; chatId: number; threadId: number | null }): string {
-    return `${copy.kind}:${copy.chatId}:${copy.threadId ?? ''}`;
   }
 
   private async reconcile(record: CaseRecord): Promise<CardCopy[]> {
@@ -215,7 +455,7 @@ export class Delivery {
     record: CaseRecord,
     copy: CardCopy,
     events: CaseEventRecord[],
-  ): Promise<{ sent: number; failed: boolean }> {
+  ): Promise<DrainResult> {
     let sent = 0;
     for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
       const event = events.find((e) => e.id === notice.eventId);
@@ -237,7 +477,7 @@ export class Delivery {
     record: CaseRecord,
     copies: CardCopy[],
     events: CaseEventRecord[],
-  ): Promise<{ cards: number; notices: number; failed: boolean }> {
+  ): Promise<SettleResult> {
     const result = { cards: 0, notices: 0, failed: false };
     for (const original of copies) {
       let copy = original;
@@ -284,7 +524,7 @@ export class Delivery {
     });
   }
 
-  async release(record: CaseRecord): Promise<boolean> {
+  private async release(record: CaseRecord): Promise<boolean> {
     const copies = this.desiredCopies(record).map((c) => ({ ...c, id: newId() }));
     const released = await this.cases.store.releaseCase(record.id, copies);
     await this.syncCards(record.id);
@@ -297,7 +537,7 @@ export class Delivery {
     record: CaseRecord,
     copies: CardCopy[],
     events: CaseEventRecord[],
-  ): Promise<{ failedChatIds: number[]; edited: number }> {
+  ): Promise<EditResult> {
     const failedChatIds: number[] = [];
     let edited = 0;
     const teamNapping = await this.isNapping(this.routing.team.chatId);
@@ -327,10 +567,10 @@ export class Delivery {
     return { failedChatIds, edited };
   }
 
-  syncCards(
+  private syncCards(
     caseId: string,
-    options: { chatId?: number } = {},
-  ): Promise<{ cards: number; notices: number; refreshes: number; failed: boolean }> {
+    options: SyncOptions = {},
+  ): Promise<SyncResult> {
     return this.withCards(
       caseId,
       async (record) => {
@@ -345,122 +585,12 @@ export class Delivery {
     );
   }
 
-  async refreshCards(caseId: string): Promise<RefreshResult> {
-    let routeKey: string | null = null;
-    const result = await this.withCards(
-      caseId,
-      async (record) => {
-        routeKey = record.routeKey;
-        const events = await this.cases.listEvents(caseId);
-        const copies = await this.reconcile(record);
-        await this.cases.store.markRefreshPending(caseId);
-        const { failedChatIds } = await this.editCopies(record, copies, events);
-        await this.settleCopies(record, copies, events);
-        return { failedChatIds };
-      },
-      { failedChatIds: [] },
-    );
-    await this.boardChanged(routeKey);
-    return result;
-  }
-
-  postEvent(caseId: string, eventId: string, options: { excludeChatId?: number } = {}): Promise<void> {
-    return this.withCards(
-      caseId,
-      async (record) => {
-        const events = await this.cases.listEvents(caseId);
-        const event = events.find((e) => e.id === eventId);
-        const copies = await this.reconcile(record);
-        if (event) {
-          await this.cases.store.queueNotices(
-            copies
-              .filter((c) => c.messageId !== null && c.chatId !== options.excludeChatId)
-              .map((c) => ({ id: newId(), cardId: c.id, eventId })),
-          );
-        }
-        await this.settleCopies(record, copies, events);
-      },
-      undefined,
-    );
-  }
-
-  /**
-   * When the old card message cannot be deleted it stays, and its buttons are
-   * refused: a press counts only on the recorded message.
-   */
-  repostCard(caseId: string, place: { chatId: number; threadId: number | null }): Promise<boolean> {
-    return this.withCards(
-      caseId,
-      async (record) => {
-        const events = await this.cases.listEvents(caseId);
-        const copy = (await this.reconcile(record)).find((c) => c.chatId === place.chatId);
-        if (!copy) return false;
-        if (copy.deliveryPending) {
-          const live = await this.sendPendingCopy(record, copy, events);
-          if (live) await this.drainNotices(record, live, events);
-          return true;
-        }
-        const sent = await this.sendCard(record, events, place.chatId, place.threadId);
-        const live: CardCopy = {
-          ...copy,
-          messageId: sent.message_id,
-          threadId: copy.kind === 'DM_CARD' ? null : place.threadId,
-        };
-        await this.cases.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
-        if (copy.messageId !== null && copy.messageId !== sent.message_id) {
-          await this.deleteQuietly(copy.chatId, copy.messageId);
-        }
-        await this.drainNotices(record, live, events);
-        return true;
-      },
-      false,
-    );
-  }
-
   private async deleteQuietly(chatId: number, messageId: number): Promise<void> {
     try {
       await this.api.deleteMessage(chatId, messageId);
     } catch {
       // The old message stays; nothing else changes.
     }
-  }
-
-  async teamCardView(caseId: string): Promise<{ text: string; live: { chatId: number; threadId: number | null; messageId: number } | null } | null> {
-    const record = await this.cases.findById(caseId);
-    if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
-    const events = await this.cases.listEvents(caseId);
-    const copy = (await this.cases.store.listCards(caseId)).find(
-      (c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId,
-    );
-    const live =
-      copy && copy.messageId !== null && !copy.deliveryPending
-        ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId }
-        : null;
-    return { text: this.renderCardText(record, events), live };
-  }
-
-  async deleteCards(record: CaseRecord): Promise<void> {
-    for (const copy of await this.cases.store.listCards(record.id)) {
-      if (copy.messageId === null) continue;
-      try {
-        await this.api.deleteMessage(copy.chatId, copy.messageId);
-      } catch (error) {
-        logError(this.logger, error, 'card_delete_failed');
-      }
-    }
-  }
-
-  /** Counts only, never ids. */
-  async reportPendingDms(): Promise<void> {
-    const { cards, notices, reviewers } = await this.cases.store.countPendingDms();
-    this.logger.info(
-      { pendingDmCards: cards, pendingDmNotices: notices, reviewersWithPendingDms: reviewers },
-      'pending reviewer DMs',
-    );
-  }
-
-  queuePush(caseId: string): void {
-    this.armPush(caseId, this.clock().getTime() + this.pushTiming.delayMs);
   }
 
   private armPush(caseId: string, dueAt: number): void {
@@ -477,15 +607,11 @@ export class Delivery {
     }, delay);
   }
 
-  async pushesSettled(): Promise<void> {
-    while (this.pushRuns.size > 0) await Promise.all([...this.pushRuns]);
-  }
-
   /**
    * Anonymous submitters are never pushed to. The pending pushes are re-read
    * under the lock, so a timer and a batch never send one twice.
    */
-  dispatchPushes(caseId: string): Promise<number> {
+  private dispatchPushes(caseId: string): Promise<number> {
     return this.lock.run(`push:${caseId}`, async () => {
       const record = await this.cases.findById(caseId);
       const pending = await this.cases.store.listPushPending(caseId);
@@ -543,20 +669,6 @@ export class Delivery {
     });
   }
 
-  async dispatchDuePushes(): Promise<{ pushes: number; failures: number }> {
-    const result = { pushes: 0, failures: 0 };
-    const caseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
-    for (const caseId of caseIds) {
-      try {
-        result.pushes += await this.dispatchPushes(caseId);
-      } catch (error) {
-        result.failures += 1;
-        logError(this.logger, error, 'batch_push_failed');
-      }
-    }
-    return result;
-  }
-
   private pushText(record: CaseRecord, event: CaseEventRecord): string | null {
     if (event.kind === 'STATUS_CHANGE' && event.toStatus) {
       return push.statusChanged(record.reference, event.toStatus, event.text);
@@ -565,9 +677,9 @@ export class Delivery {
     return null;
   }
 
-  private pushMessages(record: CaseRecord, items: CaseEventRecord[]): { text: string; events: CaseEventRecord[] }[] {
+  private pushMessages(record: CaseRecord, items: CaseEventRecord[]): PushMessage[] {
     if (items.length === 1) return [{ text: this.pushText(record, items[0]!)!, events: items }];
-    const messages: { text: string; events: CaseEventRecord[] }[] = [];
+    const messages: PushMessage[] = [];
     let blocks: string[] = [];
     let events: CaseEventRecord[] = [];
     const flush = () => {
@@ -587,25 +699,6 @@ export class Delivery {
     return messages;
   }
 
-  async deliverCase(record: CaseRecord): Promise<void> {
-    try {
-      await this.release(record);
-    } catch (error) {
-      logError(this.logger, error, 'case_delivery_failed');
-    }
-  }
-
-  async deliverSubmitterEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
-    try {
-      const fresh = await this.cases.findById(record.id);
-      if (!fresh || fresh.deliveryPending) return;
-      await this.deliverEvent(fresh, event);
-      await this.cases.store.markEventDelivered(event.id);
-    } catch (error) {
-      logError(this.logger, error, 'event_delivery_failed');
-    }
-  }
-
   private async deliverEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     if (event.kind === 'SUBMITTER_ADDITION' && event.text) {
       await this.refreshCards(record.id);
@@ -618,7 +711,7 @@ export class Delivery {
 
   private async postingOrder(
     caseIds: string[],
-    options: { chatId?: number; onlyChat?: boolean } = {},
+    options: PostingOrderOptions = {},
   ): Promise<string[]> {
     const chatId = options.chatId ?? this.routing.team.chatId;
     const order = this.held.get(chatId) ?? [];
@@ -654,93 +747,5 @@ export class Delivery {
       if (kept.length > 0) this.held.set(chatId, kept);
       else this.held.delete(chatId);
     }
-  }
-
-  async postHeld(chatId: number): Promise<{ cards: number; notices: number }> {
-    const result = { cards: 0, notices: 0 };
-    const ids = await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery(), {
-      chatId,
-      onlyChat: true,
-    });
-    for (const caseId of ids) {
-      try {
-        const sent = await this.syncCards(caseId, { chatId });
-        result.cards += sent.cards;
-        result.notices += sent.notices;
-        if (sent.failed) break;
-      } catch (error) {
-        logError(this.logger, error, 'resume_item_failed');
-        break;
-      }
-    }
-    await this.pruneHeld();
-    if (chatId === this.routing.team.chatId && this.board?.isPending) await this.board.update();
-    return result;
-  }
-
-  async runBatch(): Promise<BatchResult> {
-    const result: BatchResult = {
-      cards: 0,
-      copies: 0,
-      notices: 0,
-      additions: 0,
-      withdrawals: 0,
-      pushes: 0,
-      refreshes: 0,
-      failures: 0,
-    };
-    const pendingCaseIds = await this.cases.store.listPendingCaseIds();
-    const pendingEvents = await this.cases.store.listPendingEvents();
-    const eventsByCase = new Map<string, CaseEventRecord[]>();
-    for (const event of pendingEvents) {
-      const list = eventsByCase.get(event.caseId) ?? [];
-      list.push(event);
-      eventsByCase.set(event.caseId, list);
-    }
-    const caseIds = [...new Set([...pendingCaseIds, ...eventsByCase.keys()])];
-
-    for (const caseId of caseIds) {
-      try {
-        let record = await this.cases.findById(caseId);
-        if (!record) continue;
-        if (record.deliveryPending) {
-          if (await this.release(record)) result.cards += 1;
-          record = { ...record, deliveryPending: false };
-        }
-        for (const event of eventsByCase.get(caseId) ?? []) {
-          await this.deliverEvent(record, event);
-          await this.cases.store.markEventDelivered(event.id);
-          if (event.kind === 'SUBMITTER_ADDITION') result.additions += 1;
-          else if (event.kind === 'WITHDRAWN') result.withdrawals += 1;
-        }
-      } catch (error) {
-        result.failures += 1;
-        logError(this.logger, error, 'batch_item_failed');
-      }
-    }
-
-    for (const caseId of await this.postingOrder(await this.cases.store.listCaseIdsWithPendingDelivery())) {
-      try {
-        const sent = await this.syncCards(caseId);
-        result.copies += sent.cards;
-        result.notices += sent.notices;
-        result.refreshes += sent.refreshes;
-      } catch (error) {
-        result.failures += 1;
-        logError(this.logger, error, 'batch_copy_failed');
-      }
-    }
-
-    await this.pruneHeld();
-    if (this.board) await this.board.update({ existingOnly: !this.board.isPending });
-
-    const pushed = await this.dispatchDuePushes();
-    result.pushes += pushed.pushes;
-    result.failures += pushed.failures;
-
-    if (caseIds.length > 0 || result.pushes > 0 || result.copies > 0 || result.notices > 0 || result.refreshes > 0) {
-      this.logger.info({ ...result }, 'batch retried');
-    }
-    return result;
   }
 }

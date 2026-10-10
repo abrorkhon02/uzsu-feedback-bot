@@ -1,9 +1,8 @@
-import type { CaseStatus } from './types';
+import type { CaseStatus, ReviewerTargetStatus, TransitionCheck } from './domain.types';
 
 export const OPEN_STATUSES: readonly CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS'];
 export const CLOSED_STATUSES: readonly CaseStatus[] = ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
-export type ReviewerTargetStatus = 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED';
 const REVIEWER_TARGETS: readonly ReviewerTargetStatus[] = [
   'SEEN',
   'IN_PROGRESS',
@@ -27,10 +26,6 @@ export function isOpen(status: CaseStatus): boolean {
 export function requiresText(target: CaseStatus): boolean {
   return target === 'IMPLEMENTED' || target === 'DECLINED';
 }
-
-export type TransitionCheck =
-  | { ok: true }
-  | { ok: false; reason: 'closed' | 'not_forward' | 'text_required' };
 
 export function checkReviewerTransition(
   from: CaseStatus,

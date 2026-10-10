@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Composer, InlineKeyboard, Keyboard, session } from 'grammy';
-import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE } from '../config';
 import {
   buttons,
   caseKindLabel,
@@ -17,23 +17,14 @@ import {
 } from '../copy';
 import { berlinDate, readableDate, shortDate } from '../domain/dates';
 import { normalizeAccessKey, normalizeReference } from '../domain/keys';
-import type { DailyRateLimiter } from '../domain/rateLimiter';
 import { isOpen } from '../domain/status';
-import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/types';
-import { logError, type Logger } from '../logger';
+import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/domain.types';
+import { logError } from '../logger';
 import { DAILY_ADDITION_LIMIT, type CaseService } from '../services/caseService';
-import type { Delivery } from '../services/delivery';
-import { bold, escapeHtml as esc, packBlocks, withRetry, type Sleep } from '../text';
-import {
-  initialSession,
-  scrubSession,
-  STATUS_CONTEXT_TTL_MS,
-  type BotContext,
-  type Draft,
-  type SessionData,
-  type Step,
-} from './context';
-import type { PurgingMemoryStorage } from './sessionStorage';
+import { bold, escapeHtml as esc, packBlocks, withRetry } from '../text';
+import { initialSession, scrubSession, STATUS_CONTEXT_TTL_MS } from './context';
+import type { BuilderStep, MemberDeps, Screen, ShowStepOptions } from './member.types';
+import type { BotContext, Draft, SessionData, Step } from './context.types';
 
 const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
 
@@ -44,29 +35,6 @@ const MY_PAGE = /^m:mine:p:(\d{1,4})$/;
 const MY_CASE = /^m:mine:c:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
-
-export interface MemberDeps {
-  routing: RoutingConfig;
-  cases: CaseService;
-  delivery: Delivery;
-  rateLimiter: DailyRateLimiter;
-  logger: Logger;
-  sessions: PurgingMemoryStorage<SessionData>;
-  now: () => number;
-  sleep: Sleep;
-}
-
-type BuilderStep =
-  | 'choose_type'
-  | 'choose_department'
-  | 'choose_region'
-  | 'choose_route'
-  | 'choose_identity'
-  | 'confirm_anonymous'
-  | 'choose_sentiment'
-  | 'enter_body'
-  | 'enter_solution'
-  | 'preview';
 
 const BUILDER_STEPS: readonly Step[] = [
   'choose_type',
@@ -194,7 +162,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     return keyboard.text(buttons.cancel, bound('m:cancel', token));
   }
 
-  function memberRoute(target: { routeKey: string; department: string | null; region: string | null }): string {
+  function memberRoute(target: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
     if (target.routeKey !== TEAM_ROUTE || !target.department) return delivery.routeDescription(target);
     const dept = findDepartment(routing, target.department);
     const name = memberDepartment(target.department, dept?.label ?? target.department).name;
@@ -219,7 +187,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     draft: Draft,
     token: string | null,
     intro = false,
-  ): { text: string; keyboard: InlineKeyboard } {
+  ): Screen {
     const head = `${intro ? `${member.intro}\n\n` : ''}${stepLine(step, draft)}\n`;
     const keyboard = new InlineKeyboard();
     const cb = (data: string) => bound(data, token);
@@ -299,7 +267,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     return id !== undefined && id === ctx.session.builderId;
   }
 
-  async function showStep(ctx: BotContext, step: BuilderStep, options: { edit: boolean; intro?: boolean }): Promise<void> {
+  async function showStep(ctx: BotContext, step: BuilderStep, options: ShowStepOptions): Promise<void> {
     ctx.session.step = step;
     const { text, keyboard } = screen(step, ctx.session.draft, ctx.session.draftToken, options.intro);
     if (options.edit && ctx.callbackQuery?.message) {
@@ -468,7 +436,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   }
 
   /** Named cases only: an anonymous case has no stored Telegram id, so it can never appear. */
-  async function myCasesScreen(ctx: BotContext, page: number): Promise<{ text: string; keyboard: InlineKeyboard }> {
+  async function myCasesScreen(ctx: BotContext, page: number): Promise<Screen> {
     const keyOnly = () => new InlineKeyboard().text(buttons.useKey, 'm:key');
     const userId = ctx.from?.id;
     if (userId === undefined) return { text: member.myCasesEmpty, keyboard: keyOnly() };

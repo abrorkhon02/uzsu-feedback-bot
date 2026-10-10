@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { berlinDate, systemClock, type Clock } from './dates';
+import { berlinDate, systemClock } from './dates';
+import type { Clock } from './domain.types';
 
 // Counters are keyed by an HMAC of the Telegram id under a random key held only in memory and
 // replaced each Berlin day, so no bucket links to the previous day and nothing reaches disk.
@@ -8,18 +9,18 @@ export class DailyRateLimiter {
   private key: Buffer = Buffer.alloc(0);
   private readonly counts = new Map<string, number>();
 
-  constructor(
+  public constructor(
     private readonly limit: number,
     private readonly clock: Clock = systemClock,
     private readonly keyFactory: () => Buffer = () => randomBytes(32),
   ) {}
 
-  remaining(telegramUserId: number): number {
+  public remaining(telegramUserId: number): number {
     this.rotateIfNeeded();
     return Math.max(0, this.limit - (this.counts.get(this.bucket(telegramUserId)) ?? 0));
   }
 
-  tryConsume(telegramUserId: number): boolean {
+  public tryConsume(telegramUserId: number): boolean {
     this.rotateIfNeeded();
     const bucket = this.bucket(telegramUserId);
     const used = this.counts.get(bucket) ?? 0;
@@ -28,7 +29,7 @@ export class DailyRateLimiter {
     return true;
   }
 
-  refund(telegramUserId: number): void {
+  public refund(telegramUserId: number): void {
     this.rotateIfNeeded();
     const bucket = this.bucket(telegramUserId);
     const used = this.counts.get(bucket) ?? 0;
@@ -36,12 +37,12 @@ export class DailyRateLimiter {
     else this.counts.set(bucket, used - 1);
   }
 
-  bucketFor(telegramUserId: number): string {
+  public bucketFor(telegramUserId: number): string {
     this.rotateIfNeeded();
     return this.bucket(telegramUserId);
   }
 
-  get size(): number {
+  public get size(): number {
     this.rotateIfNeeded();
     return this.counts.size;
   }

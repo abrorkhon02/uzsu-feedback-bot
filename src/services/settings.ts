@@ -1,4 +1,5 @@
-import type { CaseStore } from '../store/types';
+import type { CaseStore } from '../store/store.types';
+import type { BoardMessage } from './settings.types';
 
 const LEGACY_TEAM_PAUSED = 'team_paused';
 const LEGACY_TEAM_QUIET = 'team_quiet';
@@ -7,20 +8,40 @@ const BOARD = 'team_board';
 const pausedKey = (chatId: number) => `paused:${chatId}`;
 const quietKey = (chatId: number) => `quiet:${chatId}`;
 
-export interface BoardMessage {
-  chatId: number;
-  messageId: number;
-}
-
 // The team chat's switches were once stored under team_paused and team_quiet. Those rows still
 // apply to the team chat until its per-chat key is first written, so a live state carries over.
 export class Settings {
   private readonly cache = new Map<string, string | null>();
 
-  constructor(
+  public constructor(
     private readonly store: CaseStore,
     private readonly teamChatId: number,
   ) {}
+
+  public isPaused(chatId: number): Promise<boolean> {
+    return this.flag(pausedKey(chatId), chatId, LEGACY_TEAM_PAUSED);
+  }
+
+  public setPaused(chatId: number, paused: boolean): Promise<void> {
+    return this.write(pausedKey(chatId), String(paused));
+  }
+
+  public isQuiet(chatId: number): Promise<boolean> {
+    return this.flag(quietKey(chatId), chatId, LEGACY_TEAM_QUIET);
+  }
+
+  public setQuiet(chatId: number, quiet: boolean): Promise<void> {
+    return this.write(quietKey(chatId), String(quiet));
+  }
+
+  public async board(): Promise<BoardMessage | null> {
+    const match = /^(-?\d+):(\d+)$/.exec((await this.read(BOARD)) ?? '');
+    return match ? { chatId: Number(match[1]), messageId: Number(match[2]) } : null;
+  }
+
+  public setBoard(board: BoardMessage): Promise<void> {
+    return this.write(BOARD, `${board.chatId}:${board.messageId}`);
+  }
 
   private async read(key: string): Promise<string | null> {
     if (!this.cache.has(key)) this.cache.set(key, await this.store.getSetting(key));
@@ -37,30 +58,5 @@ export class Settings {
     if (value !== null) return value === 'true';
     if (chatId !== this.teamChatId) return false;
     return (await this.read(legacyTeamKey)) === 'true';
-  }
-
-  isPaused(chatId: number): Promise<boolean> {
-    return this.flag(pausedKey(chatId), chatId, LEGACY_TEAM_PAUSED);
-  }
-
-  setPaused(chatId: number, paused: boolean): Promise<void> {
-    return this.write(pausedKey(chatId), String(paused));
-  }
-
-  isQuiet(chatId: number): Promise<boolean> {
-    return this.flag(quietKey(chatId), chatId, LEGACY_TEAM_QUIET);
-  }
-
-  setQuiet(chatId: number, quiet: boolean): Promise<void> {
-    return this.write(quietKey(chatId), String(quiet));
-  }
-
-  async board(): Promise<BoardMessage | null> {
-    const match = /^(-?\d+):(\d+)$/.exec((await this.read(BOARD)) ?? '');
-    return match ? { chatId: Number(match[1]), messageId: Number(match[2]) } : null;
-  }
-
-  setBoard(board: BoardMessage): Promise<void> {
-    return this.write(BOARD, `${board.chatId}:${board.messageId}`);
   }
 }

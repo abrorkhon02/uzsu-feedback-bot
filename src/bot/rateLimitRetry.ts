@@ -1,14 +1,8 @@
 import type { Transformer } from 'grammy';
-import type { Sleep } from '../text';
+import type { RateLimitOptions } from './rateLimitRetry.types';
 
 export const MAX_RETRY_ATTEMPTS = 3;
 export const MAX_RETRY_DELAY_SECONDS = 30;
-
-interface RateLimitOptions {
-  maxRetryAttempts: number;
-  maxDelaySeconds: number;
-  sleep: Sleep;
-}
 
 // The contract of grammY's auto-retry plugin, so a long /wakeup keeps its order instead of skipping a refused message.
 export function rateLimitRetry(options: RateLimitOptions): Transformer {

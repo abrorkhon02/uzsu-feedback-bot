@@ -2,7 +2,8 @@
 // the values it is given, so member and reviewer input is never read as markup. Callback toasts
 // (answerCallbackQuery) are plain text and must not contain markup.
 
-import type { CaseStatus, CaseType, Sentiment } from './domain/types';
+import type { CaseStatus, CaseType, Sentiment } from './domain/domain.types';
+import type { ChatSwitches, MemberDepartmentEntry, MemberDepartmentView, TeamSwitches } from './copy.types';
 import { bold, caseLink, code, escapeHtml as esc, quote } from './text';
 
 export const MAX_MEMBER_TEXT = 1200;
@@ -99,7 +100,7 @@ export const menu = {
   myCases: '📂 My cases',
 };
 
-const memberDepartments: Record<string, { emoji: string; name: string; description: string }> = {
+const memberDepartments: Record<string, MemberDepartmentEntry> = {
   OPERATIONS: { emoji: '🎉', name: 'Events and regions', description: 'events, meetups and the regional teams.' },
   INFOCOM: { emoji: '📣', name: 'Content and social media', description: 'posts, videos, announcements, our channels.' },
   FINANCE: { emoji: '💶', name: 'Finance and partners', description: 'membership fees, sponsors, partner discounts.' },
@@ -111,7 +112,7 @@ const memberDepartments: Record<string, { emoji: string; name: string; descripti
   },
 };
 
-export function memberDepartment(key: string, configLabel: string): { name: string; button: string; line: string } {
+export function memberDepartment(key: string, configLabel: string): MemberDepartmentView {
   const entry = memberDepartments[key];
   if (!entry) return { name: configLabel, button: configLabel, line: bold(esc(configLabel)) };
   return {
@@ -261,7 +262,7 @@ export const team = {
     `${field('Napping (new cases held)', paused ? 'yes' : 'no')}\n` +
     `${field('Silent mode (no sounds)', quiet ? 'yes' : 'no')}\n` +
     `${field('Open cases', String(open))}`,
-  chatSettings: (here: { paused: boolean; quiet: boolean }, teamTopic?: { paused: boolean; quiet: boolean; open: number }) =>
+  chatSettings: (here: ChatSwitches, teamTopic?: TeamSwitches) =>
     `${bold('Vibe check')}\n` +
     `${bold('This chat')}\n` +
     `${field('Napping (new cases held)', here.paused ? 'yes' : 'no')}\n` +

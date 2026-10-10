@@ -1,9 +1,9 @@
-import { logError, type Logger } from './logger';
+import { logError } from './logger';
+import type { Stop } from './scheduler.types';
+import type { Logger } from './logger.types';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-
-export type Stop = () => void;
 
 function guarded(logger: Logger, name: string, job: () => Promise<unknown>): () => void {
   let running = false;

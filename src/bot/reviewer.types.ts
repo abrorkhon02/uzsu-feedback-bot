@@ -1,0 +1,52 @@
+import type { Schedule } from '../scheduler.types';
+import type { Composer, Api } from 'grammy';
+import type { CaseService } from '../services/caseService';
+import type { Delivery } from '../services/delivery';
+import type { BotContext } from './context.types';
+import type { RoutingConfig } from '../config.types';
+import type { Logger } from '../logger.types';
+
+export type TextAction = 'impl' | 'decl' | 'reply' | 'note';
+
+export type PendingPrompt = PromptPlace & ({ action: TextAction; caseId: string } | { action: 'case'; caseId: null });
+
+export type TextPrompt = PendingPrompt & { action: TextAction; caseId: string };
+
+export interface PromptPlace {
+  chatId: number;
+  messageId: number;
+  actorId: number;
+  expiresAt: number;
+}
+
+export interface ReviewerDeps {
+  routing: RoutingConfig;
+  cases: CaseService;
+  delivery: Delivery;
+  logger: Logger;
+  api: Api;
+  now?: () => number;
+  schedule?: Schedule;
+  topicCase: (args: string) => Promise<void>;
+}
+
+export interface ReviewerFlow {
+  composer: Composer<BotContext>;
+  purgePrompts: () => Promise<number>;
+  askCaseReference: (ctx: BotContext) => Promise<void>;
+}
+
+export interface DeferredCleanup {
+  caseId: string;
+  cardChatId: number;
+  chatId: number;
+  messageIds: number[];
+}
+
+export interface PromptMatcher {
+  action: TextAction;
+  dm: RegExp;
+  topic: RegExp;
+}
+
+export type StatusOutcome = { ok: true; cardCurrent: boolean } | { ok: false; message: string };

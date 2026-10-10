@@ -1,23 +1,34 @@
-import { Composer, type Api } from 'grammy';
-import { allowedActors, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { Composer } from 'grammy';
+import { allowedActors, TEAM_ROUTE } from '../config';
 import { MAX_REVIEWER_TEXT, PROMPT_MARKER, reviewer, team } from '../copy';
 import { normalizeReference, REFERENCE_PATTERN } from '../domain/keys';
-import { checkReviewerTransition, type ReviewerTargetStatus } from '../domain/status';
-import type { CaseRecord } from '../domain/types';
-import { logError, type Logger } from '../logger';
-import type { CaseService, ReviewerFailure } from '../services/caseService';
-import { REVIEWER_ACTIONS, type Delivery, type ReviewerAction } from '../services/delivery';
+import { checkReviewerTransition } from '../domain/status';
+import type { CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
+import { logError } from '../logger';
+import { REVIEWER_ACTIONS } from '../services/delivery';
 import type { Message } from 'grammy/types';
-import type { BotContext } from './context';
 import { reviewerName } from './names';
+import type {
+  DeferredCleanup,
+  PendingPrompt,
+  PromptMatcher,
+  ReviewerDeps,
+  ReviewerFlow,
+  StatusOutcome,
+  TextAction,
+  TextPrompt,
+} from './reviewer.types';
+import type { MessagePlace } from '../services/delivery.types';
+import type { Schedule } from '../scheduler.types';
+import type { ReviewerFailure } from '../services/caseService.types';
+import type { ReviewerAction } from '../services/delivery.types';
+import type { BotContext } from './context.types';
 
 const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 const HINT_TTL_MS = 30 * 1000;
 const CONFIRM_TTL_MS = 10 * 1000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID})$`);
-
-type TextAction = 'impl' | 'decl' | 'reply' | 'note';
 
 const PROMPT_TEXT: Record<TextAction, (reference: string) => string> = {
   impl: reviewer.promptResult,
@@ -40,7 +51,7 @@ const REFERENCE_SLOT = 'REFERENCESLOT';
 const NAME_SLOT = 'NAMESLOT';
 const REFERENCE_GROUP = `(${REFERENCE_PATTERN.source.replace(/^\^|\$$/g, '')})`;
 
-const PROMPT_MATCHERS: { action: TextAction; dm: RegExp; topic: RegExp }[] = (
+const PROMPT_MATCHERS: PromptMatcher[] = (
   Object.keys(PROMPT_TEXT) as TextAction[]
 ).map((action) => {
   const body = (plain: string) => plain.split(REFERENCE_SLOT).map(escapeRegExp).join(REFERENCE_GROUP);
@@ -73,44 +84,9 @@ function mentionedUser(message: Message): number | null {
   return null;
 }
 
-type PendingPrompt = PromptPlace & ({ action: TextAction; caseId: string } | { action: 'case'; caseId: null });
-type TextPrompt = PendingPrompt & { action: TextAction; caseId: string };
-
-interface PromptPlace {
-  chatId: number;
-  messageId: number;
-  actorId: number;
-  expiresAt: number;
-}
-
-export type Schedule = (job: () => void, ms: number) => void;
 export const realSchedule: Schedule = (job, ms) => {
   setTimeout(job, ms).unref();
 };
-
-export interface ReviewerDeps {
-  routing: RoutingConfig;
-  cases: CaseService;
-  delivery: Delivery;
-  logger: Logger;
-  api: Api;
-  now?: () => number;
-  schedule?: Schedule;
-  topicCase: (args: string) => Promise<void>;
-}
-
-export interface ReviewerFlow {
-  composer: Composer<BotContext>;
-  purgePrompts: () => Promise<number>;
-  askCaseReference: (ctx: BotContext) => Promise<void>;
-}
-
-interface DeferredCleanup {
-  caseId: string;
-  cardChatId: number;
-  chatId: number;
-  messageIds: number[];
-}
 
 function failureText(reason: ReviewerFailure): string {
   switch (reason) {
@@ -130,7 +106,7 @@ function failureText(reason: ReviewerFailure): string {
 // a user in `managers`; a sensitive or global case only in the acting reviewer's own private chat
 // by a user allowed on its route. A button counts only on the card message recorded for the copy,
 // and a team prompt is answered only by the manager who pressed the button.
-function topicMessageLink(place: { chatId: number; threadId: number | null; messageId: number }): string {
+function topicMessageLink(place: MessagePlace): string {
   const internal = String(place.chatId).replace(/^-100/, '');
   return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
 }
@@ -277,7 +253,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     record: CaseRecord,
     target: ReviewerTargetStatus,
     text: string | null,
-  ): Promise<{ ok: true; cardCurrent: boolean } | { ok: false; message: string }> {
+  ): Promise<StatusOutcome> {
     const result = await cases.reviewerSetStatus(record.id, target, actor(ctx), text);
     if (!result.ok) return { ok: false, message: failureText(result.reason) };
     // An edit does not notify, so other reviewers' copies also get a notice.

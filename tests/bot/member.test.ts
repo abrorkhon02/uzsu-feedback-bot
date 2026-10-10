@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CaseType } from '../../src/domain/types';
+import type { CaseType } from '../../src/domain/domain.types';
 import {
   CHATS,
   PEOPLE,

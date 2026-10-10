@@ -5,7 +5,9 @@ import {
   checkReviewerTransition,
   requiresText,
 } from '../../src/domain/status';
-import { CASE_STATUSES } from '../../src/domain/types';
+import type { CaseStatus } from '../../src/domain/domain.types';
+
+const CASE_STATUSES: readonly CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS', 'IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
 
 describe('status transitions', () => {
   it('follows RECEIVED -> SEEN -> IN_PROGRESS -> IMPLEMENTED | DECLINED', () => {

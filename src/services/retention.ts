@@ -1,7 +1,7 @@
-import { berlinDate, subtractMonths, systemClock, type Clock } from '../domain/dates';
-import type { CaseRecord } from '../domain/types';
-import type { Logger } from '../logger';
-import type { CaseStore } from '../store/types';
+import { berlinDate, subtractMonths, systemClock } from '../domain/dates';
+import type { CaseRecord, Clock } from '../domain/domain.types';
+import type { CaseStore } from '../store/store.types';
+import type { Logger } from '../logger.types';
 
 const RETENTION_MONTHS = 12;
 

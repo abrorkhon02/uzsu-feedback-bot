@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CaseRecord, SubmitterIdentity } from '../../src/domain/types';
+import type { CaseRecord, SubmitterIdentity } from '../../src/domain/domain.types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../../src/text';
 import { CHATS, PEOPLE, TEAM_TOPIC, boardCalls, createHarness, testPrisma, usingPrisma, type Harness } from '../helpers/harness';
 import { groupText, plainText, user } from '../helpers/telegram';

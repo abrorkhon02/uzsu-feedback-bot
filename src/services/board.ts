@@ -1,19 +1,20 @@
 import { GrammyError, type Api } from 'grammy';
-import { findDepartment, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { findDepartment, TEAM_ROUTE } from '../config';
 import { caseKindLabel, team } from '../copy';
-import { addDays, berlinDate, daysBetween, readableDateTime, systemClock, type Clock } from '../domain/dates';
-import type { CaseRecord } from '../domain/types';
+import { addDays, berlinDate, daysBetween, readableDateTime, systemClock } from '../domain/dates';
+import type { CaseRecord, Clock } from '../domain/domain.types';
 import { KeyedLock } from '../keyedLock';
-import { logError, type Logger } from '../logger';
-import type { CaseStore } from '../store/types';
+import { logError } from '../logger';
+import type { CaseStore } from '../store/store.types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 import type { Settings } from './settings';
+import type { BoardOutcome, BoardUpdateOptions } from './board.types';
+import type { RoutingConfig } from '../config.types';
+import type { Logger } from '../logger.types';
 
 const BOARD_MAX_LINES = 30;
 const BOARD_MAX_CLOSED_LINES = 10;
 const BOARD_CLOSED_DAYS = 30;
-
-export type BoardOutcome = 'updated' | 'current' | 'held' | 'failed';
 
 function isNotModified(error: unknown): boolean {
   return error instanceof GrammyError && /not modified/i.test(error.description);
@@ -33,7 +34,7 @@ export class Board {
   private pending = false;
   private shown: string | null = null;
 
-  constructor(
+  public constructor(
     private readonly api: Api,
     private readonly routing: RoutingConfig,
     private readonly store: CaseStore,
@@ -42,8 +43,58 @@ export class Board {
     private readonly clock: Clock = systemClock,
   ) {}
 
-  get isPending(): boolean {
+  public get isPending(): boolean {
     return this.pending;
+  }
+
+  public async text(): Promise<string> {
+    return `${await this.body()}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
+  }
+
+  public update(options: BoardUpdateOptions = {}): Promise<BoardOutcome> {
+    return this.lock.run('board', async () => {
+      try {
+        const stored = await this.settings.board();
+        const here = stored && stored.chatId === this.routing.team.chatId ? stored : null;
+        if (options.existingOnly && !here) return 'current';
+        if (await this.settings.isPaused(this.routing.team.chatId)) {
+          if (!options.existingOnly) this.pending = true;
+          return 'held';
+        }
+        const body = await this.body();
+        if (here && body === this.shown && !options.force) {
+          this.pending = false;
+          return 'current';
+        }
+        const text = `${body}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
+        if (here && (await this.edit(here.messageId, text))) {
+          this.shown = body;
+          this.pending = false;
+          return 'updated';
+        }
+        if (options.existingOnly) return 'current';
+        await this.post(text);
+        this.shown = body;
+        this.pending = false;
+        return 'updated';
+      } catch (error) {
+        logError(this.logger, error, 'board_update_failed');
+        this.pending = true;
+        return 'failed';
+      }
+    });
+  }
+
+  public async pin(): Promise<boolean> {
+    const stored = await this.settings.board();
+    if (!stored || stored.chatId !== this.routing.team.chatId) return false;
+    try {
+      await this.api.pinChatMessage(stored.chatId, stored.messageId, { disable_notification: true });
+      return true;
+    } catch (error) {
+      logError(this.logger, error, 'board_pin_failed');
+      return false;
+    }
   }
 
   private async posted(records: CaseRecord[]): Promise<CaseRecord[]> {
@@ -110,44 +161,6 @@ export class Board {
     return text;
   }
 
-  async text(): Promise<string> {
-    return `${await this.body()}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
-  }
-
-  update(options: { force?: boolean; existingOnly?: boolean } = {}): Promise<BoardOutcome> {
-    return this.lock.run('board', async () => {
-      try {
-        const stored = await this.settings.board();
-        const here = stored && stored.chatId === this.routing.team.chatId ? stored : null;
-        if (options.existingOnly && !here) return 'current';
-        if (await this.settings.isPaused(this.routing.team.chatId)) {
-          if (!options.existingOnly) this.pending = true;
-          return 'held';
-        }
-        const body = await this.body();
-        if (here && body === this.shown && !options.force) {
-          this.pending = false;
-          return 'current';
-        }
-        const text = `${body}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
-        if (here && (await this.edit(here.messageId, text))) {
-          this.shown = body;
-          this.pending = false;
-          return 'updated';
-        }
-        if (options.existingOnly) return 'current';
-        await this.post(text);
-        this.shown = body;
-        this.pending = false;
-        return 'updated';
-      } catch (error) {
-        logError(this.logger, error, 'board_update_failed');
-        this.pending = true;
-        return 'failed';
-      }
-    });
-  }
-
   private async edit(messageId: number, text: string): Promise<boolean> {
     try {
       await this.api.editMessageText(this.routing.team.chatId, messageId, text);
@@ -166,17 +179,5 @@ export class Board {
     });
     await this.settings.setBoard({ chatId: this.routing.team.chatId, messageId: sent.message_id });
     await this.pin();
-  }
-
-  async pin(): Promise<boolean> {
-    const stored = await this.settings.board();
-    if (!stored || stored.chatId !== this.routing.team.chatId) return false;
-    try {
-      await this.api.pinChatMessage(stored.chatId, stored.messageId, { disable_notification: true });
-      return true;
-    } catch (error) {
-      logError(this.logger, error, 'board_pin_failed');
-      return false;
-    }
   }
 }
