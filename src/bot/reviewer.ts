@@ -512,6 +512,15 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   const reviewsAnything = (id: number) =>
     [...routing.managers, ...routing.sensitiveReviewers, ...routing.globalReviewers].includes(id);
 
+  // /start case_<REF> (a case link in a message) from a reviewer: the same
+  // as /case <REF> in the private chat. A reviewer path wins over a member
+  // who is also the case's submitter; everyone else gets the member flow.
+  composer.chatType('private').command('start', async (ctx, next) => {
+    const link = /^case_(\S*)$/.exec(ctx.match.trim());
+    if (!link || !reviewsAnything(ctx.from.id)) return next();
+    await caseInPrivate(ctx, link[1]!);
+  });
+
   composer.chatType('private').command('case', async (ctx, next) => {
     if (!reviewsAnything(ctx.from.id)) return next();
     if (ctx.match.trim() === '') {

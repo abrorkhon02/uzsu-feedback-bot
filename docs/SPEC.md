@@ -116,11 +116,19 @@ Changing any of it is a config edit and a restart.
      hash.
 6. `/status <key>`, "Check a case", or a key pasted while no step expects
    text, shows the case: its status, its details, and its history with one
-   line per event ("5 Oct: 🛠 In progress", "5 Oct: ❌ Declined, reason: ...",
-   "5 Oct: Reply from the UzSU Germany team: ..."). After a wrong key the bot
-   keeps waiting for a key. An open case offers Add detail and Withdraw; every
-   view offers "Check another case" and "Main menu". After Add detail or
-   Withdraw the updated view is shown again.
+   entry per status change, added detail and the withdrawal ("5 Oct: 🛠 In
+   progress"; a result or reason follows the status line as "Result:" or
+   "Reason:" on its own line and the text in a blockquote). Public replies
+   follow in their own section, "💬 Replies from the UzSU Germany team" in
+   bold, each reply as its date in italics and the text in a blockquote.
+   Reviewer text is always escaped. A view longer than one message is split
+   between entries only, so a quoted text is never cut across two messages.
+   After a wrong key the bot keeps waiting for a key. An open case offers
+   Add detail and Withdraw; every view offers "Check another case" and
+   "Main menu". "Check another case" opens the My cases list (6a), never
+   anything tied to the case just viewed; the "Check a case" menu button
+   stays the key entry. After Add detail or Withdraw the updated view is
+   shown again.
 6a. `/mycases` or "📂 My cases" lists the sender's own NAMED cases, newest
    first, one button per case ("👀 UZ-XXXX · Idea · Seen"), 10 per page
    with "◀ Prev" and "Next ▶" that edit the list in place. The cases are
@@ -128,8 +136,9 @@ Changing any of it is a config edit and a restart.
    `submitters` row); anonymous cases have no such row, so they never
    appear and nothing new is stored about anyone. A member without named
    cases gets "You have no cases sent with your name. Anonymous cases are
-   never listed here: check them with their access key (🔍 Check a case)."
-   Tapping a case opens the same status view as `/status <key>`, without
+   never listed here: check them with their access key.". The list and the
+   empty state end with a "🔑 Use an access key" row that starts the key
+   entry. Tapping a case opens the same status view as `/status <key>`, without
    the key. The button carries the case id only; every tap checks that the
    case is named and that its submitter is the presser, and any other case
    (someone else's, an anonymous one, or one that no longer exists) gets the
@@ -152,6 +161,32 @@ field labels in bold, and dates as "5 Oct 2026".
 
 The member flow is English only. All member-facing copy lives in one module so
 translation later is a copy change.
+
+## Case links
+
+Every case reference the bot writes (the confirmation, pushes, the status
+view header, reviewer cards, prompts, relays, notices, the pinned board and
+`/whatsup`) is a link to `https://t.me/<bot username>?start=case_<REF>`,
+with the bot's own username from its getMe answer (read at startup before
+anything is sent). Telegram cannot combine code and a link, so the
+reference is plain link text; the access key stays in code with its copy
+button. Link previews are off for every message and edit unless a call
+sets them. Length limits count the visible text, so the links do not
+shorten the cards, the board or the views.
+
+`/start case_<REF>` in a private chat:
+
+- from a reviewer (a manager, a sensitive or a global reviewer): the same
+  as `/case <REF>` in that private chat. This wins when the reviewer is
+  also the named submitter of the case;
+- from anyone else: their own named case (named, and submitted by this
+  Telegram user) opens its status view, without the key. Anything else (an
+  anonymous case, someone else's, an unknown or malformed reference) opens
+  the key prompt, exactly as "Check a case" does, with no hint whether the
+  case exists.
+
+`/start` without a payload, or with any other payload, starts a new case as
+before.
 
 ## Case lifecycle
 
@@ -181,10 +216,13 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
   change or public reply for 60 seconds (each new one starts the 60 seconds
   again), as one message with every pending update of the case in order.
   A single update keeps its own wording ("Update on your case UZ-XXXX: the
-  status is now 👀 Seen." or "Reply on your case UZ-XXXX: ..."). Two or more
-  read "Updates on your case UZ-XXXX:", then one block per update
-  ("• Status: 🛠 In progress", "• Status: ✅ Implemented. Result:" with the text,
-  "• Reply:" with the text), separated by blank lines, and the signature.
+  status is now 👀 Seen." or "Reply on your case UZ-XXXX:" with the reply
+  in a blockquote). Two or more read "Updates on your case UZ-XXXX:", then
+  one block per update ("• Status: 🛠 In progress"; "• Status: ✅
+  Implemented", then "Result:" on its own line and the text in a
+  blockquote; "• Reply:" with the text in a blockquote), separated by blank
+  lines, and the signature. A single closing push puts "Result:" or
+  "Reason:" on its own line and the text in a blockquote as well.
   A combined message longer than Telegram allows is split into several, in
   order, without leaving an update out. A pending status is left out only
   when a later status or the withdrawal already overtook it outside this

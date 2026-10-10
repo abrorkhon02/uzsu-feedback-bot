@@ -710,10 +710,10 @@ describe('round 12: one push per burst of updates', () => {
     await elapse(h, 1000);
     expect(pushes()).toHaveLength(1);
     expect(texts()).toEqual([
-      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Status: 🛠 In progress\n\n• Status: ✅ Implemented. Result:\nDone <now> & live.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Status: 🛠 In progress\n\n• Status: ✅ Implemented\nResult:\nDone <now> & live.\n\nUzSU Germany team`,
     ]);
-    // Reviewer text is escaped.
-    expect(String(pushes()[0]!.payload.text)).toContain('Done &lt;now&gt; &amp; live.');
+    // Reviewer text is escaped and quoted, the label on its own line.
+    expect(String(pushes()[0]!.payload.text)).toContain('• Status: ✅ Implemented\nResult:\n<blockquote>Done &lt;now&gt; &amp; live.</blockquote>');
     expect(await h.store.listPushPending()).toEqual([]);
     expect((await h.app.runBatch()).pushes).toBe(0);
     expect(pushes()).toHaveLength(1);
@@ -745,7 +745,7 @@ describe('round 12: one push per burst of updates', () => {
       `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Reply:\nA <reply> & more.\n\nUzSU Germany team`,
     ]);
     // Reviewer text is escaped in the combined message too.
-    expect(String(pushes()[0]!.payload.text)).toContain('• Reply:\nA &lt;reply&gt; &amp; more.');
+    expect(String(pushes()[0]!.payload.text)).toContain('• Reply:\n<blockquote>A &lt;reply&gt; &amp; more.</blockquote>');
     expect((await h.app.runBatch()).pushes).toBe(0);
     expect(pushes()).toHaveLength(1);
   });

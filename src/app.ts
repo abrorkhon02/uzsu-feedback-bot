@@ -13,7 +13,7 @@ import { Settings } from './services/settings';
 import { Board } from './services/board';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
-import { realSleep, type Sleep } from './text';
+import { realSleep, setBotUsername, type Sleep } from './text';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { CaseService, type CaseServiceOptions } from './services/caseService';
 import { Delivery, PUSH_DELAY_MS } from './services/delivery';
@@ -74,8 +74,14 @@ const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
  * member and reviewer text, so input is never read as markup.
  */
 export const htmlParseMode: Transformer = (prev, method, payload, signal) => {
-  if (HTML_METHODS.has(method) && payload && !('parse_mode' in payload)) {
-    return prev(method, { ...payload, parse_mode: 'HTML' } as typeof payload, signal);
+  if (HTML_METHODS.has(method) && payload) {
+    // Case references are t.me links; a preview card under every message
+    // would bury the text, so previews are off unless a call chose.
+    const options = {
+      ...('parse_mode' in payload ? {} : { parse_mode: 'HTML' }),
+      ...('link_preview_options' in payload ? {} : { link_preview_options: { is_disabled: true } }),
+    };
+    return prev(method, { ...payload, ...options } as typeof payload, signal);
   }
   return prev(method, payload, signal);
 };
@@ -89,6 +95,9 @@ export function createApp(options: AppOptions): App {
   const clock = options.clock ?? systemClock;
   const config: BotConfig<BotContext> = options.botInfo ? { botInfo: options.botInfo } : {};
   const bot = new Bot<BotContext>(options.token, config);
+  // Case references link to the bot (https://t.me/<username>?start=case_<REF>);
+  // the username is the bot's own, known once botInfo is set (bot.init()).
+  setBotUsername(() => (bot.isInited() ? bot.botInfo.username : undefined));
   const cases = new CaseService(options.store, { clock, ...options.caseOptions });
   const settings = new Settings(options.store, options.routing.team.chatId);
   if (options.transport) bot.api.config.use(options.transport);

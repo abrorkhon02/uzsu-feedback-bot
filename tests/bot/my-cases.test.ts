@@ -66,6 +66,7 @@ describe('My cases', () => {
     expect(buttonsOf(list)).toEqual([
       { text: `📥 ${newer.reference} · Feedback (negative) · Received`, data: `m:mine:c:${newer.caseId}` },
       { text: `👀 ${older.reference} · Idea · Seen`, data: `m:mine:c:${older.caseId}` },
+      { text: '🔑 Use an access key', data: 'm:key' },
     ]);
     // Callback data carries the case id only, never the key.
     for (const b of buttonsOf(list)) {
@@ -127,7 +128,10 @@ describe('My cases', () => {
     const first = lastList(alice.id);
     expect(plainText(String(first.payload.text))).toBe('Your named cases (12) · page 1 of 2\n\nTap a case to see its status and history.');
     expect(listedRefs(first)).toEqual(refs.slice(0, 10));
-    expect(buttonsOf(first).at(-1)).toEqual({ text: 'Next ▶', data: 'm:mine:p:1' });
+    expect(buttonsOf(first).slice(-2)).toEqual([
+      { text: 'Next ▶', data: 'm:mine:p:1' },
+      { text: '🔑 Use an access key', data: 'm:key' },
+    ]);
 
     const sentBefore = h.tg.messagesTo(alice.id).length;
     await tap(h, alice, 'm:mine:p:1');
@@ -137,25 +141,25 @@ describe('My cases', () => {
     expect(h.tg.messagesTo(alice.id)).toHaveLength(sentBefore);
     expect(plainText(String(second.payload.text))).toContain('page 2 of 2');
     expect(listedRefs(second)).toEqual(refs.slice(10));
-    expect(buttonsOf(second).at(-1)).toEqual({ text: '◀ Prev', data: 'm:mine:p:0' });
+    expect(buttonsOf(second).slice(-2)).toEqual([
+      { text: '◀ Prev', data: 'm:mine:p:0' },
+      { text: '🔑 Use an access key', data: 'm:key' },
+    ]);
 
     await tap(h, alice, 'm:mine:p:0');
     expect(listedRefs(lastList(alice.id))).toEqual(refs.slice(0, 10));
   });
 
-  it('shows the empty state with the menu when the member has only anonymous cases', async () => {
+  it('shows the empty state with the key button when the member has only anonymous cases', async () => {
     await submitCase(h, alice, idea('Only anonymous.', true));
     await h.send(privateText(alice, '/mycases'));
     const list = lastList(alice.id);
     expect(plainText(String(list.payload.text))).toBe(
-      'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key (🔍 Check a case).',
+      'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key.',
     );
-    expect(buttonsOf(list)).toEqual([]);
-    expect(h.tg.shown.get(`${alice.id}:${list.messageId}`)!.keyboard).toEqual([
-      '📝 New case',
-      '🔍 Check a case',
-      '📂 My cases',
-      '🔒 Privacy',
-    ]);
+    expect(buttonsOf(list)).toEqual([{ text: '🔑 Use an access key', data: 'm:key' }]);
+    // The key button starts today's key entry.
+    await tap(h, alice, 'm:key');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Send your private access key');
   });
 });

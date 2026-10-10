@@ -15,7 +15,7 @@ import {
   type CaseSpec,
   type Harness,
 } from '../helpers/harness';
-import { groupText, plainText, privateMedia, privateText, user } from '../helpers/telegram';
+import { groupText, plainText, privateMedia, privateText, user, caseLinkHtml } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 
@@ -309,16 +309,21 @@ describe('/status, add detail and withdraw', () => {
     expect(view).toContain(`Case ${result.reference}`);
     expect(view).toContain('Status: ❌ Declined');
     expect(view).toContain('Sent: 3 Oct 2026');
-    // One line per event, no blank lines between them.
+    // History: status changes (a reason on its own line, then quoted), no replies.
+    // The replies follow in their own section, each quoted under its date.
     expect(view).toContain(
-      'History:\n3 Oct: 👀 Seen\n3 Oct: Reply from the UzSU Germany team: Thanks, we are looking at it.\n3 Oct: ❌ Declined, reason: Out of budget this year.',
+      'History:\n3 Oct: 👀 Seen\n3 Oct: ❌ Declined\nReason:\nOut of budget\nthis year.\n\n💬 Replies from the UzSU Germany team\n3 Oct\nThanks, we are looking at it.',
     );
     expect(view).toContain(SPECS.IDEA.body);
     expect(view).not.toContain('INTERNAL');
     expect(view).not.toContain('Rita');
     const raw = h.tg.rawTextsTo(alice.id).at(-1)!;
-    expect(raw).toContain(`<code>${result.reference}</code>`);
+    expect(raw).toContain(`${caseLinkHtml(result.reference)}`);
     expect(raw).toContain('<b>Status:</b> <b>❌ Declined</b>');
+    expect(raw).toContain('3 Oct: ❌ Declined\nReason:\n<blockquote>Out of budget\nthis year.</blockquote>');
+    expect(raw).toContain(
+      '<b>💬 Replies from the UzSU Germany team</b>\n<i>3 Oct</i>\n<blockquote>Thanks, we are looking at it.</blockquote>',
+    );
     const markup = h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
     expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['Check another case', 'Main menu']);
   });
@@ -333,7 +338,10 @@ describe('/status, add detail and withdraw', () => {
       'Check another case',
       'Main menu',
     ]);
+    // "Check another case" shows My cases, with the key entry as the last row.
     await tap(h, alice, 'm:check');
+    expect(h.tg.lastTextTo(alice.id)).toContain('Your named cases (1)');
+    await tap(h, alice, 'm:key');
     expect(h.tg.lastTextTo(alice.id)).toContain('Send your private access key');
     await h.send(privateText(alice, result.key));
     expect(h.tg.lastTextTo(alice.id)).toContain(`Case ${result.reference}`);

@@ -49,6 +49,9 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
   await prisma.$connect();
+  // The bot's own username (getMe) is needed for the case links in every
+  // message, the pushes sent below included.
+  await app.bot.init();
   await app.reportPendingDms();
   // Pushes saved before a restart whose debounce has passed go out now;
   // the others get a timer.

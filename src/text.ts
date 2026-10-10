@@ -14,6 +14,67 @@ export const bold = (html: string) => `<b>${html}</b>`;
 /** Monospace, tap-to-copy; escapes its argument. */
 export const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
 
+/** A quoted block; escapes its argument. */
+export const quote = (text: string) => `<blockquote>${escapeHtml(text)}</blockquote>`;
+
+/**
+ * Where the bot's username comes from, for the case deep links. Set once by
+ * createApp from the bot's own getMe answer (botInfo); before that, or
+ * without it, references are shown as plain text.
+ */
+let botUsername: () => string | undefined = () => undefined;
+
+export function setBotUsername(source: () => string | undefined): void {
+  botUsername = source;
+}
+
+/** The deep link that opens a case in the bot: https://t.me/<bot>?start=case_<REF>. */
+export function caseDeepLink(reference: string): string | null {
+  let username: string | undefined;
+  try {
+    username = botUsername();
+  } catch {
+    username = undefined;
+  }
+  return username ? `https://t.me/${username}?start=case_${encodeURIComponent(reference)}` : null;
+}
+
+/**
+ * A case reference as shown in every message: a link to the case in the
+ * bot. Telegram cannot combine code with a link, so the text is plain.
+ */
+export function caseLink(reference: string): string {
+  const url = caseDeepLink(reference);
+  return url ? `<a href="${escapeHtml(url)}">${escapeHtml(reference)}</a>` : escapeHtml(reference);
+}
+
+/**
+ * Packs whole blocks into messages of at most `max` characters as Telegram
+ * counts them (tags not counted), joined by
+ * `separator`, so a block (a blockquote with its heading) is never cut
+ * across two messages. A single block longer than `max` is split by lines.
+ */
+export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\n'): string[] {
+  const parts: string[] = [];
+  let current: string | null = null;
+  for (const block of blocks) {
+    const candidate: string = current === null ? block : `${current}${separator}${block}`;
+    if (visibleLength(candidate) <= max) {
+      current = candidate;
+      continue;
+    }
+    if (current !== null) parts.push(current);
+    current = null;
+    if (visibleLength(block) <= max) {
+      current = block;
+    } else {
+      parts.push(...splitMessage(block, max));
+    }
+  }
+  if (current !== null) parts.push(current);
+  return parts.length > 0 ? parts : [''];
+}
+
 /** Length of HTML as Telegram counts it: tags removed, entities as one character. */
 export function visibleLength(html: string): number {
   return html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#\d+);/g, '_').length;

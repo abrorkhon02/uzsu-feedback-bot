@@ -20,7 +20,7 @@ import {
   type Harness,
   type Submitted,
 } from '../helpers/harness';
-import { groupCallback, groupText, plainText, privateCallback, privateReply, privateText, user, type ApiCall } from '../helpers/telegram';
+import { groupCallback, groupText, plainText, privateCallback, privateReply, privateText, user, type ApiCall, caseLinkHtml } from '../helpers/telegram';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -182,7 +182,7 @@ describe('team buttons', () => {
     });
     // A text mention of the presser, so only they get the reply box.
     expect(String(prompt.call.payload.text)).toBe(
-      `<a href="tg://user?id=${manager.id}">Rita</a>, reply to this message with the result for <code>${result.reference}</code>. The submitter will see it.`,
+      `<a href="tg://user?id=${manager.id}">Rita</a>, reply to this message with the result for ${caseLinkHtml(result.reference)}. The submitter will see it.`,
     );
     expect(prompt.text).toBe(`Rita, reply to this message with the result for ${result.reference}. The submitter will see it.`);
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('RECEIVED');
@@ -194,7 +194,7 @@ describe('team buttons', () => {
     // The prompt and the answer are removed from the topic, and a short silent note confirms it there for 10 seconds.
     expect(teamMessages(h)).toHaveLength(3);
     expect(teamMessages(h).at(-1)!.payload).toMatchObject({
-      text: `Marked ✅ Implemented on <code>${result.reference}</code>.`,
+      text: `Marked ✅ Implemented on ${caseLinkHtml(result.reference)}.`,
       message_thread_id: TEAM_TOPIC,
       disable_notification: true,
     });
@@ -367,9 +367,10 @@ describe('sensitive DM cards', () => {
     expect(h.tg.messagesTo(chair.id)).toHaveLength(chairSent + 1);
     expect(h.tg.messagesTo(chair.id).at(-1)!.payload).toEqual({
       chat_id: chair.id,
-      text: `Marked ❌ Declined on <code>${result.reference}</code>.`,
+      text: `Marked ❌ Declined on ${caseLinkHtml(result.reference)}.`,
       disable_notification: true,
       parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
     });
     expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
     expect(deletedIn(chair.id)).toEqual([prompt.messageId, chairAnswer]);
@@ -672,7 +673,7 @@ describe('/case', () => {
     expect(plainText(view).endsWith(
       'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
     )).toBe(true);
-    expect(view).not.toContain('<a href');
+    expect(view).not.toContain('<a href="https://t.me/c/');
     expect(cardsTo(h, CHATS.team)).toEqual([]);
   });
 
@@ -780,7 +781,7 @@ describe('team text actions in the topic', () => {
     const result = await namedIdea();
     await press(h, odd, 'note', result.caseId);
     expect(String(lastPromptFor(h, odd).payload.text)).toBe(
-      `<a href="tg://user?id=${odd.id}">Tom &lt;b&gt; &amp; Co Ng</a>, reply to this message with the internal note for <code>${result.reference}</code>. The submitter never sees it.`,
+      `<a href="tg://user?id=${odd.id}">Tom &lt;b&gt; &amp; Co Ng</a>, reply to this message with the internal note for ${caseLinkHtml(result.reference)}. The submitter never sees it.`,
     );
     await answerPrompt(h, odd, 'Fine.');
     expect((await h.store.listEvents(result.caseId)).map((e) => e.actorName)).toEqual(['Tom <b> & Co Ng']);
@@ -969,7 +970,7 @@ describe('prompts across a restart, confirmations and repeats', () => {
       { chat_id: deputy.id, message_id: answer },
     ]);
     expect(h.tg.messagesTo(deputy.id).at(-1)!.payload).toMatchObject({
-      text: `Public reply saved on <code>${result.reference}</code>.`,
+      text: `Public reply saved on ${caseLinkHtml(result.reference)}.`,
       disable_notification: true,
     });
     expect(h.tg.scheduled.at(-1)!.ms).toBe(10_000);
@@ -997,7 +998,7 @@ describe('prompts across a restart, confirmations and repeats', () => {
       ['INTERNAL_NOTE', 'Noted after the restart.', manager.id],
     ]);
     expect(teamMessages(h).at(-1)!.payload).toMatchObject({
-      text: `Internal note saved on <code>${result.reference}</code>.`,
+      text: `Internal note saved on ${caseLinkHtml(result.reference)}.`,
       message_thread_id: TEAM_TOPIC,
       disable_notification: true,
     });

@@ -279,8 +279,11 @@ describe('anonymity guarantee', () => {
     expect(submitterRows[0]!.n).toBe(0);
     await h.send(privateText(probe, '/mycases'));
     expect(h.tg.lastTextTo(PROBE_ID)).toBe(
-      'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key (🔍 Check a case).',
+      'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key.',
     );
+    // A case link to their own anonymous case opens only the key prompt.
+    await h.send(privateText(probe, `/start case_${caseA.reference}`));
+    expect(h.tg.lastTextTo(PROBE_ID)).toBe('Send your private access key, for example K7QF-2M9X-H4TR-8WPD.');
     // Opening an anonymous case by its id is refused like an unknown case.
     const sentToProbe = h.tg.messagesTo(PROBE_ID).length;
     await h.send(privateCallback(probe, `m:mine:c:${caseA.caseId}`));

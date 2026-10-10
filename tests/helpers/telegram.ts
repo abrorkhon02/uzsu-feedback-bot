@@ -37,11 +37,13 @@ export interface ApiCall {
 }
 
 /** Tags the bot may use in HTML parse mode. */
-const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="(?:tg:\/\/user\?id=\d+|https:\/\/t\.me\/c\/\d+\/\d+\/\d+)">$|^<\/a>$/;
+const ALLOWED_TAG =
+  /^<(\/?)(b|i|code|blockquote)>$|^<a href="(?:tg:\/\/user\?id=\d+|https:\/\/t\.me\/c\/\d+\/\d+\/\d+|https:\/\/t\.me\/[A-Za-z0-9_]{5,32}\?start=case_[A-Z0-9-]+)">$|^<\/a>$/;
 
 /**
  * Checks text as Telegram's HTML parser would for the subset the bot uses:
- * only b, i, code, tg://user links and t.me/c message links, balanced, and no bare "<", ">" or "&".
+ * only b, i, code, blockquote, tg://user links, t.me/c message links and
+ * t.me case deep links, balanced, and no bare "<", ">" or "&".
  * Returns a description of the first problem, or null.
  */
 export function htmlProblem(text: string): string | null {
@@ -61,6 +63,11 @@ export function htmlProblem(text: string): string | null {
     else if (stack.pop() !== name) return `unbalanced ${token}`;
   }
   return stack.length > 0 ? 'unclosed tag' : null;
+}
+
+/** A case reference as the bot renders it: a deep link to the case in the test bot. */
+export function caseLinkHtml(reference: string): string {
+  return `<a href="https://t.me/${BOT_INFO.username}?start=case_${reference}">${reference}</a>`;
 }
 
 /** Text as the reader sees it: tags removed and entities decoded. */

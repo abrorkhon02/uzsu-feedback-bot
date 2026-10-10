@@ -16,14 +16,14 @@ import {
   toast,
 } from '../copy';
 import { berlinDate, readableDate, shortDate } from '../domain/dates';
-import { normalizeAccessKey } from '../domain/keys';
+import { normalizeAccessKey, normalizeReference } from '../domain/keys';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
 import { isOpen } from '../domain/status';
 import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/types';
 import { logError, type Logger } from '../logger';
 import type { CaseService } from '../services/caseService';
 import type { Delivery } from '../services/delivery';
-import { bold, escapeHtml as esc, splitMessage, withRetry, type Sleep } from '../text';
+import { bold, escapeHtml as esc, packBlocks, withRetry, type Sleep } from '../text';
 import {
   initialSession,
   scrubSession,
@@ -443,7 +443,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       case 'STATUS_CHANGE':
         return event.toStatus ? h.statusChanged(date, event.toStatus, event.text) : null;
       case 'PUBLIC_REPLY':
-        return h.publicReply(date, event.text ?? '');
+        return null; // In the replies section, after History.
       case 'SUBMITTER_ADDITION':
         return h.addition(date, event.text ?? '');
       case 'WITHDRAWN':
@@ -456,16 +456,27 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   async function renderStatus(record: CaseRecord): Promise<string[]> {
     const events = await cases.listEvents(record.id);
     const year = currentYear();
-    const lines = [member.statusHeader(record.reference), ''];
-    lines.push(field(labels.type, esc(caseKindLabel(record.type, record.sentiment, memberTypeLabel))));
-    lines.push(field(labels.to, esc(memberRoute(record))));
-    lines.push(field(labels.sent, `${readableDate(record.submittedOn)}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`));
-    lines.push(field(labels.status, bold(statusText(record.status))));
-    lines.push('', esc(record.body));
-    if (record.solution) lines.push('', bold(`${labels.proposedSolution}:`), esc(record.solution));
+    // Blocks joined by line breaks; a long view is split between blocks
+    // only, so a quoted result, reason or reply is never cut in two.
+    const blocks = [
+      [
+        member.statusHeader(record.reference),
+        '',
+        field(labels.type, esc(caseKindLabel(record.type, record.sentiment, memberTypeLabel))),
+        field(labels.to, esc(memberRoute(record))),
+        field(labels.sent, `${readableDate(record.submittedOn)}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`),
+        field(labels.status, bold(statusText(record.status))),
+      ].join('\n'),
+      `\n${esc(record.body)}`,
+    ];
+    if (record.solution) blocks.push(`\n${bold(`${labels.proposedSolution}:`)}\n${esc(record.solution)}`);
     const history = events.map((e) => eventLine(e, year)).filter((l): l is string => l !== null);
-    if (history.length > 0) lines.push('', bold(`${labels.history}:`), ...history);
-    return splitMessage(lines.join('\n'));
+    if (history.length > 0) blocks.push(`\n${bold(`${labels.history}:`)}`, ...history);
+    const replies = events.filter((e) => e.kind === 'PUBLIC_REPLY' && e.text);
+    if (replies.length > 0) {
+      blocks.push(`\n${member.repliesTitle}`, ...replies.map((e) => member.replyEntry(shortDate(e.occurredOn, year), e.text!)));
+    }
+    return packBlocks(blocks);
   }
 
   /** Sends the status view and links its buttons to the case for STATUS_CONTEXT_TTL_MS. */
@@ -500,9 +511,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
    * case. Matched by the Telegram id stored with named cases only, so an
    * anonymous case can never appear. Page numbers start at 0.
    */
-  async function myCasesScreen(ctx: BotContext, page: number): Promise<{ text: string; keyboard?: InlineKeyboard }> {
+  async function myCasesScreen(ctx: BotContext, page: number): Promise<{ text: string; keyboard: InlineKeyboard }> {
+    // The last row always offers the key entry, for anonymous cases.
+    const keyOnly = () => new InlineKeyboard().text(buttons.useKey, 'm:key');
     const userId = ctx.from?.id;
-    if (userId === undefined) return { text: member.myCasesEmpty };
+    if (userId === undefined) return { text: member.myCasesEmpty, keyboard: keyOnly() };
     let { total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
     const pages = Math.max(1, Math.ceil(total / MY_CASES_PAGE));
     if (total > 0 && records.length === 0) {
@@ -510,7 +523,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       page = pages - 1;
       ({ total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE));
     }
-    if (total === 0) return { text: member.myCasesEmpty };
+    if (total === 0) return { text: member.myCasesEmpty, keyboard: keyOnly() };
     // One case per row, then Prev and Next on one row when there are more pages.
     const keyboard = new InlineKeyboard();
     records.forEach((record, index) => {
@@ -521,14 +534,14 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     if (pages > 1) keyboard.row();
     if (page > 0) keyboard.text(buttons.previous, `m:mine:p:${page - 1}`);
     if (page < pages - 1) keyboard.text(buttons.next, `m:mine:p:${page + 1}`);
+    keyboard.row().text(buttons.useKey, 'm:key');
     return { text: member.myCasesTitle(total, page + 1, pages), keyboard };
   }
 
   async function showMyCases(ctx: BotContext): Promise<void> {
     await reset(ctx);
     const { text, keyboard } = await myCasesScreen(ctx, 0);
-    if (keyboard) await ctx.reply(text, { reply_markup: keyboard });
-    else await sendMenu(ctx, text);
+    await ctx.reply(text, { reply_markup: keyboard });
   }
 
   /** A case of the sender's own: named, and submitted by this Telegram user. Null otherwise. */
@@ -568,7 +581,20 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await sendMenu(ctx, member.menuPrompt);
   }
 
-  priv.command('start', (ctx) => startNewCase(ctx, true));
+  // /start case_<REF>: a case link from a message (reviewers are handled
+  // in the reviewer flow first). The member's own named case opens its
+  // status view; anything else opens the key prompt, with no hint whether
+  // such a case exists. Any other /start starts a new case as before.
+  priv.command('start', async (ctx) => {
+    const link = /^case_(\S*)$/.exec(ctx.match.trim());
+    if (!link) return startNewCase(ctx, true);
+    const reference = normalizeReference(link[1]!);
+    const found = reference ? await cases.findByReference(reference) : null;
+    const record = found ? await ownCase(ctx, found.id) : null;
+    if (!record) return askKey(ctx);
+    await reset(ctx);
+    await sendStatusView(ctx, record);
+  });
   priv.command('new', (ctx) => startNewCase(ctx));
   priv.hears(menu.newCase, (ctx) => startNewCase(ctx));
 
@@ -610,7 +636,14 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       if (tapped !== ctx.session.builderId) await stripButtons(ctx, tapped);
       return startNewCase(ctx);
     }
+    // "Check another case" under a status view: the member's own named cases,
+    // with the key entry as the last row. Nothing ties the viewed case to the list.
     if (data === 'm:check') {
+      await ctx.answerCallbackQuery();
+      await stripButtons(ctx, tapped);
+      return showMyCases(ctx);
+    }
+    if (data === 'm:key') {
       await ctx.answerCallbackQuery();
       await stripButtons(ctx, tapped);
       return askKey(ctx);
@@ -632,7 +665,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       await ctx.answerCallbackQuery();
       const { text, keyboard } = await myCasesScreen(ctx, Number(pageMatch[1]));
       try {
-        await ctx.editMessageText(text, keyboard ? { reply_markup: keyboard } : {});
+        await ctx.editMessageText(text, { reply_markup: keyboard });
       } catch (error) {
         if (!(error instanceof Error && /not modified/i.test(error.message))) logError(logger, error, 'my_cases_edit_failed');
       }
