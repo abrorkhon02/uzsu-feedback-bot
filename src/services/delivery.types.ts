@@ -1,5 +1,5 @@
 import type { CaseEventRecord } from '../domain/domain.types';
-import type { REVIEWER_ACTIONS } from './delivery';
+import type { REVIEWER_ACTIONS } from './card';
 import type { Schedule } from '../scheduler.types';
 export interface PushTiming {
   delayMs: number;
@@ -24,20 +24,6 @@ export interface RefreshResult {
 }
 
 export type CardRefreshedListener = (caseId: string, chatId: number) => void;
-
-export interface CardPlace {
-  chatId: number;
-  threadId: number | null;
-}
-
-export interface MessagePlace extends CardPlace {
-  messageId: number;
-}
-
-export interface TeamCardView {
-  text: string;
-  live: MessagePlace | null;
-}
 
 export interface PostEventOptions {
   excludeChatId?: number;

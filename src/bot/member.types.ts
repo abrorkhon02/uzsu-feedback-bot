@@ -1,10 +1,11 @@
+import type { CaseRecord } from '../domain/domain.types';
+import type { BotContext, SessionData } from './context.types';
 import type { InlineKeyboard } from 'grammy';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
 import type { CaseService } from '../services/caseService';
 import type { Delivery } from '../services/delivery';
 import type { PurgingMemoryStorage } from './sessionStorage';
 import type { Sleep } from '../text.types';
-import type { SessionData } from './context.types';
 import type { RoutingConfig } from '../config.types';
 import type { Logger } from '../logger.types';
 
@@ -39,4 +40,22 @@ export interface Screen {
 export interface ShowStepOptions {
   edit: boolean;
   intro?: boolean;
+}
+
+export interface MemberActions {
+  stripButtons: (ctx: BotContext, messageId: number | null | undefined) => Promise<void>;
+  reset: (ctx: BotContext) => Promise<void>;
+  onBuilder: (ctx: BotContext) => boolean;
+  showStep: (ctx: BotContext, step: BuilderStep, options: ShowStepOptions) => Promise<void>;
+  sendMenu: (ctx: BotContext, text: string) => Promise<void>;
+  startNewCase: (ctx: BotContext, intro?: boolean) => Promise<void>;
+  submit: (ctx: BotContext) => Promise<void>;
+  sendStatusView: (ctx: BotContext, record: CaseRecord) => Promise<void>;
+  lookUp: (ctx: BotContext, key: string) => Promise<void>;
+  myCasesScreen: (ctx: BotContext, page: number) => Promise<Screen>;
+  showMyCases: (ctx: BotContext) => Promise<void>;
+  ownCase: (ctx: BotContext, caseId: string) => Promise<CaseRecord | null>;
+  askKey: (ctx: BotContext) => Promise<void>;
+  statusCaseId: (ctx: BotContext) => string | null;
+  stale: (ctx: BotContext) => Promise<void>;
 }

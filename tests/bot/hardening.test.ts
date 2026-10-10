@@ -1,9 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
-import { MAX_REVIEWER_TEXT, member } from '../../src/copy';
 import { DAILY_ADDITION_LIMIT } from '../../src/services/caseService';
-import { PUSH_DELAY_MS } from '../../src/services/delivery';
+import { PUSH_DELAY_MS } from '../../src/services/pushes';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import { visibleLength } from '../../src/text';
 import {
@@ -23,6 +22,8 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { groupCallback, groupText, plainText, privateText, user } from '../helpers/telegram';
+import { MAX_REVIEWER_TEXT } from '../../src/copy/common';
+import { member } from '../../src/copy/member';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -256,7 +257,7 @@ describe('item 6: durable pushes to named submitters', () => {
   it('retries a failed public reply push, and gives up when the bot is blocked', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Thanks.', 'PUBLIC_REPLY');
-    if (r.ok) h.app.delivery.queuePush(r.record.id);
+    if (r.ok) h.app.pushes.queue(r.record.id);
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
     await elapse(h);
     expect(await h.store.listPushPending()).toHaveLength(1);
@@ -491,13 +492,13 @@ describe('round 3: push order and single dispatch', () => {
   it('sends a failed reply together with the later updates, in seq order', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const first = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'First reply.', 'PUBLIC_REPLY');
-    if (first.ok) h.app.delivery.queuePush(result.caseId);
+    if (first.ok) h.app.pushes.queue(result.caseId);
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
     await elapse(h);
     expect(pushesTo(alice.id)).toEqual([]);
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Second reply.', 'PUBLIC_REPLY');
-    h.app.delivery.queuePush(result.caseId);
+    h.app.pushes.queue(result.caseId);
     await elapse(h);
     expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith('Updates on your case'))).toEqual([
       `Updates on your case ${result.reference}:\n\n• Reply:\nFirst reply.\n\n• Status: 👀 Seen\n\n• Reply:\nSecond reply.\n\nUzSU Germany team`,
@@ -793,7 +794,7 @@ describe('round 12: one push per burst of updates', () => {
       const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, body, 'PUBLIC_REPLY');
       expect(r.ok).toBe(true);
     }
-    h.app.delivery.queuePush(result.caseId);
+    h.app.pushes.queue(result.caseId);
     await elapse(h);
     const sent = pushes().map((m) => String(m.payload.text));
     expect(sent.length).toBeGreaterThan(1);

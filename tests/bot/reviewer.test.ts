@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
+import { renderCard } from '../../src/services/card';
+import { visibleLength } from '../../src/text';
 import {
   CHATS,
   PEOPLE,
@@ -635,6 +637,37 @@ describe('/case', () => {
     }
     // Their copies are untouched.
     for (const r of SENSITIVE) expect(cardsTo(h, r.id)).toHaveLength(r.id === chair.id ? 2 : 1);
+  });
+
+  it('keeps the read-only view within Telegram\'s length limit when the card is close to it', async () => {
+    const result = await submitCase(h, alice, {
+      type: 'IDEA',
+      department: 'IT',
+      body: 'b'.repeat(1200),
+      solution: 's'.repeat(1200),
+      anonymous: false,
+    });
+    const cardLength = async () => {
+      const record = (await h.store.findCaseById(result.caseId))!;
+      return visibleLength(renderCard(record, await h.store.listEvents(result.caseId), h.routing, 2026));
+    };
+    await act(h, manager, 'note', result.caseId, 'n'.repeat(800));
+    const withOne = await cardLength();
+    await act(h, manager, 'note', result.caseId, 'm'.repeat(100));
+    const entry = (await cardLength()) - withOne - 100;
+    const fill = 4090 - (await cardLength()) - entry;
+    expect(fill).toBeGreaterThan(0);
+    expect(fill).toBeLessThanOrEqual(800);
+    await act(h, manager, 'note', result.caseId, 'x'.repeat(fill));
+    expect(await cardLength()).toBe(4090);
+
+    const before = h.tg.calls.length;
+    await h.send(privateText(manager, `/case ${result.reference}`));
+    expect(h.tg.calls.slice(before).filter((c) => c.failed)).toEqual([]);
+    const view = String(h.tg.messagesTo(manager.id).at(-1)!.payload.text);
+    expect(visibleLength(view)).toBeLessThanOrEqual(4096);
+    expect(plainText(view)).toContain(result.reference);
+    expect(plainText(view).endsWith('Open the live card in the team topic')).toBe(true);
   });
 
   it('shows a team case read-only in a manager\'s private chat, with a link to the live card, and sends nothing to the team chat', async () => {

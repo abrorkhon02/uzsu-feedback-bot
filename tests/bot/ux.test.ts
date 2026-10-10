@@ -1,5 +1,4 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { memberCommands, profile } from '../../src/copy';
 import { visibleLength } from '../../src/text';
 import {
   CHATS,
@@ -19,6 +18,7 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { groupText, plainText, privateCallback, privateText, user } from '../helpers/telegram';
+import { memberCommands, profile } from '../../src/copy/commands';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const { manager, outsider } = PEOPLE;

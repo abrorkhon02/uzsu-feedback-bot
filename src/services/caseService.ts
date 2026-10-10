@@ -9,7 +9,6 @@ import { canWithdraw, checkReviewerTransition, isOpen } from '../domain/status';
 import type {
   CaseDraftInput,
   CaseEventKind,
-  CaseEventRecord,
   CaseRecord,
   Clock,
   ReviewerTargetStatus,
@@ -94,18 +93,6 @@ export class CaseService {
   public async findByAccessKey(key: string): Promise<CaseRecord | null> {
     const hash = hashAccessKey(key);
     return hash ? this.store.findCaseByAccessKeyHash(hash) : null;
-  }
-
-  public findById(id: string): Promise<CaseRecord | null> {
-    return this.store.findCaseById(id);
-  }
-
-  public findByReference(reference: string): Promise<CaseRecord | null> {
-    return this.store.findCaseByReference(reference);
-  }
-
-  public listEvents(caseId: string): Promise<CaseEventRecord[]> {
-    return this.store.listEvents(caseId);
   }
 
   public async addDetail(

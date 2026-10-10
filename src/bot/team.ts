@@ -1,12 +1,15 @@
 import { Composer } from 'grammy';
-import { findDepartment, isSwitchUser, TEAM_ROUTE } from '../config';
-import { caseKindLabel, groupCommandNames, managerCommands, reviewer, switchCommandNames, team, teamCommandAliases } from '../copy';
+import { findDepartment, isReviewer, TEAM_ROUTE } from '../config';
 import { berlinDate, daysBetween } from '../domain/dates';
 import { normalizeReference } from '../domain/keys';
 import { logError } from '../logger';
-import { realSchedule } from './reviewer';
+import { deleteQuietly, sendSelfDeleting } from './chatMessages';
 import type { TeamDeps, TopicCaseDeps } from './team.types';
 import type { BotContext } from './context.types';
+import { caseKindLabel } from '../copy/common';
+import { groupCommandNames, managerCommands, switchCommandNames, teamCommandAliases } from '../copy/commands';
+import { reviewer } from '../copy/reviewer';
+import { team } from '../copy/team';
 
 const TEAM_REPLY_TTL_MS = 30 * 1000;
 const CASES_TTL_MS = 2 * 60 * 1000;
@@ -16,20 +19,11 @@ const GROUP_HELP_TTL_MS = 30 * 1000;
 
 /** Any reference other than a released team case gets the same reply as an unknown one, so it reveals nothing. */
 export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
-  const { routing, cases, delivery, logger, api } = deps;
-  const schedule = deps.schedule ?? realSchedule;
+  const { routing, cases, delivery, logger, api, schedule } = deps;
 
   async function inTopic(text: string): Promise<void> {
     try {
-      const sent = await api.sendMessage(routing.team.chatId, text, {
-        disable_notification: true,
-        message_thread_id: routing.team.topicId,
-      });
-      schedule(() => {
-        api.deleteMessage(sent.chat.id, sent.message_id).catch(() => {
-          // Without delete rights the message stays.
-        });
-      }, GROUP_CONFIRM_TTL_MS);
+      await sendSelfDeleting(api, schedule, routing.team.chatId, text, GROUP_CONFIRM_TTL_MS, routing.team.topicId);
     } catch (error) {
       logError(logger, error, 'team_message_failed');
     }
@@ -38,7 +32,7 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
   return async (args: string) => {
     const reference = normalizeReference(args);
     if (!reference) return inTopic(reviewer.caseUsage);
-    const record = await cases.findByReference(reference);
+    const record = await cases.store.findCaseByReference(reference);
     if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
       const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
       try {
@@ -54,9 +48,7 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
 const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !== 'case');
 
 export function teamComposer(deps: TeamDeps): Composer<BotContext> {
-  const { routing, cases, delivery, settings, board, logger, api } = deps;
-  const now = deps.now ?? Date.now;
-  const schedule = deps.schedule ?? realSchedule;
+  const { routing, cases, delivery, settings, board, logger, api, now, schedule } = deps;
   const composer = new Composer<BotContext>();
 
   // The bot acts only in the configured team chat: it leaves every other group or channel at once,
@@ -83,25 +75,9 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   });
 
-  async function quietDelete(chatId: number, messageId: number): Promise<void> {
-    try {
-      await api.deleteMessage(chatId, messageId);
-    } catch {
-      // Without delete rights the message stays.
-    }
-  }
-
-  async function selfDeleting(chatId: number, text: string, ttl: number, threadId?: number): Promise<void> {
-    const sent = await api.sendMessage(chatId, text, {
-      disable_notification: true,
-      ...(threadId ? { message_thread_id: threadId } : {}),
-    });
-    schedule(() => void quietDelete(sent.chat.id, sent.message_id), ttl);
-  }
-
   async function answer(ctx: BotContext, text: string, ttl = TEAM_REPLY_TTL_MS): Promise<void> {
     try {
-      await selfDeleting(ctx.from!.id, text, ttl);
+      await sendSelfDeleting(api, schedule, ctx.from!.id, text, ttl);
     } catch (error) {
       logError(logger, error, 'manager_dm_failed');
     }
@@ -109,7 +85,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
 
   async function inTopic(text: string, ttl: number): Promise<void> {
     try {
-      await selfDeleting(routing.team.chatId, text, ttl, routing.team.topicId);
+      await sendSelfDeleting(api, schedule, routing.team.chatId, text, ttl, routing.team.topicId);
     } catch (error) {
       logError(logger, error, 'team_message_failed');
     }
@@ -193,7 +169,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   composer.chatType('private').command(commandNames, async (ctx, next) => {
     const name = commandName(ctx);
     const from = ctx.from.id;
-    if (switchCommandNames.includes(name) && isSwitchUser(routing, from)) {
+    if (switchCommandNames.includes(name) && isReviewer(routing, from)) {
       await runSwitch(name, ctx.chat.id, ctx, (text) => answer(ctx, text));
       return;
     }
@@ -208,7 +184,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     const name = commandName(ctx);
 
     if (!groupCommandNames.includes(name)) return;
-    await quietDelete(ctx.chat.id, msg.message_id);
+    await deleteQuietly(api, ctx.chat.id, msg.message_id);
     if (name === 'case') {
       if (!isManager(ctx)) return;
       if (ctx.match.trim() === '') return deps.askCaseReference(ctx);

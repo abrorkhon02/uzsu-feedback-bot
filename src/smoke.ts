@@ -4,10 +4,10 @@ import { PrismaClient } from '@prisma/client';
 import { Api } from 'grammy';
 import { ConfigError, loadRouting, parseEnv } from './config';
 import { privateMenus } from './bot/profile';
-import { groupAdminCommands, groupCommands, memberCommands } from './copy';
 import type { Command } from './bot/profile.types';
 import type { AppliedMigration, CheckResult, ExpectedMenu, MigrationRow, SmokeApi, SmokeDeps } from './smoke.types';
 import type { RoutingConfig } from './config.types';
+import { groupAdminCommands, groupCommands, memberCommands } from './copy/commands';
 
 // Read-only post-deploy check: it never sends, edits, pins or deletes anything, runs SELECT only,
 // and never prints the bot token or the database URL, errors included.

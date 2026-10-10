@@ -1,11 +1,10 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
-import { isSwitchUser } from './config';
-import { DAILY_CASE_LIMIT, toast } from './copy';
+import { isReviewer } from './config';
 import { systemClock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
 import { logError } from './logger';
 import { memberComposer } from './bot/member';
-import { realSchedule, reviewerFlow } from './bot/reviewer';
+import { reviewerFlow } from './bot/reviewer';
 import { syncProfile } from './bot/profile';
 import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
@@ -15,11 +14,15 @@ import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, setBotUsername } from './text';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { CaseService } from './services/caseService';
-import { Delivery, PUSH_DELAY_MS } from './services/delivery';
+import { Delivery } from './services/delivery';
+import { PUSH_DELAY_MS, SubmitterPushes } from './services/pushes';
 import { runRetention } from './services/retention';
 import type { AppOptions, App } from './app.types';
 import type { BotContext, SessionData } from './bot/context.types';
 import type { RoutingConfig } from './config.types';
+import { realSchedule } from './scheduler';
+import { DAILY_CASE_LIMIT } from './copy/common';
+import { toast } from './copy/member';
 
 const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
 
@@ -40,7 +43,7 @@ const htmlParseMode: Transformer = (prev, method, payload, signal) => {
 };
 
 function mayBeQuiet(routing: RoutingConfig, chatId: number): boolean {
-  return chatId === routing.team.chatId || isSwitchUser(routing, chatId);
+  return chatId === routing.team.chatId || isReviewer(routing, chatId);
 }
 
 export function createApp(options: AppOptions): App {
@@ -74,10 +77,12 @@ export function createApp(options: AppOptions): App {
     return prev(method, payload, signal);
   });
   const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board, {
+  const schedule = options.schedule ?? realSchedule;
+  const pushes = new SubmitterPushes(bot.api, cases, options.logger, clock, {
     delayMs: PUSH_DELAY_MS,
-    schedule: options.pushSchedule ?? options.schedule ?? realSchedule,
+    schedule: options.pushSchedule ?? schedule,
   });
+  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board, pushes);
   const rateLimiter = new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -91,7 +96,7 @@ export function createApp(options: AppOptions): App {
     delivery,
     logger: options.logger,
     api: bot.api,
-    schedule: options.schedule ?? realSchedule,
+    schedule,
   });
   // Reviewer handlers run after the team commands: a reviewer's answer to a forced-reply prompt
   // in a private chat must not reach the member flow.
@@ -99,10 +104,11 @@ export function createApp(options: AppOptions): App {
     routing: options.routing,
     cases,
     delivery,
+    pushes,
     logger: options.logger,
     api: bot.api,
     now,
-    schedule: options.schedule ?? realSchedule,
+    schedule,
     topicCase,
   });
   bot.use(
@@ -115,7 +121,7 @@ export function createApp(options: AppOptions): App {
       logger: options.logger,
       api: bot.api,
       now,
-      schedule: options.schedule ?? realSchedule,
+      schedule,
       topicCase,
       askCaseReference: reviewers.askCaseReference,
     }),
@@ -143,7 +149,8 @@ export function createApp(options: AppOptions): App {
     delivery,
     sessions,
     runBatch: () => delivery.runBatch(),
-    dispatchDuePushes: () => delivery.dispatchDuePushes(),
+    pushes,
+    dispatchDuePushes: () => pushes.dispatchDue(),
     reportPendingDms: () => delivery.reportPendingDms(),
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),

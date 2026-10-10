@@ -1,5 +1,4 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { groupAdminCommands, groupCommands, managerCommands, memberCommands, teamCommandAliases } from '../../src/copy';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
   CHATS,
@@ -19,6 +18,13 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { botMembership, groupText, plainText, privateText, scopeKey, user } from '../helpers/telegram';
+import {
+  groupAdminCommands,
+  groupCommands,
+  managerCommands,
+  memberCommands,
+  teamCommandAliases,
+} from '../../src/copy/commands';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');

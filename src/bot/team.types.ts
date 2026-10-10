@@ -16,8 +16,8 @@ export interface TeamDeps {
   board: Board;
   logger: Logger;
   api: Api;
-  now?: () => number;
-  schedule?: Schedule;
+  now: () => number;
+  schedule: Schedule;
   topicCase: (args: string) => Promise<void>;
   askCaseReference: (ctx: BotContext) => Promise<void>;
 }
@@ -28,5 +28,5 @@ export interface TopicCaseDeps {
   delivery: Delivery;
   logger: Logger;
   api: Api;
-  schedule?: Schedule;
+  schedule: Schedule;
 }
