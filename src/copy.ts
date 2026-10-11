@@ -374,10 +374,10 @@ export const team = {
 
 /** The bot's profile texts (plain text, set through the Bot API). */
 export const profile = {
-  shortDescription: 'Send ideas, feedback and concerns to UzSU Germany, named or anonymous.',
+  shortDescription: 'Ideas, praise, complaints, hot takes: this toaster takes them all. Named or anonymous.',
   description:
-    'Send ideas, feedback and concerns to UzSU Germany, with your name or anonymously.\n' +
-    'Anonymous means the team is never told who sent it.\n' +
+    'Ideas, praise, complaints, hot takes: this toaster takes them all. 🍞\n' +
+    'Send with your name or anonymously. Anonymous means the team is never told who sent it.\n' +
     '/privacy explains what is stored and who reads what.',
 };
 
