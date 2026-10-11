@@ -693,9 +693,7 @@ describe("joining an allowed group", () => {
       .callsOf("sendMessage")
       .map((c) => String(c.payload.text));
     expect(teamHello).toContain("Toaster online!");
-    expect(standbyHello).toContain(
-      "open @" + h.app.bot.botInfo.username + " and press Start",
-    );
+    expect(standbyHello).toContain(`Find me at @${h.app.bot.botInfo.username}.`);
   });
 
   it("says nothing when only its rights change", async () => {
