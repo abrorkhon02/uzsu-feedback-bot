@@ -40,6 +40,9 @@ async function syncCommands(api: Api, commands: readonly Command[], scope: Comma
   return true;
 }
 
+// A menu only shows commands; who may use them is still decided by the
+// routing lists. A failure is logged by name and code (never an id) and does
+// not stop the bot.
 export async function syncProfile(api: Api, logger: Logger, routing: RoutingConfig): Promise<ProfileSyncResult> {
   const result: ProfileSyncResult = {
     commands: false,

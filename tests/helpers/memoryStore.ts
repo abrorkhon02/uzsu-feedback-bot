@@ -16,7 +16,6 @@ import type {
   NewCaseData,
   NewEventData,
   PendingDmCounts,
-  QueueNoticeOptions,
 } from '../../src/store/store.types';
 import { ReferenceTakenError } from '../../src/store/errors';
 
@@ -179,24 +178,11 @@ export class MemoryCaseStore implements CaseStore {
   public setCardMessage(copyId: string, messageId: number, threadId: number | null, notices: NewCardNotice[] = []): Promise<void> {
     const copy = this.cards.get(copyId);
     if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false, refreshPending: false });
-    return this.queueNotices(notices, { rearm: true });
+    return this.addNotices(notices, true);
   }
 
-  public queueNotices(notices: NewCardNotice[], options: QueueNoticeOptions = {}): Promise<void> {
-    try {
-      for (const notice of notices) this.checkNotice(notice);
-    } catch (error) {
-      return Promise.reject(error instanceof Error ? error : new Error('queue failed'));
-    }
-    for (const notice of notices) {
-      const existing = [...this.notices.values()].find((n) => n.cardId === notice.cardId && n.eventId === notice.eventId);
-      if (existing) {
-        if (options.rearm) existing.deliveryPending = true;
-        continue;
-      }
-      this.notices.set(notice.id, { ...notice, deliveryPending: true });
-    }
-    return Promise.resolve();
+  public queueNotices(notices: NewCardNotice[]): Promise<void> {
+    return this.addNotices(notices, false);
   }
 
   public listPendingNotices(cardId: string): Promise<CardNotice[]> {
@@ -410,6 +396,23 @@ export class MemoryCaseStore implements CaseStore {
     return [...this.cases.values()].filter(
       (row) => CLOSED_STATUSES.includes(row.status) && row.closedOn !== null && row.closedOn <= cutoff,
     );
+  }
+
+  private addNotices(notices: NewCardNotice[], rearm: boolean): Promise<void> {
+    try {
+      for (const notice of notices) this.checkNotice(notice);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error('queue failed'));
+    }
+    for (const notice of notices) {
+      const existing = [...this.notices.values()].find((n) => n.cardId === notice.cardId && n.eventId === notice.eventId);
+      if (existing) {
+        if (rearm) existing.deliveryPending = true;
+        continue;
+      }
+      this.notices.set(notice.id, { ...notice, deliveryPending: true });
+    }
+    return Promise.resolve();
   }
 }
 

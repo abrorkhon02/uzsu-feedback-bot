@@ -157,12 +157,12 @@ describe('round 6: anonymous actions are written and delivered at once', () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
     const original = h.store.queueNotices.bind(h.store);
     let failOnce = true;
-    h.store.queueNotices = (notices, options) => {
+    h.store.queueNotices = (notices) => {
       if (failOnce) {
         failOnce = false;
         return Promise.reject(new Error('simulated database failure'));
       }
-      return original(notices, options);
+      return original(notices);
     };
     await h.send(privateText(anon, `/status ${result.key}`));
     await tap(h, anon, 'm:detail');
