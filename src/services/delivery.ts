@@ -13,7 +13,7 @@ import type {
   NewCardNotice,
 } from '../domain/domain.types';
 import { newId } from '../domain/keys';
-import { deleteQuietly } from '../bot/chatMessages';
+import { deleteQuietly } from './chatMessages';
 import { KeyedLock } from '../keyedLock';
 import { logError } from '../logger';
 import type { Logger } from '../logger.types';

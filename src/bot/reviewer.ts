@@ -8,7 +8,7 @@ import { logError } from '../logger';
 import { REVIEWER_ACTIONS } from '../services/card';
 import type { ReviewerAction } from '../services/delivery.types';
 import { topicMessageLink } from '../text';
-import { deleteQuietly, sendSelfDeleting } from './chatMessages';
+import { deleteQuietly, sendSelfDeleting } from '../services/chatMessages';
 import type { BotContext } from './context.types';
 import { reviewerName } from './names';
 import { cardChatOf, isAuthorized, isManagerInTopic, mayAnswer, visible } from './reviewerAccess';

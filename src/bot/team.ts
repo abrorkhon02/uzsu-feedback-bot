@@ -3,7 +3,7 @@ import { findDepartment, isStaff, TEAM_ROUTE } from '../config';
 import { berlinDate, daysBetween } from '../domain/dates';
 import { normalizeReference } from '../domain/keys';
 import { logError } from '../logger';
-import { deleteQuietly, sendSelfDeleting } from './chatMessages';
+import { deleteQuietly, sendSelfDeleting } from '../services/chatMessages';
 import type { TeamDeps, TopicCaseDeps } from './team.types';
 import type { BotContext } from './context.types';
 import { caseKindLabel } from '../copy/common';
@@ -17,17 +17,19 @@ const CASES_MAX_LINES = 30;
 const GROUP_CONFIRM_TTL_MS = 15 * 1000;
 const GROUP_HELP_TTL_MS = 30 * 1000;
 
+async function postInTopic(deps: TopicCaseDeps, text: string, ttl: number): Promise<void> {
+  const { routing, logger, api, schedule } = deps;
+  try {
+    await sendSelfDeleting(api, schedule, routing.team.chatId, text, ttl, routing.team.topicId);
+  } catch (error) {
+    logError(logger, error, 'team_message_failed');
+  }
+}
+
 /** Any reference other than a released team case gets the same reply as an unknown one, so it reveals nothing. */
 export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
-  const { routing, cases, delivery, logger, api, schedule } = deps;
-
-  async function inTopic(text: string): Promise<void> {
-    try {
-      await sendSelfDeleting(api, schedule, routing.team.chatId, text, GROUP_CONFIRM_TTL_MS, routing.team.topicId);
-    } catch (error) {
-      logError(logger, error, 'team_message_failed');
-    }
-  }
+  const { routing, cases, delivery, logger } = deps;
+  const inTopic = (text: string) => postInTopic(deps, text, GROUP_CONFIRM_TTL_MS);
 
   return async (args: string) => {
     const reference = normalizeReference(args);
@@ -83,13 +85,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   }
 
-  async function inTopic(text: string, ttl: number): Promise<void> {
-    try {
-      await sendSelfDeleting(api, schedule, routing.team.chatId, text, ttl, routing.team.topicId);
-    } catch (error) {
-      logError(logger, error, 'team_message_failed');
-    }
-  }
+  const inTopic = (text: string, ttl: number) => postInTopic(deps, text, ttl);
 
   /** In person, not as an anonymous admin. */
   function isManager(ctx: BotContext): boolean {
