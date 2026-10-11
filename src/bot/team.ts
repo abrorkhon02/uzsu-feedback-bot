@@ -28,13 +28,13 @@ async function postInTopic(deps: TopicCaseDeps, text: string, ttl: number): Prom
 
 /** Any reference other than a released team case gets the same reply as an unknown one, so it reveals nothing. */
 export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
-  const { routing, cases, delivery, logger } = deps;
+  const { routing, store, delivery, logger } = deps;
   const inTopic = (text: string) => postInTopic(deps, text, GROUP_CONFIRM_TTL_MS);
 
   return async (args: string) => {
     const reference = normalizeReference(args);
     if (!reference) return inTopic(reviewer.caseUsage);
-    const record = await cases.store.findCaseByReference(reference);
+    const record = await store.findCaseByReference(reference);
     if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
       const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
       try {
@@ -50,7 +50,7 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
 const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !== 'case');
 
 export function teamComposer(deps: TeamDeps): Composer<BotContext> {
-  const { routing, cases, delivery, settings, board, logger, api, now, schedule } = deps;
+  const { routing, store, delivery, settings, board, logger, api, now, schedule } = deps;
   const composer = new Composer<BotContext>();
 
   // The bot acts only in the configured team chat: it leaves every other group or channel at once,
@@ -98,7 +98,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   }
 
   async function openCases() {
-    return cases.store.listOpenCases(TEAM_ROUTE);
+    return store.listOpenCases(TEAM_ROUTE);
   }
 
   async function runSwitch(name: string, chatId: number, ctx: BotContext, say: (text: string) => Promise<void>): Promise<void> {

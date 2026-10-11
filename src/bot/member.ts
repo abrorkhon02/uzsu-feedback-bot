@@ -20,7 +20,7 @@ const MY_CASE = new RegExp(`^m:mine:c:(${UUID_SOURCE})$`);
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
 
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
-  const { routing, cases, delivery, rateLimiter, logger, sessions } = deps;
+  const { routing, cases, store, delivery, rateLimiter, logger, sessions } = deps;
   const composer = new Composer<BotContext>();
   const priv = composer.chatType('private');
 
@@ -50,7 +50,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     const link = /^case_(\S*)$/.exec(ctx.match.trim());
     if (!link) return startNewCase(ctx, true);
     const reference = normalizeReference(link[1]!);
-    const found = reference ? await cases.store.findCaseByReference(reference) : null;
+    const found = reference ? await store.findCaseByReference(reference) : null;
     const record = found ? await ownCase(ctx, found.id) : null;
     if (!record) return askKey(ctx);
     await reset(ctx);
@@ -280,7 +280,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await ctx.editMessageText(result.ok ? member.withdrawn : member.caseClosed);
         if (result.ok) await delivery.deliverSubmitterEvent(result.record, result.event);
       }
-      const record = await cases.store.findCaseById(caseId);
+      const record = await store.findCaseById(caseId);
       await reset(ctx);
       if (record) await sendStatusView(ctx, record);
       return;
@@ -326,7 +326,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await ctx.reply(member.additionSaved);
         await delivery.deliverSubmitterEvent(result.record, result.event);
       }
-      const record = await cases.store.findCaseById(caseId);
+      const record = await store.findCaseById(caseId);
       if (record) await sendStatusView(ctx, record);
       return;
     }

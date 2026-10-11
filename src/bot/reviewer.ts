@@ -32,7 +32,7 @@ const CONFIRM_TTL_MS = 10 * 1000;
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID_SOURCE})$`);
 
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
-  const { routing, cases, delivery, pushes, logger, api, now, schedule } = deps;
+  const { routing, cases, store, delivery, pushes, logger, api, now, schedule } = deps;
   const composer = new Composer<BotContext>();
   const quietDelete = (chatId: number, messageId: number) => deleteQuietly(api, chatId, messageId);
   const prompts = new PromptBook(now, quietDelete);
@@ -65,7 +65,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
 
   function recoverPrompt(ctx: BotContext, replyTo: Message, form: PromptForm): Promise<PendingPrompt | null> {
     return prompts.recover(ctx.chat!.id, ctx.me.id, replyTo, form, async (reference) => {
-      const record = await cases.store.findCaseByReference(reference);
+      const record = await store.findCaseByReference(reference);
       return record?.id ?? null;
     });
   }
@@ -106,14 +106,14 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   async function isCurrentCard(ctx: BotContext, record: CaseRecord): Promise<boolean> {
     const pressed = ctx.callbackQuery?.message?.message_id;
     const cardChat = cardChatOf(routing, record, ctx.from!.id);
-    const copy = (await cases.store.listCards(record.id)).find((c) => c.chatId === cardChat);
+    const copy = (await store.listCards(record.id)).find((c) => c.chatId === cardChat);
     return pressed !== undefined && copy?.messageId === pressed;
   }
 
   composer.callbackQuery(CALLBACK, async (ctx) => {
     const action = ctx.match[1] as ReviewerAction;
     const caseId = ctx.match[2]!;
-    const record = await cases.store.findCaseById(caseId);
+    const record = await store.findCaseById(caseId);
     if (!visible(record) || !isAuthorized(routing, ctx, record)) {
       await ctx.answerCallbackQuery({ text: reviewer.notAuthorized });
       return;
@@ -197,7 +197,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const chatId = ctx.chat!.id;
     const reference = normalizeReference(args);
     if (!reference) return void (await ctx.reply(reviewer.caseUsage));
-    const record = await cases.store.findCaseByReference(reference);
+    const record = await store.findCaseByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
       const view = await delivery.teamCardView(record.id, (live) =>
         live ? team.caseLiveLink(topicMessageLink(live)) : team.caseNotLive,
@@ -327,7 +327,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       return;
     }
     if (prompt) {
-      const record = await cases.store.findCaseById(prompt.caseId);
+      const record = await store.findCaseById(prompt.caseId);
       if (!visible(record)) {
         // Only the manager who pressed the button learns of it.
         const owner = ctx.from.id === prompt.actorId && inTopic;
@@ -353,7 +353,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       return;
     }
     if (!isManagerInTopic(routing, ctx)) return;
-    const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
+    const copy = await store.findCardByMessage(ctx.chat.id, replyTo.message_id);
     if (copy) await managerHint(ctx, reviewer.useButtons);
   });
 
@@ -377,13 +377,13 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         await hint(ctx, reviewer.promptExpired);
         return;
       }
-      const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
+      const copy = await store.findCardByMessage(ctx.chat.id, replyTo.message_id);
       if (!copy) return next();
-      const record = await cases.store.findCaseById(copy.caseId);
+      const record = await store.findCaseById(copy.caseId);
       if (visible(record) && isAuthorized(routing, ctx, record)) await hint(ctx, reviewer.useButtons);
       return;
     }
-    const record = await cases.store.findCaseById(prompt.caseId);
+    const record = await store.findCaseById(prompt.caseId);
     if (!visible(record)) {
       prompts.close(key, prompt);
       await quietDelete(prompt.chatId, prompt.messageId);

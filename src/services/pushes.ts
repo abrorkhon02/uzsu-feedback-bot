@@ -4,7 +4,7 @@ import { KeyedLock } from '../keyedLock';
 import { logError } from '../logger';
 import type { Logger } from '../logger.types';
 import { MESSAGE_CHUNK, visibleLength } from '../text';
-import type { CaseService } from './caseService';
+import type { CaseStore } from '../store/store.types';
 import type { PushDispatchResult, PushMessage, PushTiming } from './pushes.types';
 import { push } from '../copy/member';
 
@@ -18,7 +18,7 @@ export class SubmitterPushes {
 
   public constructor(
     private readonly api: Api,
-    private readonly cases: CaseService,
+    private readonly store: CaseStore,
     private readonly logger: Logger,
     private readonly clock: Clock,
     private readonly timing: PushTiming,
@@ -34,7 +34,7 @@ export class SubmitterPushes {
 
   public async dispatchDue(): Promise<PushDispatchResult> {
     const result = { pushes: 0, failures: 0 };
-    const caseIds = new Set((await this.cases.store.listPushPending()).map((e) => e.caseId));
+    const caseIds = new Set((await this.store.listPushPending()).map((e) => e.caseId));
     for (const caseId of caseIds) {
       try {
         result.pushes += await this.dispatch(caseId);
@@ -66,11 +66,11 @@ export class SubmitterPushes {
    */
   private dispatch(caseId: string): Promise<number> {
     return this.lock.run(`push:${caseId}`, async () => {
-      const record = await this.cases.store.findCaseById(caseId);
-      const pending = await this.cases.store.listPushPending(caseId);
+      const record = await this.store.findCaseById(caseId);
+      const pending = await this.store.listPushPending(caseId);
       if (pending.length === 0) return 0;
       if (!record || record.anonymous || !record.submitter) {
-        for (const event of pending) await this.cases.store.clearPushPending(event.id);
+        for (const event of pending) await this.store.clearPushPending(event.id);
         return 0;
       }
       const newest = Math.max(...pending.map((e) => e.occurredAt?.getTime() ?? 0));
@@ -80,7 +80,7 @@ export class SubmitterPushes {
         return 0;
       }
 
-      const events = await this.cases.store.listEvents(caseId);
+      const events = await this.store.listEvents(caseId);
       const batch = new Set(pending.map((e) => e.id));
       const lastOutside = Math.max(
         0,
@@ -92,7 +92,7 @@ export class SubmitterPushes {
       for (const event of pending) {
         const stale = event.kind === 'STATUS_CHANGE' && event.seq < lastOutside;
         if (stale || this.textOf(record, event) === null) {
-          await this.cases.store.clearPushPending(event.id);
+          await this.store.clearPushPending(event.id);
           continue;
         }
         items.push(event);
@@ -109,13 +109,13 @@ export class SubmitterPushes {
           logError(this.logger, error, 'push_failed');
           if (error instanceof GrammyError && error.error_code === 403) {
             for (const rest of messages.slice(i)) {
-              for (const event of rest.events) await this.cases.store.clearPushPending(event.id);
+              for (const event of rest.events) await this.store.clearPushPending(event.id);
             }
           }
           break;
         }
         for (const event of message.events) {
-          if (await this.cases.store.clearPushPending(event.id)) sent += 1;
+          if (await this.store.clearPushPending(event.id)) sent += 1;
         }
       }
       return sent;

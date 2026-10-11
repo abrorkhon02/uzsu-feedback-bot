@@ -20,7 +20,7 @@ import type { Logger } from '../logger.types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 import type { Board } from './board';
 import { cardKeyboard, noticeText, renderCard } from './card';
-import type { CaseService } from './caseService';
+import type { CaseStore } from '../store/store.types';
 import type {
   BatchResult,
   CardRefreshedListener,
@@ -47,14 +47,14 @@ export class Delivery {
   public constructor(
     private readonly api: Api,
     private readonly routing: RoutingConfig,
-    private readonly cases: CaseService,
+    private readonly store: CaseStore,
     private readonly logger: Logger,
     private readonly clock: Clock,
     private readonly settings: Settings,
     private readonly board: Board,
     private readonly pushes: SubmitterPushes,
   ) {
-    this.heldOrder = new HeldOrder(routing, cases);
+    this.heldOrder = new HeldOrder(routing, store);
   }
 
   private static copyKey(copy: Pick<CardCopy, 'kind' | 'chatId' | 'threadId'>): string {
@@ -71,9 +71,9 @@ export class Delivery {
       caseId,
       async (record) => {
         routeKey = record.routeKey;
-        const events = await this.cases.store.listEvents(caseId);
+        const events = await this.store.listEvents(caseId);
         const copies = await this.reconcile(record);
-        await this.cases.store.markRefreshPending(caseId);
+        await this.store.markRefreshPending(caseId);
         const { failedChatIds } = await this.editCopies(record, copies, events);
         await this.settleCopies(record, copies, events);
         return { failedChatIds };
@@ -88,11 +88,11 @@ export class Delivery {
     return this.withCards(
       caseId,
       async (record) => {
-        const events = await this.cases.store.listEvents(caseId);
+        const events = await this.store.listEvents(caseId);
         const event = events.find((e) => e.id === eventId);
         const copies = await this.reconcile(record);
         if (event) {
-          await this.cases.store.queueNotices(
+          await this.store.queueNotices(
             copies
               .filter((c) => c.messageId !== null && c.chatId !== options.excludeChatId)
               .map((c) => ({ id: newId(), cardId: c.id, eventId })),
@@ -112,7 +112,7 @@ export class Delivery {
     return this.withCards(
       caseId,
       async (record) => {
-        const events = await this.cases.store.listEvents(caseId);
+        const events = await this.store.listEvents(caseId);
         const copy = (await this.reconcile(record)).find((c) => c.chatId === place.chatId);
         if (!copy) return false;
         if (copy.deliveryPending) {
@@ -126,7 +126,7 @@ export class Delivery {
           messageId: sent.message_id,
           threadId: copy.kind === 'DM_CARD' ? null : place.threadId,
         };
-        await this.cases.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
+        await this.store.setCardMessage(copy.id, sent.message_id, live.threadId, this.additionNotices(live, events));
         if (copy.messageId !== null && copy.messageId !== sent.message_id) {
           await deleteQuietly(this.api, copy.chatId, copy.messageId);
         }
@@ -139,10 +139,10 @@ export class Delivery {
 
   /** The card text is shortened so that it and the footer fit in one Telegram message. */
   public async teamCardView(caseId: string, footerFor: (live: MessagePlace | null) => string): Promise<string | null> {
-    const record = await this.cases.store.findCaseById(caseId);
+    const record = await this.store.findCaseById(caseId);
     if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
-    const events = await this.cases.store.listEvents(caseId);
-    const copy = (await this.cases.store.listCards(caseId)).find(
+    const events = await this.store.listEvents(caseId);
+    const copy = (await this.store.listCards(caseId)).find(
       (c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId,
     );
     const live =
@@ -154,7 +154,7 @@ export class Delivery {
   }
 
   public async deleteCards(record: CaseRecord): Promise<void> {
-    for (const copy of await this.cases.store.listCards(record.id)) {
+    for (const copy of await this.store.listCards(record.id)) {
       if (copy.messageId === null) continue;
       try {
         await this.api.deleteMessage(copy.chatId, copy.messageId);
@@ -166,7 +166,7 @@ export class Delivery {
 
   /** Counts only, never ids. */
   public async reportPendingDms(): Promise<void> {
-    const { cards, notices, reviewers } = await this.cases.store.countPendingDms();
+    const { cards, notices, reviewers } = await this.store.countPendingDms();
     this.logger.info(
       { pendingDmCards: cards, pendingDmNotices: notices, reviewersWithPendingDms: reviewers },
       'pending reviewer DMs',
@@ -183,10 +183,10 @@ export class Delivery {
 
   public async deliverSubmitterEvent(record: CaseRecord, event: CaseEventRecord): Promise<void> {
     try {
-      const fresh = await this.cases.store.findCaseById(record.id);
+      const fresh = await this.store.findCaseById(record.id);
       if (!fresh || fresh.deliveryPending) return;
       await this.deliverEvent(fresh, event);
-      await this.cases.store.markEventDelivered(event.id);
+      await this.store.markEventDelivered(event.id);
     } catch (error) {
       logError(this.logger, error, 'event_delivery_failed');
     }
@@ -194,7 +194,7 @@ export class Delivery {
 
   public async postHeld(chatId: number): Promise<PostedCounts> {
     const result = { cards: 0, notices: 0 };
-    const ids = await this.heldOrder.order(await this.cases.store.listCaseIdsWithPendingDelivery(), {
+    const ids = await this.heldOrder.order(await this.store.listCaseIdsWithPendingDelivery(), {
       chatId,
       onlyChat: true,
     });
@@ -225,8 +225,8 @@ export class Delivery {
       refreshes: 0,
       failures: 0,
     };
-    const pendingCaseIds = await this.cases.store.listPendingCaseIds();
-    const pendingEvents = await this.cases.store.listPendingEvents();
+    const pendingCaseIds = await this.store.listPendingCaseIds();
+    const pendingEvents = await this.store.listPendingEvents();
     const eventsByCase = new Map<string, CaseEventRecord[]>();
     for (const event of pendingEvents) {
       const list = eventsByCase.get(event.caseId) ?? [];
@@ -237,7 +237,7 @@ export class Delivery {
 
     for (const caseId of caseIds) {
       try {
-        let record = await this.cases.store.findCaseById(caseId);
+        let record = await this.store.findCaseById(caseId);
         if (!record) continue;
         if (record.deliveryPending) {
           if (await this.release(record)) result.cards += 1;
@@ -245,7 +245,7 @@ export class Delivery {
         }
         for (const event of eventsByCase.get(caseId) ?? []) {
           await this.deliverEvent(record, event);
-          await this.cases.store.markEventDelivered(event.id);
+          await this.store.markEventDelivered(event.id);
           if (event.kind === 'SUBMITTER_ADDITION') result.additions += 1;
           else if (event.kind === 'WITHDRAWN') result.withdrawals += 1;
         }
@@ -255,7 +255,7 @@ export class Delivery {
       }
     }
 
-    for (const caseId of await this.heldOrder.order(await this.cases.store.listCaseIdsWithPendingDelivery())) {
+    for (const caseId of await this.heldOrder.order(await this.store.listCaseIdsWithPendingDelivery())) {
       try {
         const sent = await this.syncCards(caseId);
         result.copies += sent.cards;
@@ -296,16 +296,16 @@ export class Delivery {
   }
 
   private async reconcile(record: CaseRecord): Promise<CardCopy[]> {
-    const existing = await this.cases.store.listCards(record.id);
+    const existing = await this.store.listCards(record.id);
     const desired = this.desiredCopies(record);
     const wanted = new Set(desired.map((c) => Delivery.copyKey(c)));
     const have = new Set(existing.map((c) => Delivery.copyKey(c)));
     for (const copy of existing) {
-      if (!wanted.has(Delivery.copyKey(copy))) await this.cases.store.removeCard(copy.id);
+      if (!wanted.has(Delivery.copyKey(copy))) await this.store.removeCard(copy.id);
     }
     const missing = desired.filter((c) => !have.has(Delivery.copyKey(c))).map((c) => ({ ...c, id: newId() }));
-    await this.cases.store.addCards(record.id, missing);
-    return this.cases.store.listCards(record.id);
+    await this.store.addCards(record.id, missing);
+    return this.store.listCards(record.id);
   }
 
   private sendCard(record: CaseRecord, events: CaseEventRecord[], chatId: number, threadId: number | null) {
@@ -332,7 +332,7 @@ export class Delivery {
   private async sendPendingCopy(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<CardCopy | null> {
     const sent = await this.sendCard(record, events, copy.chatId, copy.threadId);
     const live: CardCopy = { ...copy, messageId: sent.message_id, deliveryPending: false };
-    const delivered = await this.cases.store.markCardDelivered(copy.id, sent.message_id, this.additionNotices(live, events));
+    const delivered = await this.store.markCardDelivered(copy.id, sent.message_id, this.additionNotices(live, events));
     return delivered ? live : null;
   }
 
@@ -342,7 +342,7 @@ export class Delivery {
     events: CaseEventRecord[],
   ): Promise<DrainResult> {
     let sent = 0;
-    for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
+    for (const notice of await this.store.listPendingNotices(copy.id)) {
       const event = events.find((e) => e.id === notice.eventId);
       const text = event ? noticeText(record, event) : null;
       if (text !== null) {
@@ -353,7 +353,7 @@ export class Delivery {
           return { sent, failed: true };
         }
       }
-      if ((await this.cases.store.markNoticeDelivered(notice.id)) && text !== null) sent += 1;
+      if ((await this.store.markNoticeDelivered(notice.id)) && text !== null) sent += 1;
     }
     return { sent, failed: false };
   }
@@ -367,7 +367,7 @@ export class Delivery {
     for (const original of copies) {
       let copy = original;
       if (await this.isNapping(copy.chatId)) {
-        if (copy.deliveryPending || (await this.cases.store.listPendingNotices(copy.id)).length > 0) {
+        if (copy.deliveryPending || (await this.store.listPendingNotices(copy.id)).length > 0) {
           this.heldOrder.hold(copy.chatId, record.id);
         }
         continue;
@@ -397,7 +397,7 @@ export class Delivery {
 
   private withCards<T>(caseId: string, work: (record: CaseRecord) => Promise<T>, idle: T): Promise<T> {
     return this.lock.run(`cards:${caseId}`, async () => {
-      const record = await this.cases.store.findCaseById(caseId);
+      const record = await this.store.findCaseById(caseId);
       if (!record || record.deliveryPending) return idle;
       return work(record);
     });
@@ -405,7 +405,7 @@ export class Delivery {
 
   private async release(record: CaseRecord): Promise<boolean> {
     const copies = this.desiredCopies(record).map((c) => ({ ...c, id: newId() }));
-    const released = await this.cases.store.releaseCase(record.id, copies);
+    const released = await this.store.releaseCase(record.id, copies);
     await this.syncCards(record.id);
     await this.boardChanged(record.routeKey);
     return released;
@@ -440,7 +440,7 @@ export class Delivery {
           continue;
         }
       }
-      await this.cases.store.clearRefreshPending(copy.id);
+      await this.store.clearRefreshPending(copy.id);
       for (const listener of this.refreshedListeners) listener(record.id, copy.chatId);
     }
     return { failedChatIds, edited };
@@ -453,7 +453,7 @@ export class Delivery {
     return this.withCards(
       caseId,
       async (record) => {
-        const events = await this.cases.store.listEvents(caseId);
+        const events = await this.store.listEvents(caseId);
         const all = await this.reconcile(record);
         const copies = options.chatId === undefined ? all : all.filter((c) => c.chatId === options.chatId);
         const behind = copies.filter((c) => c.refreshPending && !c.deliveryPending);

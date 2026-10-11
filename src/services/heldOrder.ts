@@ -1,6 +1,6 @@
 import { dmRecipients, TEAM_ROUTE } from '../config';
 import type { RoutingConfig } from '../config.types';
-import type { CaseService } from './caseService';
+import type { CaseStore } from '../store/store.types';
 import type { PostingOrderOptions } from './heldOrder.types';
 
 /**
@@ -12,7 +12,7 @@ export class HeldOrder {
 
   public constructor(
     private readonly routing: RoutingConfig,
-    private readonly cases: CaseService,
+    private readonly store: CaseStore,
   ) {}
 
   public hold(chatId: number, caseId: string): void {
@@ -32,7 +32,7 @@ export class HeldOrder {
       return index === -1 ? Number.POSITIVE_INFINITY : index;
     };
     const keyed = await Promise.all(
-      caseIds.map(async (id) => ({ id, record: await this.cases.store.findCaseById(id) })),
+      caseIds.map(async (id) => ({ id, record: await this.store.findCaseById(id) })),
     );
     const inChat = (routeKey: string | undefined) =>
       chatId === this.routing.team.chatId
@@ -52,7 +52,7 @@ export class HeldOrder {
   public async prune(): Promise<void> {
     if (this.held.size === 0) return;
     const checked = new Map([...this.held].map(([chatId, ids]) => [chatId, new Set(ids)]));
-    const pending = new Set(await this.cases.store.listCaseIdsWithPendingDelivery());
+    const pending = new Set(await this.store.listCaseIdsWithPendingDelivery());
     for (const [chatId, ids] of this.held) {
       const before = checked.get(chatId) ?? new Set<string>();
       const kept = ids.filter((id) => !before.has(id) || pending.has(id));

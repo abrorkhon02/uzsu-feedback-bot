@@ -79,11 +79,11 @@ export function createApp(options: AppOptions): App {
   });
   const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
   const schedule = options.schedule ?? realSchedule;
-  const pushes = new SubmitterPushes(bot.api, cases, options.logger, clock, {
+  const pushes = new SubmitterPushes(bot.api, options.store, options.logger, clock, {
     delayMs: PUSH_DELAY_MS,
     schedule: options.pushSchedule ?? schedule,
   });
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board, pushes);
+  const delivery = new Delivery(bot.api, options.routing, options.store, options.logger, clock, settings, board, pushes);
   const rateLimiter = new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -93,7 +93,7 @@ export function createApp(options: AppOptions): App {
 
   const topicCase = topicCaseLookup({
     routing: options.routing,
-    cases,
+    store: options.store,
     delivery,
     logger: options.logger,
     api: bot.api,
@@ -104,6 +104,7 @@ export function createApp(options: AppOptions): App {
   const reviewers = reviewerFlow({
     routing: options.routing,
     cases,
+    store: options.store,
     delivery,
     pushes,
     logger: options.logger,
@@ -115,7 +116,7 @@ export function createApp(options: AppOptions): App {
   bot.use(
     teamComposer({
       routing: options.routing,
-      cases,
+      store: options.store,
       delivery,
       settings,
       board,
@@ -132,6 +133,7 @@ export function createApp(options: AppOptions): App {
     memberComposer({
       routing: options.routing,
       cases,
+      store: options.store,
       delivery,
       rateLimiter,
       logger: options.logger,

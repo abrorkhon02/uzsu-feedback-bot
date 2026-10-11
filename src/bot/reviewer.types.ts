@@ -1,6 +1,7 @@
 import type { Schedule } from '../scheduler.types';
 import type { Composer, Api } from 'grammy';
 import type { CaseService } from '../services/caseService';
+import type { CaseStore } from '../store/store.types';
 import type { Delivery } from '../services/delivery';
 import type { SubmitterPushes } from '../services/pushes';
 import type { BotContext } from './context.types';
@@ -32,6 +33,7 @@ export interface PromptPlace {
 export interface ReviewerDeps {
   routing: RoutingConfig;
   cases: CaseService;
+  store: CaseStore;
   delivery: Delivery;
   pushes: SubmitterPushes;
   logger: Logger;

@@ -1,6 +1,6 @@
 import type { Api } from 'grammy';
 import type { Board } from '../services/board';
-import type { CaseService } from '../services/caseService';
+import type { CaseStore } from '../store/store.types';
 import type { Delivery } from '../services/delivery';
 import type { Settings } from '../services/settings';
 import type { BotContext } from './context.types';
@@ -10,7 +10,7 @@ import type { Logger } from '../logger.types';
 
 export interface TeamDeps {
   routing: RoutingConfig;
-  cases: CaseService;
+  store: CaseStore;
   delivery: Delivery;
   settings: Settings;
   board: Board;
@@ -24,7 +24,7 @@ export interface TeamDeps {
 
 export interface TopicCaseDeps {
   routing: RoutingConfig;
-  cases: CaseService;
+  store: CaseStore;
   delivery: Delivery;
   logger: Logger;
   api: Api;

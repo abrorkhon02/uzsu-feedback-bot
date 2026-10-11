@@ -3,6 +3,7 @@ import type { BotContext, SessionData } from './context.types';
 import type { InlineKeyboard } from 'grammy';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
 import type { CaseService } from '../services/caseService';
+import type { CaseStore } from '../store/store.types';
 import type { Delivery } from '../services/delivery';
 import type { PurgingMemoryStorage } from './sessionStorage';
 import type { Sleep } from '../text.types';
@@ -12,6 +13,7 @@ import type { Logger } from '../logger.types';
 export interface MemberDeps {
   routing: RoutingConfig;
   cases: CaseService;
+  store: CaseStore;
   delivery: Delivery;
   rateLimiter: DailyRateLimiter;
   logger: Logger;

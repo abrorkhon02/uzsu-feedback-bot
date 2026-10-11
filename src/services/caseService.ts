@@ -42,7 +42,7 @@ export class CaseService {
   private readonly makeAccessKey: () => string;
 
   public constructor(
-    public readonly store: CaseStore,
+    private readonly store: CaseStore,
     options: CaseServiceOptions = {},
   ) {
     this.clock = options.clock ?? systemClock;

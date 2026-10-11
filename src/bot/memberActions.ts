@@ -28,7 +28,7 @@ import { member, toast } from '../copy/member';
 const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
 
 export function memberActions(deps: MemberDeps): MemberActions {
-  const { routing, cases, delivery, rateLimiter, logger, now, sleep } = deps;
+  const { routing, cases, store, delivery, rateLimiter, logger, now, sleep } = deps;
   const currentYear = () => Number(berlinDate(new Date(now())).slice(0, 4));
 
   async function stripButtons(ctx: BotContext, messageId: number | null | undefined): Promise<void> {
@@ -160,7 +160,7 @@ export function memberActions(deps: MemberDeps): MemberActions {
   }
 
   async function sendStatusView(ctx: BotContext, record: CaseRecord): Promise<void> {
-    const parts = statusView(routing, record, await cases.store.listEvents(record.id), currentYear());
+    const parts = statusView(routing, record, await store.listEvents(record.id), currentYear());
     const keyboard = statusKeyboard(record);
     let lastId: number | null = null;
     for (let i = 0; i < parts.length; i += 1) {
@@ -186,10 +186,10 @@ export function memberActions(deps: MemberDeps): MemberActions {
   async function myCasesScreen(ctx: BotContext, page: number): Promise<Screen> {
     const userId = ctx.from?.id;
     if (userId === undefined) return myCasesView(null, 0);
-    let found = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
+    let found = await store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
     if (found.total > 0 && found.records.length === 0) {
       page = myCasesPageCount(found.total) - 1;
-      found = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
+      found = await store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
     }
     return myCasesView(found, page);
   }
@@ -201,7 +201,7 @@ export function memberActions(deps: MemberDeps): MemberActions {
   }
 
   async function ownCase(ctx: BotContext, caseId: string): Promise<CaseRecord | null> {
-    const record = await cases.store.findCaseById(caseId);
+    const record = await store.findCaseById(caseId);
     if (!record || record.anonymous || !record.submitter || !ctx.from) return null;
     return record.submitter.telegramUserId === ctx.from.id ? record : null;
   }
