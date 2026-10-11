@@ -65,7 +65,7 @@ export interface CaseStore {
   removeCard(copyId: string): Promise<void>;
   markCardDelivered(copyId: string, messageId: number, notices?: NewCardNotice[]): Promise<boolean>;
   setCardMessage(copyId: string, messageId: number, threadId: number | null, notices?: NewCardNotice[]): Promise<void>;
-  queueNotices(notices: NewCardNotice[], options?: QueueNoticeOptions): Promise<void>;
+  queueNotices(notices: NewCardNotice[]): Promise<void>;
   listPendingNotices(cardId: string): Promise<CardNotice[]>;
   markNoticeDelivered(noticeId: string): Promise<boolean>;
   findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null>;
@@ -94,10 +94,6 @@ export interface CaseStore {
 
   listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]>;
   deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number>;
-}
-
-export interface QueueNoticeOptions {
-  rearm?: boolean;
 }
 
 export interface PendingDmCounts {

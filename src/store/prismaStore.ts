@@ -18,7 +18,6 @@ import type {
   NewCaseData,
   NewEventData,
   PendingDmCounts,
-  QueueNoticeOptions,
 } from './store.types';
 import { ReferenceTakenError } from './errors';
 import type { CaseRow, EventRow, CardRow, NoticeRow, Tx } from './prismaStore.types';
@@ -317,9 +316,9 @@ export class PrismaCaseStore implements CaseStore {
     });
   }
 
-  public async queueNotices(notices: NewCardNotice[], options: QueueNoticeOptions = {}): Promise<void> {
+  public async queueNotices(notices: NewCardNotice[]): Promise<void> {
     if (notices.length === 0) return;
-    await this.prisma.$transaction((tx) => queueNoticesIn(tx, notices, options.rearm ?? false));
+    await this.prisma.$transaction((tx) => queueNoticesIn(tx, notices, false));
   }
 
   public async listPendingNotices(cardId: string): Promise<CardNotice[]> {
