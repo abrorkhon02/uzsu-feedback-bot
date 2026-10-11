@@ -5,7 +5,7 @@ import { logError } from '../logger';
 import type { Logger } from '../logger.types';
 import { MESSAGE_CHUNK, visibleLength } from '../text';
 import type { CaseService } from './caseService';
-import type { PushDispatchResult, PushMessage, PushTiming } from './delivery.types';
+import type { PushDispatchResult, PushMessage, PushTiming } from './pushes.types';
 import { push } from '../copy/member';
 
 export const PUSH_DELAY_MS = 60 * 1000;

@@ -6,7 +6,7 @@ import { checkReviewerTransition } from '../domain/status';
 import type { CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
 import { logError } from '../logger';
 import { REVIEWER_ACTIONS } from '../services/card';
-import type { ReviewerAction } from '../services/delivery.types';
+import type { ReviewerAction } from '../services/card.types';
 import { topicMessageLink } from '../text';
 import { deleteQuietly, sendSelfDeleting } from '../services/chatMessages';
 import type { BotContext } from './context.types';

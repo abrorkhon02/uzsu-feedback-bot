@@ -1,7 +1,7 @@
 import { dmRecipients, TEAM_ROUTE } from '../config';
 import type { RoutingConfig } from '../config.types';
 import type { CaseService } from './caseService';
-import type { PostingOrderOptions } from './delivery.types';
+import type { PostingOrderOptions } from './heldOrder.types';
 
 /**
  * Per chat, the cases whose copies or notices /takeanap held, in the order they were first held,

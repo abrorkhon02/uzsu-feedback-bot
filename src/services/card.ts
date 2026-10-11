@@ -5,7 +5,7 @@ import type { CaseEventRecord, CaseRecord, ReviewerTargetStatus } from '../domai
 import { availableReviewerTargets } from '../domain/status';
 import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 import type { RoutingConfig } from '../config.types';
-import type { ReviewerAction } from './delivery.types';
+import type { ReviewerAction } from './card.types';
 import { buttons, caseKindLabel, field, routeLabel, statusText } from '../copy/common';
 import { reviewer } from '../copy/reviewer';
 
@@ -105,7 +105,7 @@ export const REVIEWER_ACTIONS = {
   decl: 'DECLINED',
   reply: 'REPLY',
   note: 'NOTE',
-} as const;
+} as const satisfies Record<ReviewerAction, string>;
 
 const ACTION_FOR_TARGET: Record<ReviewerTargetStatus, ReviewerAction> = {
   SEEN: 'seen',
