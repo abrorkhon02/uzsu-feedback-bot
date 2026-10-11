@@ -374,7 +374,7 @@ export const team = {
 
 /** The bot's profile texts (plain text, set through the Bot API). */
 export const profile = {
-  shortDescription: 'Ideas, praise, complaints, hot takes: this toaster takes them all. Named or anonymous.',
+  shortDescription: 'Ideas, praise, complaints, hot takes: this toaster takes them all 🍞 Named or anonymous.',
   description:
     'Ideas, praise, complaints, hot takes: this toaster takes them all. 🍞\n' +
     'Send with your name or anonymously. Anonymous means the team is never told who sent it.\n' +
