@@ -280,6 +280,13 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export const team = {
   /** Said once in a group the bot was just added to without being configured for it, before it leaves. */
   notAuthorizedGroup: 'Hello, you’re not authorized to add this bot to this group. Bye!',
+  /** Said once when the bot joins the team chat, in its topic. */
+  welcomeTeam: '🍞 Toaster online! Every idea and piece of feedback lands in this topic, warm and fresh. Send /help to see what works here.',
+  /** Said once when the bot joins the confidential group, in its topic. */
+  welcomeSensitive: '🍞 Toaster reporting for very quiet duty. Confidential cases land here, for the three of you only. Send /help to see what works here.',
+  /** Said once when the bot joins a standby group, the only thing it ever says there. */
+  welcomeStandby: (username: string) =>
+    `🍞 Hi everyone, I’m the Feedback Toaster! Got an idea, praise, a complaint or a concern? Toss it into the toaster: open @${username} and press Start. I’ll stay quiet in here, promise.`,
   paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
   /** /takeanap in the confidential group's topic. */
   pausedConfidential: 'Taking a nap. New cases in this topic wait until /wakeup. Private-chat cases are not affected.',

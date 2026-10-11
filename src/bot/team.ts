@@ -152,6 +152,41 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
 
+  // The bot was just added to a group it belongs in: one silent hello there,
+  // in the topic for a work group, and the only message a standby group ever
+  // gets. Other handlers still see the update.
+  composer.use(async (ctx, next) => {
+    const update = ctx.myChatMember;
+    const chat = ctx.chat;
+    const joined =
+      update &&
+      chat &&
+      chat.type !== 'private' &&
+      chat.type !== 'channel' &&
+      (update.old_chat_member.status === 'left' || update.old_chat_member.status === 'kicked') &&
+      (update.new_chat_member.status === 'member' || update.new_chat_member.status === 'administrator');
+    if (joined) {
+      const group = workGroupOf(routing, chat.id);
+      const standby = routing.standbyChats?.includes(chat.id) ?? false;
+      if (group || standby) {
+        const text = group
+          ? group.routeKey === TEAM_ROUTE
+            ? team.welcomeTeam
+            : team.welcomeSensitive
+          : team.welcomeStandby(ctx.me.username);
+        try {
+          await api.sendMessage(chat.id, text, {
+            ...(group ? { message_thread_id: group.topicId } : {}),
+            disable_notification: true,
+          });
+        } catch (error) {
+          logError(logger, error, 'welcome_failed');
+        }
+      }
+    }
+    return next();
+  });
+
   // Any update from a group or channel other than the configured team chat
   // and confidential group (an old team chat, or one the bot was added to
   // by mistake): the bot leaves it at once, answers nothing there, and
