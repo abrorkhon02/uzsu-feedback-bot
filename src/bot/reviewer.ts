@@ -22,7 +22,8 @@ import type {
   StatusOutcome,
   TextPrompt,
 } from './reviewer.types';
-import { MAX_REVIEWER_TEXT, PROMPT_MARKER } from '../copy/common';
+import { PROMPT_MARKER } from '../copy/common';
+import { MAX_REVIEWER_TEXT } from '../domain/limits';
 import { reviewer } from '../copy/reviewer';
 import { team } from '../copy/team';
 

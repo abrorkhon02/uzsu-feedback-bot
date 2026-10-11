@@ -3,14 +3,14 @@ import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE } from '../co
 import { normalizeAccessKey, normalizeReference, UUID_SOURCE } from '../domain/keys';
 import type { CaseType } from '../domain/domain.types';
 import { logError } from '../logger';
-import { DAILY_ADDITION_LIMIT } from '../services/caseService';
+import { DAILY_ADDITION_LIMIT, MAX_MEMBER_TEXT } from '../domain/limits';
 import { initialSession } from './context';
 import { backTo, bound, isBuilderStep, isTeamType, menuKeyboard, newDraftToken } from './memberScreens';
 import { isNotModified } from '../services/telegramErrors';
 import { memberActions } from './memberActions';
 import type { MemberDeps } from './member.types';
 import type { BotContext, SessionData } from './context.types';
-import { buttons, MAX_MEMBER_TEXT, menu } from '../copy/common';
+import { buttons, menu } from '../copy/common';
 import { member, toast } from '../copy/member';
 
 /** Never anything secret: a page number or a case id. */

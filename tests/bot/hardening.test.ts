@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
-import { DAILY_ADDITION_LIMIT } from '../../src/services/caseService';
+import { DAILY_ADDITION_LIMIT, MAX_REVIEWER_TEXT } from '../../src/domain/limits';
 import { PUSH_DELAY_MS } from '../../src/services/pushes';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import { visibleLength } from '../../src/text';
@@ -22,7 +22,6 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { groupCallback, groupText, plainText, privateText, user } from '../helpers/telegram';
-import { MAX_REVIEWER_TEXT } from '../../src/copy/common';
 import { member } from '../../src/copy/member';
 
 const alice = user(5550001, 'Alice', 'alice_member');

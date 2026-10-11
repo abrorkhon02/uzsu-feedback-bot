@@ -21,7 +21,7 @@ import type { AppOptions, App } from './app.types';
 import type { BotContext, SessionData } from './bot/context.types';
 import type { RoutingConfig } from './config.types';
 import { realSchedule } from './scheduler';
-import { DAILY_CASE_LIMIT } from './copy/common';
+import { DAILY_CASE_LIMIT } from './domain/limits';
 import { toast } from './copy/member';
 
 const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);

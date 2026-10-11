@@ -5,6 +5,7 @@ import {
   hashAccessKey,
   newId,
 } from '../domain/keys';
+import { DAILY_ADDITION_LIMIT } from '../domain/limits';
 import { canWithdraw, checkReviewerTransition, isOpen } from '../domain/status';
 import type {
   CaseDraftInput,
@@ -34,14 +35,6 @@ export class ReferenceExhaustedError extends Error {
 }
 
 const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
-
-/**
- * Details a submitter may add to one case per Berlin calendar day. Every
- * detail is posted to the reviewers at once, so without a cap the daily case
- * limit could be bypassed by flooding an open case. Counted from the stored
- * event dates, so no identity is involved.
- */
-export const DAILY_ADDITION_LIMIT = 10;
 
 export class CaseService {
   private readonly clock: Clock;

@@ -6,9 +6,6 @@ import type { CaseStatus, CaseType, Sentiment } from '../domain/domain.types';
 import type { MemberDepartmentEntry, MemberDepartmentView } from './copy.types';
 import { bold, escapeHtml as esc } from '../text';
 
-export const MAX_MEMBER_TEXT = 1200;
-export const MAX_REVIEWER_TEXT = 800;
-export const DAILY_CASE_LIMIT = 5;
 export const SIGNATURE = 'UzSU Germany team';
 
 export const typeLabel: Record<CaseType, string> = {

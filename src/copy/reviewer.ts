@@ -1,6 +1,7 @@
 import type { CaseStatus } from '../domain/domain.types';
 import { bold, caseLink, escapeHtml as esc } from '../text';
-import { MAX_REVIEWER_TEXT, PROMPT_MARKER, SIGNATURE, statusText } from './common';
+import { MAX_REVIEWER_TEXT } from '../domain/limits';
+import { PROMPT_MARKER, SIGNATURE, statusText } from './common';
 
 export const reviewer = {
   fallbackName: 'Reviewer',

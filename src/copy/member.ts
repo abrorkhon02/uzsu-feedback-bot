@@ -1,6 +1,7 @@
 import type { CaseStatus } from '../domain/domain.types';
 import { bold, caseLink, code, escapeHtml as esc, quote } from '../text';
-import { audience, closingLabel, DAILY_CASE_LIMIT, MAX_MEMBER_TEXT, SIGNATURE, statusText } from './common';
+import { DAILY_CASE_LIMIT, MAX_MEMBER_TEXT } from '../domain/limits';
+import { audience, closingLabel, SIGNATURE, statusText } from './common';
 
 export const member = {
   intro:
