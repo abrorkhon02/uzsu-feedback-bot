@@ -1,16 +1,26 @@
 import { GrammyError, InlineKeyboard, type Api } from 'grammy';
-import { dmRecipients, findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
+import {
+  dmRecipients,
+  findDepartment,
+  GLOBAL_ROUTE,
+  SENSITIVE_ROUTE,
+  TEAM_ROUTE,
+  workGroupFor,
+  workGroupOf,
+  type RoutingConfig,
+} from '../config';
 import { buttons, push, reviewer, routeLabel } from '../copy';
 import { berlinDate, readableDate, readableDateTime, systemClock, type Clock } from '../domain/dates';
 import { availableReviewerTargets, type ReviewerTargetStatus } from '../domain/status';
 import { newId } from '../domain/keys';
-import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
+import { isGroupCard, type CardCopy, type CardKind, type CaseEventRecord, type CaseRecord, type NewCardCopy, type NewCardNotice } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
-import { IN_PRIVATE, inTeam, MESSAGE_CHUNK, ON_CARD, visibleLength, type MessagePlace, type RefTarget } from '../text';
+import { IN_PRIVATE, inGroup, MESSAGE_CHUNK, ON_CARD, visibleLength, type MessagePlace, type RefTarget } from '../text';
 import type { CaseService } from './caseService';
 import type { Board } from './board';
 import type { Settings } from './settings';
+import type { SensitiveGroupGuard } from './sensitiveGuard';
 import { renderCard } from './card';
 
 /** A case's updates are pushed to its named submitter once it had no new one for this long. */
@@ -93,19 +103,33 @@ export interface RefreshResult {
 /** Told when a copy in `chatId` shows the current state of a case again. */
 export type CardRefreshedListener = (caseId: string, chatId: number) => void;
 
-/**
- * Everything the bot sends about a case: the card copies (the team card, or
- * one DM card per reviewer), notices replying to them, pushes to named
- * submitters, and the hourly batch that retries whatever failed.
- *
- * Card work for a case runs under one per-case lock and push dispatch under
- * another, so concurrent senders never deliver the same copy or push twice.
- */
 /** Where a delivered copy's card message is, or null while it has none. */
 function livePlace(copy: CardCopy): MessagePlace | null {
   return copy.messageId !== null && !copy.deliveryPending ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId } : null;
 }
 
+/** Log event names for a failed card or notice, by copy kind. */
+const FAILURE_EVENT: Record<CardKind, { card: string; notice: string }> = {
+  TEAM_CARD: { card: 'team_card_failed', notice: 'team_notice_failed' },
+  SENSITIVE_CARD: { card: 'sensitive_card_failed', notice: 'sensitive_notice_failed' },
+  DM_CARD: { card: 'dm_card_failed', notice: 'dm_notice_failed' },
+};
+
+/**
+ * Everything the bot sends about a case: the card copies (the team card,
+ * the card in the confidential group, or one DM card per reviewer), notices
+ * replying to them, pushes to named submitters, and the hourly batch that
+ * retries whatever failed.
+ *
+ * Card work for a case runs under one per-case lock and push dispatch under
+ * another, so concurrent senders never deliver the same copy or push twice.
+ *
+ * Nothing about a confidential case is sent to or edited in the
+ * confidential group unless the group passes its membership check (the
+ * guard). While it fails, the case goes to each sensitive reviewer by
+ * private message instead, and the group copy keeps what it owes until the
+ * group passes again.
+ */
 export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
@@ -126,8 +150,11 @@ export class Delivery {
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
     private readonly settings?: Settings,
-    private readonly board?: Board,
+    /** The open-cases boards: the team topic's, and the confidential group's when configured. */
+    private readonly boards: Board[] = [],
     private readonly pushTiming: PushTiming = defaultPushTiming,
+    /** The confidential group's membership check; without it nothing is posted in that group. */
+    private readonly guard?: SensitiveGroupGuard,
   ) {}
 
   /** Per case, the due time of the armed push timer. */
@@ -135,9 +162,19 @@ export class Delivery {
   /** Push dispatches started by a timer and not yet finished. */
   private readonly pushRuns = new Set<Promise<void>>();
 
-  /** The open-cases board follows every change to a team case. */
+  /** Each group's open-cases board follows every change to a case of its route. */
   private async boardChanged(routeKey: string | null): Promise<void> {
-    if (routeKey === TEAM_ROUTE) await this.board?.update();
+    for (const board of this.boards) if (board.routeKey === routeKey) await board.update();
+  }
+
+  /** The board of a group chat, if it has one. */
+  private boardOf(chatId: number): Board | undefined {
+    return this.boards.find((b) => b.chatId === chatId);
+  }
+
+  /** Whether the bot may post or edit in the confidential group now. */
+  private async groupAllowed(): Promise<boolean> {
+    return (await this.guard?.allows()) ?? false;
   }
 
   /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
@@ -156,17 +193,18 @@ export class Delivery {
 
   /**
    * How a case reference links in a message that goes where `copy` is: in
-   * the team chat, to the live team card (plain text without one); in a
-   * private chat, the bot deep link.
+   * a group (the team chat or the confidential group), to the live card in
+   * that same group (plain text without one); in a private chat, the bot
+   * deep link.
    */
   refTargetFor(copy: CardCopy): RefTarget {
-    return copy.kind === 'TEAM_CARD' ? inTeam(livePlace(copy)) : IN_PRIVATE;
+    return isGroupCard(copy.kind) ? inGroup(copy.chatId, livePlace(copy)) : IN_PRIVATE;
   }
 
-  /** The target for a message about a case posted in the team chat: its live team card, or none. */
-  async teamTarget(caseId: string): Promise<RefTarget> {
-    const copy = (await this.cases.store.listCards(caseId)).find((c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId);
-    return inTeam(copy ? livePlace(copy) : null);
+  /** The target for a message about a case posted in the group `chatId`: its live card there, or none. */
+  async groupTarget(caseId: string, chatId: number): Promise<RefTarget> {
+    const copy = (await this.cases.store.listCards(caseId)).find((c) => isGroupCard(c.kind) && c.chatId === chatId);
+    return inGroup(chatId, copy ? livePlace(copy) : null);
   }
 
   renderCardText(record: CaseRecord, events: CaseEventRecord[], target: RefTarget = ON_CARD): string {
@@ -189,12 +227,27 @@ export class Delivery {
     return keyboard;
   }
 
-  /** Where copies of a released case belong under the current config. */
-  private desiredCopies(record: CaseRecord): Omit<NewCardCopy, 'id'>[] {
+  /**
+   * Where copies of a released case belong under the current config, given
+   * the copies it has (`existing`):
+   * - a team case: the team topic;
+   * - a confidential case with a confidential group configured: that
+   *   group's topic, plus a private copy for each sensitive reviewer once
+   *   the case was sent privately (the group failed its membership check);
+   * - otherwise one private copy per reviewer of the route.
+   */
+  private desiredCopies(record: CaseRecord, existing: readonly CardCopy[]): Omit<NewCardCopy, 'id'>[] {
+    const dms = () =>
+      dmRecipients(this.routing, record.routeKey).map((chatId): Omit<NewCardCopy, 'id'> => ({ kind: 'DM_CARD', chatId, threadId: null }));
     if (record.routeKey === TEAM_ROUTE) {
       return [{ kind: 'TEAM_CARD', chatId: this.routing.team.chatId, threadId: this.routing.team.topicId }];
     }
-    return dmRecipients(this.routing, record.routeKey).map((chatId) => ({ kind: 'DM_CARD', chatId, threadId: null }));
+    const group = record.routeKey === SENSITIVE_ROUTE ? this.routing.sensitive : undefined;
+    if (group) {
+      const sentPrivately = existing.some((c) => c.kind === 'DM_CARD');
+      return [{ kind: 'SENSITIVE_CARD', chatId: group.chatId, threadId: group.topicId }, ...(sentPrivately ? dms() : [])];
+    }
+    return dms();
   }
 
   private static copyKey(copy: { kind: CardKind; chatId: number; threadId: number | null }): string {
@@ -208,7 +261,7 @@ export class Delivery {
    */
   private async reconcile(record: CaseRecord): Promise<CardCopy[]> {
     const existing = await this.cases.store.listCards(record.id);
-    const desired = this.desiredCopies(record);
+    const desired = this.desiredCopies(record, existing);
     const wanted = new Set(desired.map((c) => Delivery.copyKey(c)));
     const have = new Set(existing.map((c) => Delivery.copyKey(c)));
     for (const copy of existing) {
@@ -303,7 +356,7 @@ export class Delivery {
         try {
           await this.replyTo(copy, text);
         } catch (error) {
-          logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_notice_failed' : 'team_notice_failed');
+          logError(this.logger, error, FAILURE_EVENT[copy.kind].notice);
           return { sent, failed: true };
         }
       }
@@ -319,10 +372,11 @@ export class Delivery {
    */
   private async settleCopies(
     record: CaseRecord,
-    copies: CardCopy[],
+    given: CardCopy[],
     events: CaseEventRecord[],
   ): Promise<{ cards: number; notices: number; failed: boolean }> {
     const result = { cards: 0, notices: 0, failed: false };
+    const copies = await this.guardGroupCopy(record, given);
     for (const original of copies) {
       let copy = original;
       if (await this.isNapping(copy.chatId)) {
@@ -333,6 +387,10 @@ export class Delivery {
         }
         continue;
       }
+      // The confidential group gets nothing while it fails its membership
+      // check: the copy keeps what it owes, and the private copies added by
+      // guardGroupCopy carry the case meanwhile.
+      if (copy.kind === 'SENSITIVE_CARD' && !(await this.groupAllowed())) continue;
       if (copy.deliveryPending) {
         try {
           const live = await this.sendPendingCopy(record, copy, events);
@@ -340,7 +398,7 @@ export class Delivery {
           copy = live;
           result.cards += 1;
         } catch (error) {
-          logError(this.logger, error, copy.kind === 'DM_CARD' ? 'dm_card_failed' : 'team_card_failed');
+          logError(this.logger, error, FAILURE_EVENT[copy.kind].card);
           result.failed = true;
           continue;
         }
@@ -350,6 +408,65 @@ export class Delivery {
       if (drained.failed) result.failed = true;
     }
     return result;
+  }
+
+  /**
+   * The confidential group's membership check, before anything about a
+   * confidential case is sent or edited there. When the case's group copy
+   * owes something (its card, a notice or an edit) and the group fails the
+   * check, the case is sent to each sensitive reviewer by private message:
+   * a pending private copy is added for every reviewer without one, and the
+   * group copy keeps what it owes until the group passes again. Returns
+   * `copies` with the case's private copies added when that happened. With
+   * `force` the check runs even when the group copy owes nothing (/case in
+   * the group, or a text action whose prompt cannot be posted there). A
+   * napping group holds its items and needs no check.
+   */
+  private async guardGroupCopy(record: CaseRecord, copies: CardCopy[], force = false): Promise<CardCopy[]> {
+    const listed = copies.find((c) => c.kind === 'SENSITIVE_CARD');
+    if (!listed) return copies;
+    // The flags as stored now: a refresh may have been marked since `copies` was read.
+    const all = await this.cases.store.listCards(record.id);
+    const group = all.find((c) => c.id === listed.id);
+    if (!group) return copies;
+    if (!force) {
+      if (await this.isNapping(group.chatId)) return copies;
+      const owes =
+        group.deliveryPending || group.refreshPending || (await this.cases.store.listPendingNotices(group.id)).length > 0;
+      if (!owes) return copies;
+    }
+    if (await this.groupAllowed()) return copies;
+    const have = new Set(all.filter((c) => c.kind === 'DM_CARD').map((c) => c.chatId));
+    const missing = dmRecipients(this.routing, SENSITIVE_ROUTE)
+      .filter((chatId) => !have.has(chatId))
+      .map((chatId): NewCardCopy => ({ id: newId(), kind: 'DM_CARD', chatId, threadId: null }));
+    if (missing.length > 0) {
+      await this.cases.store.addCards(record.id, missing);
+      this.logger.info({ event: 'sensitive_case_sent_privately', copies: missing.length }, 'sensitive case sent privately');
+    }
+    const included = new Set(copies.map((c) => c.id));
+    const privateCopies = (await this.cases.store.listCards(record.id)).filter((c) => c.kind === 'DM_CARD' && !included.has(c.id));
+    return [...copies, ...privateCopies];
+  }
+
+  /**
+   * Sends a confidential case to each sensitive reviewer by private message
+   * when the confidential group fails its membership check (for a text
+   * action pressed in the group, whose prompt cannot be posted there).
+   * Returns true when the group failed the check.
+   */
+  sendPrivately(caseId: string): Promise<boolean> {
+    return this.withCards(
+      caseId,
+      async (record) => {
+        if (record.routeKey !== SENSITIVE_ROUTE || (await this.groupAllowed())) return false;
+        const events = await this.cases.listEvents(caseId);
+        const copies = await this.guardGroupCopy(record, await this.reconcile(record), true);
+        await this.settleCopies(record, copies, events);
+        return true;
+      },
+      false,
+    );
   }
 
   /** Whether /takeanap holds new copies and notices in this chat. */
@@ -377,7 +494,7 @@ export class Delivery {
    * true when this call released it.
    */
   async release(record: CaseRecord): Promise<boolean> {
-    const copies = this.desiredCopies(record).map((c) => ({ ...c, id: newId() }));
+    const copies = this.desiredCopies(record, []).map((c) => ({ ...c, id: newId() }));
     const released = await this.cases.store.releaseCase(record.id, copies);
     await this.syncCards(record.id);
     await this.boardChanged(record.routeKey);
@@ -388,11 +505,13 @@ export class Delivery {
    * Edits the given delivered copies to the current state. A copy's
    * refresh flag is cleared once Telegram accepts the edit (or the card is
    * already current, or its message is gone for good); otherwise it stays
-   * set for the hourly batch. While the team chat naps, team card edits
-   * wait too: the flag stays set and /wakeup or the batch applies them.
-   * Private-chat card edits never wait: they make no sound. Must run
-   * under the case's card lock. Returns the chats whose copy is still
-   * behind, and how many copies were edited.
+   * set for the hourly batch. While a group (the team chat or the
+   * confidential group) naps, its card edits wait too: the flag stays set
+   * and /wakeup or the batch applies them. The confidential group's card
+   * also waits while the group fails its membership check. Private-chat
+   * card edits never wait: they make no sound. Must run under the case's
+   * card lock. Returns the chats whose copy is still behind, and how many
+   * copies were edited.
    */
   private async editCopies(
     record: CaseRecord,
@@ -401,10 +520,12 @@ export class Delivery {
   ): Promise<{ failedChatIds: number[]; edited: number }> {
     const failedChatIds: number[] = [];
     let edited = 0;
-    const teamNapping = await this.isNapping(this.routing.team.chatId);
     for (const copy of copies) {
       if (copy.messageId === null) continue;
-      if (teamNapping && copy.kind === 'TEAM_CARD') {
+      const waits =
+        isGroupCard(copy.kind) &&
+        ((await this.isNapping(copy.chatId)) || (copy.kind === 'SENSITIVE_CARD' && !(await this.groupAllowed())));
+      if (waits) {
         failedChatIds.push(copy.chatId);
         continue;
       }
@@ -517,8 +638,15 @@ export class Delivery {
       caseId,
       async (record) => {
         const events = await this.cases.listEvents(caseId);
-        const copy = (await this.reconcile(record)).find((c) => c.chatId === place.chatId);
+        const copies = await this.reconcile(record);
+        const copy = copies.find((c) => c.chatId === place.chatId);
         if (!copy) return false;
+        if (copy.kind === 'SENSITIVE_CARD' && !(await this.groupAllowed())) {
+          // Nothing is posted in the group while it fails its membership
+          // check: the case goes to each sensitive reviewer privately instead.
+          await this.settleCopies(record, await this.guardGroupCopy(record, copies, true), events);
+          return true;
+        }
         if (copy.deliveryPending) {
           const live = await this.sendPendingCopy(record, copy, events);
           if (live) await this.drainNotices(record, live, events);
@@ -551,23 +679,28 @@ export class Delivery {
   }
 
   /**
-   * A read-only view of a released team case for a manager's private chat:
-   * the card text as it reads now, and where its live card is in the team
-   * topic (null when it has no live message yet, for example while the
-   * team chat naps or the delivery waits for a retry). Writes nothing.
+   * A read-only view, for a private chat, of a released case whose card
+   * lives in a group topic: a team case (for a manager), or a confidential
+   * case with a copy in the confidential group (for a sensitive reviewer).
+   * It holds the card text as it reads now, and where its live card is in
+   * the topic (null when it has no live message yet, for example while the
+   * group naps or the delivery waits for a retry). Null for any other case.
+   * Writes nothing.
    */
-  async teamCardView(caseId: string): Promise<{ text: string; live: { chatId: number; threadId: number | null; messageId: number } | null } | null> {
+  async groupCardView(caseId: string): Promise<{ text: string; live: MessagePlace | null } | null> {
     const record = await this.cases.findById(caseId);
-    if (!record || record.deliveryPending || record.routeKey !== TEAM_ROUTE) return null;
+    if (!record || record.deliveryPending) return null;
+    const group = workGroupFor(this.routing, record.routeKey);
+    if (!group) return null;
     const events = await this.cases.listEvents(caseId);
-    const copy = (await this.cases.store.listCards(caseId)).find(
-      (c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId,
-    );
+    const copy = (await this.cases.store.listCards(caseId)).find((c) => isGroupCard(c.kind) && c.chatId === group.chatId);
+    // A confidential case without a group copy is shown from the reviewer's own private copy instead.
+    if (!copy && record.routeKey !== TEAM_ROUTE) return null;
     const live =
       copy && copy.messageId !== null && !copy.deliveryPending
         ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId }
         : null;
-    // Shown in a manager's private chat: the reference is the bot deep link there.
+    // Shown in a private chat: the reference is the bot deep link there.
     return { text: this.renderCardText(record, events, IN_PRIVATE), live };
   }
 
@@ -808,6 +941,7 @@ export class Delivery {
     options: { chatId?: number; onlyChat?: boolean } = {},
   ): Promise<string[]> {
     const chatId = options.chatId ?? this.routing.team.chatId;
+    const group = workGroupOf(this.routing, chatId);
     const order = this.held.get(chatId) ?? [];
     const rank = (id: string) => {
       const index = order.indexOf(id);
@@ -817,9 +951,7 @@ export class Delivery {
       caseIds.map(async (id) => ({ id, record: await this.cases.findById(id) })),
     );
     const inChat = (routeKey: string | undefined) =>
-      chatId === this.routing.team.chatId
-        ? routeKey === TEAM_ROUTE
-        : routeKey !== undefined && dmRecipients(this.routing, routeKey).includes(chatId);
+      routeKey !== undefined && (group ? routeKey === group.routeKey : dmRecipients(this.routing, routeKey).includes(chatId));
     return keyed
       .filter((k) => !options.onlyChat || inChat(k.record?.routeKey))
       .sort(
@@ -873,7 +1005,8 @@ export class Delivery {
       }
     }
     await this.pruneHeld();
-    if (chatId === this.routing.team.chatId && this.board?.isPending) await this.board.update();
+    const board = this.boardOf(chatId);
+    if (board?.isPending) await board.update();
     return result;
   }
 
@@ -944,7 +1077,7 @@ export class Delivery {
     // A board update that was refused, or held while napping. Otherwise the
     // stored board is edited when its text changed since it was last shown
     // (a closed case left the 30-day window, an age moved on); nothing is posted.
-    if (this.board) await this.board.update({ existingOnly: !this.board.isPending });
+    for (const board of this.boards) await board.update({ existingOnly: !board.isPending });
 
     // Pushes that are due: the debounce passed, or an earlier send failed.
     const pushed = await this.dispatchDuePushes();

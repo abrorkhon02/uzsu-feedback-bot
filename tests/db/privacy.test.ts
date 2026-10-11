@@ -2,15 +2,19 @@ import type { PrismaClient } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   CHATS,
+  CONFIDENTIAL_TOPIC,
   PEOPLE,
   SENSITIVE,
   TEAM_TOPIC,
   act,
+  answerPrompt,
   boardCalls,
   cardsTo,
   createHarness,
   elapse,
   press,
+  pressInGroup,
+  setConfidentialMembers,
   submitCase,
   tap,
   teamMessages,
@@ -438,6 +442,65 @@ describe('anonymity guarantee', () => {
     // The log scan itself detects a value once one is written.
     h.logger.info({ planted: NEEDLES.join(' ') }, 'control');
     expect(scanLogs(h.logs)).toEqual(NEEDLES);
+  });
+
+  it('with a confidential group: no team-chat payload holds a confidential case, and the group holds no team case', async () => {
+    h = await createHarness({ confidentialGroup: true });
+    // An anonymous team idea, an anonymous confidential case in the group,
+    // a named global case, and a confidential case sent privately while the
+    // group fails its membership check.
+    const team = await submitCase(h, probe, {
+      type: 'IDEA',
+      department: 'IT',
+      anonymous: true,
+      body: 'Team body ZQTEAM.',
+      solution: 'Team solution ZQTEAM.',
+    });
+    const inGroup = await submitCase(h, probe, { type: 'PERSON', route: 'sensitive', anonymous: true, body: 'Group body ZQCONF.' });
+    const global = await submitCase(h, nora, { type: 'COMPLIANCE', route: 'global', anonymous: false, body: 'Global body ZQGLOB.' });
+
+    await act(h, reviewer, 'note', team.caseId, 'Team note ZQTEAM.');
+    await pressInGroup(h, deputy, 'reply', inGroup.caseId);
+    await answerPrompt(h, deputy, 'Group reply ZQCONF.');
+    await h.send(groupText(reviewer, CHATS.team, '/whatsup', { threadId: TEAM_TOPIC }));
+    await h.send(groupText(deputy, CHATS.confidential, '/whatsup', { threadId: CONFIDENTIAL_TOPIC }));
+    await h.send(groupText(reviewer, CHATS.team, `/case ${inGroup.reference}`, { threadId: TEAM_TOPIC }));
+    await h.send(groupText(deputy, CHATS.confidential, `/case ${team.reference}`, { threadId: CONFIDENTIAL_TOPIC }));
+
+    setConfidentialMembers(h.tg, h.routing.sensitiveReviewers, 1);
+    h.now.value = new Date(h.now.value.getTime() + 61_000);
+    const privately = await submitCase(h, probe, { type: 'COMPLIANCE', route: 'sensitive', anonymous: true, body: 'Private body ZQCONF.' });
+    await h.send(privateText(probe, `/status ${inGroup.key}`));
+    await tap(h, probe, 'm:detail');
+    await h.send(privateText(probe, 'Detail ZQCONF.'));
+    await h.app.runBatch();
+    setConfidentialMembers(h.tg, h.routing.sensitiveReviewers);
+    h.now.value = new Date(h.now.value.getTime() + 61_000);
+    await h.app.runBatch();
+    expect(cardsTo(h, CHATS.confidential).length).toBeGreaterThan(1);
+
+    // Every payload ever aimed at the team chat, failed attempts and the board included.
+    const teamPayloads = h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team).map((c) => JSON.stringify(c.payload));
+    expect(teamPayloads.length).toBeGreaterThan(3);
+    for (const payload of teamPayloads) {
+      for (const needle of [inGroup.reference, privately.reference, global.reference, 'ZQCONF', 'ZQGLOB', ...NEEDLES]) {
+        expect(payload).not.toContain(needle);
+      }
+    }
+    // Every payload aimed at the confidential group: no team case, no global case, no identity.
+    const groupPayloads = h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.confidential).map((c) => JSON.stringify(c.payload));
+    expect(groupPayloads.some((p) => p.includes(inGroup.reference))).toBe(true);
+    for (const payload of groupPayloads) {
+      for (const needle of [team.reference, global.reference, 'ZQTEAM', 'ZQGLOB', ...NEEDLES]) expect(payload).not.toContain(needle);
+    }
+    // The managers' private chats see nothing confidential either.
+    for (const r of [reviewer, PEOPLE.manager2]) {
+      for (const text of h.tg.rawTextsTo(r.id)) for (const needle of [inGroup.reference, privately.reference, 'ZQCONF']) expect(text).not.toContain(needle);
+    }
+    // The anonymous submitter stays unidentifiable in the database and the logs.
+    expect((await scanDatabase(prisma)).hits).toEqual([]);
+    expect(scanLogs(h.logs)).toEqual([]);
+    expect(unpromptedCallsToProbe()).toEqual([]);
   });
 
   it('reviewers never see the identity of an anonymous case in the chat', async () => {

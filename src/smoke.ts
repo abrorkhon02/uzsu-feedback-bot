@@ -5,12 +5,14 @@ import { Api } from 'grammy';
 import { ConfigError, loadRouting, parseEnv, type RoutingConfig } from './config';
 import { privateMenus } from './bot/profile';
 import { groupAdminCommands, groupCommands, memberCommands } from './copy';
+import { checkGroupMembers } from './services/groupMembers';
 
 // Read-only check to run on the server after a deploy and restart:
 //
 //   npm run smoke
 //
-// It reads from Telegram (getMe, getChatMember, getMyCommands) and from the
+// It reads from Telegram (getMe, getChatMember, getChatMemberCount,
+// getMyCommands) and from the
 // database (SELECT only), prints one PASS or FAIL line per check and exits
 // non-zero when any check fails. It never sends, edits, pins or deletes
 // anything, and never prints the bot token or the database URL, errors
@@ -39,6 +41,7 @@ export interface SmokeApi {
     chatId: number,
     userId: number,
   ): Promise<{ status: string; can_pin_messages?: boolean; can_delete_messages?: boolean }>;
+  getChatMemberCount(chatId: number): Promise<number>;
   getMyCommands(other: { scope: CommandScope }): Promise<Command[]>;
 }
 
@@ -137,13 +140,15 @@ export function describeMenuDifference(actual: readonly Command[], expected: rea
   return parts.join(', ');
 }
 
-/** The bot must be an administrator of the team chat that may pin and delete messages. */
-export function checkBotMember(member: {
-  status: string;
-  can_pin_messages?: boolean;
-  can_delete_messages?: boolean;
-}): CheckResult {
-  const name = 'bot rights in the team chat';
+/** The bot must be an administrator of a group it works in (the team chat by default) that may pin and delete messages. */
+export function checkBotMember(
+  member: {
+    status: string;
+    can_pin_messages?: boolean;
+    can_delete_messages?: boolean;
+  },
+  name = 'bot rights in the team chat',
+): CheckResult {
   if (member.status === 'creator') return { name, ok: true, detail: 'owner of the chat' };
   if (member.status !== 'administrator') {
     return { name, ok: false, detail: `the bot is "${member.status}", not an administrator` };
@@ -162,6 +167,30 @@ export function checkTopic(routing: RoutingConfig): CheckResult {
     return { name, ok: false, detail: 'team.topicId is not set in config/routing.json' };
   }
   return { name, ok: true, detail: 'set' };
+}
+
+export function checkConfidentialTopic(routing: RoutingConfig): CheckResult {
+  const name = 'confidential group topic id';
+  const id = (routing.sensitive as { topicId?: unknown } | undefined)?.topicId;
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+    return { name, ok: false, detail: 'sensitive.topicId is not set in config/routing.json' };
+  }
+  return { name, ok: true, detail: 'set' };
+}
+
+/**
+ * The confidential group holds exactly the sensitive reviewers and the bot,
+ * as the bot's membership guard requires before it posts there. The detail
+ * gives counts only, never ids.
+ */
+export async function checkConfidentialMembers(api: SmokeApi, routing: RoutingConfig): Promise<CheckResult> {
+  const name = 'confidential group members';
+  const result = await checkGroupMembers(api, routing.sensitive!.chatId, routing.sensitiveReviewers);
+  if (result.members !== result.expected) {
+    return { name, ok: false, detail: `${result.members} members, expected ${result.expected} (the sensitive reviewers and the bot)` };
+  }
+  if (!result.ok) return { name, ok: false, detail: `${result.missingReviewers} of the sensitive reviewers not in the group` };
+  return { name, ok: true, detail: `the ${result.expected - 1} sensitive reviewers and the bot, nobody else` };
 }
 
 /**
@@ -201,6 +230,14 @@ export interface ExpectedMenu {
   commands: Command[];
 }
 
+/** The confidential group's menus: the same two as the team chat's. */
+function confidentialMenus(chatId: number): ExpectedMenu[] {
+  return [
+    { label: 'confidential group', scope: { type: 'chat', chat_id: chatId }, commands: groupCommands },
+    { label: 'confidential group administrators', scope: { type: 'chat_administrators', chat_id: chatId }, commands: groupAdminCommands },
+  ];
+}
+
 export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
   const teamChat = routing.team.chatId;
   const personal = privateMenus(routing);
@@ -210,6 +247,8 @@ export function expectedMenus(routing: RoutingConfig): ExpectedMenu[] {
     { label: 'private chats', scope: { type: 'all_private_chats' }, commands: memberCommands },
     { label: 'team chat', scope: { type: 'chat', chat_id: teamChat }, commands: groupCommands },
     { label: 'team chat administrators', scope: { type: 'chat_administrators', chat_id: teamChat }, commands: groupAdminCommands },
+    // The confidential group, when configured, gets the team chat's two menus.
+    ...(routing.sensitive ? confidentialMenus(routing.sensitive.chatId) : []),
     // The same per-person menus syncProfile writes; a private chat id is its user's id.
     ...personal.map((menu): ExpectedMenu => ({
       label: `${menu.role} ${(seen[menu.role] += 1)} of ${count(menu.role)}`,
@@ -272,6 +311,22 @@ export async function runSmoke(deps: SmokeDeps): Promise<CheckResult[]> {
   );
 
   results.push(checkTopic(routing));
+
+  // The confidential group, when configured: the bot's rights, the topic
+  // id, and the membership guard the bot applies before posting there.
+  const confidential = routing.sensitive;
+  if (confidential) {
+    const rights = 'bot rights in the confidential group';
+    results.push(
+      ...(await guard(rights, secrets, async () => {
+        if (botId === null) return { name: rights, ok: false, detail: 'skipped, getMe failed' };
+        return checkBotMember(await api.getChatMember(confidential.chatId, botId), rights);
+      })),
+    );
+    results.push(checkConfidentialTopic(routing));
+    results.push(...(await guard('confidential group members', secrets, () => checkConfidentialMembers(api, routing))));
+  }
+
   results.push(...(await checkMenus(api, routing, secrets)));
 
   let reachable = false;

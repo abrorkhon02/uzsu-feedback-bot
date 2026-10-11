@@ -3,7 +3,8 @@ import type { CaseStore } from '../store/types';
 /** Before switches were kept per chat, these keys held the team chat's switches. */
 const LEGACY_TEAM_PAUSED = 'team_paused';
 const LEGACY_TEAM_QUIET = 'team_quiet';
-const BOARD = 'team_board';
+/** The team chat's board; the board of any other group is kept as `board:<chat id>`. */
+const TEAM_BOARD = 'team_board';
 
 const pausedKey = (chatId: number) => `paused:${chatId}`;
 const quietKey = (chatId: number) => `quiet:${chatId}`;
@@ -15,9 +16,10 @@ export interface BoardMessage {
 }
 
 /**
- * The per-chat switches (nap and silent mode) and the open-cases board's
- * message. Each switch is kept per chat: the team chat is one chat, and
- * each reviewer's private chat with the bot is its own. Stored in the
+ * The per-chat switches (nap and silent mode) and the open-cases boards'
+ * messages. Each switch is kept per chat: the team chat is one chat, the
+ * confidential group another, and each reviewer's private chat with the bot
+ * is its own. Each group has its own board. Stored in the
  * bot_settings table, so they survive a restart; read once per process and
  * then served from memory, since this process is the only writer.
  *
@@ -69,13 +71,20 @@ export class Settings {
     return this.write(quietKey(chatId), String(quiet));
   }
 
-  /** The board message, or null when none was posted (or the value is unreadable). */
-  async board(): Promise<BoardMessage | null> {
-    const match = /^(-?\d+):(\d+)$/.exec((await this.read(BOARD)) ?? '');
+  private boardKey(chatId: number): string {
+    return chatId === this.teamChatId ? TEAM_BOARD : `board:${chatId}`;
+  }
+
+  /**
+   * The board message of a group (the team chat when omitted), or null when
+   * none was posted (or the value is unreadable).
+   */
+  async board(chatId: number = this.teamChatId): Promise<BoardMessage | null> {
+    const match = /^(-?\d+):(\d+)$/.exec((await this.read(this.boardKey(chatId))) ?? '');
     return match ? { chatId: Number(match[1]), messageId: Number(match[2]) } : null;
   }
 
   setBoard(board: BoardMessage): Promise<void> {
-    return this.write(BOARD, `${board.chatId}:${board.messageId}`);
+    return this.write(this.boardKey(board.chatId), `${board.chatId}:${board.messageId}`);
   }
 }

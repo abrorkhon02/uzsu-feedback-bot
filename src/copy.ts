@@ -95,15 +95,24 @@ export const audience = {
   // HTML: every use is in an HTML message.
   team: esc('the UzSU Executives & Leadership Team'),
   sensitive: 'the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
+  /** With a confidential group configured (routing.sensitive). */
+  sensitiveGroup: 'a private group of the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
   global: 'the UzSU Global Chairperson',
 };
 
-/** "Seen by" in the preview. */
-export const seenBy = {
+/** How a confidential case reaches its readers when the group cannot be used. */
+const groupFallback = 'by private message if that group is not available';
+
+/**
+ * "Seen by" in the preview. With `group` (a confidential group is
+ * configured), confidential cases go to that group, and "UzSU Global
+ * only" is said to go by private message.
+ */
+export const seenBy = (group: boolean) => ({
   team: audience.team,
-  sensitive: `only ${audience.sensitive}`,
-  global: `only ${audience.global}`,
-};
+  sensitive: group ? `only ${audience.sensitiveGroup} (${groupFallback})` : `only ${audience.sensitive}`,
+  global: group ? `only ${audience.global}, by private message` : `only ${audience.global}`,
+});
 
 export const routeLabel = {
   sensitive: 'Secretary-General, Deputy Secretary-General and UzSU Global Chairperson',
@@ -272,6 +281,8 @@ export const team = {
   /** Said once in a group the bot was just added to without being configured for it, before it leaves. */
   notAuthorizedGroup: 'Hello, you’re not authorized to add this bot to this group. Bye!',
   paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
+  /** /takeanap in the confidential group's topic. */
+  pausedConfidential: 'Taking a nap. New cases in this topic wait until /wakeup. Private-chat cases are not affected.',
   pausedHere: 'Taking a nap. New cases and updates in this chat wait until /wakeup. Other reviewers still receive theirs.',
   alreadyPaused: 'Already napping. Send /wakeup to post what is waiting.',
   resumed: (cards: number, notices: number) => {
@@ -297,19 +308,27 @@ export const team = {
   /** The author on the board: the submitter's display name, or "anonymous". */
   boardAuthor: (displayName: string | null) =>
     displayName === null ? 'anonymous' : esc(displayName.length > 32 ? `${displayName.slice(0, 32)}…` : displayName),
+  /** One open case on a board; a case without a department (a confidential case) has no department column. */
   boardOpenLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string, author: string, target?: RefTarget) =>
-    `${caseRef(reference, target)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${age} | ${author}`,
+    [caseRef(reference, target), esc(kind), ...(department ? [esc(department)] : []), statusText(status), age, author].join(' | '),
   boardClosedTitle: bold('Closed in the last 30 days'),
   boardNoClosed: 'No cases closed in the last 30 days.',
   boardClosedLine: (reference: string, kind: string, department: string, status: CaseStatus, author: string, target?: RefTarget) =>
-    `${caseRef(reference, target)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${author}`,
+    [caseRef(reference, target), esc(kind), ...(department ? [esc(department)] : []), statusText(status), author].join(' | '),
   boardMoreClosed: (n: number) => `+${n} more closed in the last 30 days`,
   boardTotals: (implemented: number, declined: number, withdrawn: number) =>
     `Last 12 months: ${statusEmoji.IMPLEMENTED} ${implemented} implemented · ${statusEmoji.DECLINED} ${declined} declined · ` +
     `${statusEmoji.WITHDRAWN} ${withdrawn} withdrawn`,
-  /** /case for a team case in a manager's private chat: under the read-only card. */
-  caseLiveLink: (url: string) => `<a href="${esc(url)}">Open the live card in the team topic</a>`,
-  caseNotLive: 'This card is not posted in the team topic yet: it waits for /wakeup there or for a delivery retry.',
+  /**
+   * /case in a private chat for a case whose card lives in a group topic
+   * (a team case for a manager, a confidential case for a sensitive
+   * reviewer): under the read-only card.
+   */
+  caseLiveLink: (url: string, where = 'the team topic') => `<a href="${esc(url)}">Open the live card in ${esc(where)}</a>`,
+  caseNotLive: (where = 'the team topic') =>
+    `This card is not posted in ${esc(where)} yet: it waits for /wakeup there or for a delivery retry.`,
+  /** Where a confidential case's group card is, for caseLiveLink and caseNotLive. */
+  confidentialGroup: 'the confidential group',
   /** /vibecheck in the team topic. */
   settings: (paused: boolean, quiet: boolean, open: number) =>
     `${bold('Vibe check')}\n` +
@@ -340,15 +359,16 @@ export const team = {
   /** /help in the team topic: only what works there. */
   /** After /whatsup in the topic: a reply to the pinned board, so a tap on the quote jumps to it. */
   boardPointer: '📋 The pinned board is updated. Tap here to see it.',
-  groupHelp: () =>
+  /** In the team topic `who` is "managers"; in the confidential group, "reviewers" and their cards. */
+  groupHelp: (who = 'managers', card = 'a team card') =>
     `${bold('Commands here')}\n` +
     '/whatsup: refresh the pinned open-cases board\n\n' +
-    '/takeanap: hold new cases and updates here (managers)\n\n' +
-    '/wakeup: post what was held (managers)\n\n' +
-    '/shutup: silent mode (managers)\n\n' +
-    '/speak: notifications back on (managers)\n\n' +
-    '/vibecheck: settings of this chat (managers)\n\n' +
-    '/case UZ-XXXX: post a team card here again (managers)\n\n' +
+    `/takeanap: hold new cases and updates here (${who})\n\n` +
+    `/wakeup: post what was held (${who})\n\n` +
+    `/shutup: silent mode (${who})\n\n` +
+    `/speak: notifications back on (${who})\n\n` +
+    `/vibecheck: settings of this chat (${who})\n\n` +
+    `/case UZ-XXXX: post ${card} here again (${who})\n\n` +
     '/help: this list',
 };
 
@@ -366,20 +386,26 @@ export const member = {
     'Send ideas, feedback and concerns to UzSU Germany, with your name or anonymously.\n' +
     'Each case gets a private key, so you can follow it and read the team’s replies.',
   step: (n: number, total: number) => `<i>Step ${n} of ${total}</i>`,
-  chooseType:
+  /** The type step; with `group`, confidential cases are said to go to the confidential group. */
+  chooseType: (group: boolean) =>
     'What would you like to send?\n\n' +
     `💡 ${bold('Idea')}: a problem you noticed and how you would fix it.\n\n` +
     `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n\n` +
     `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n\n` +
     `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
-    `Ideas and feedback are read by ${audience.team}. Working with someone and Compliance concerns are confidential: they go only to ${audience.sensitive}.`,
+    `Ideas and feedback are read by ${audience.team}. Working with someone and Compliance concerns are confidential: ` +
+    (group ? `they go only to ${audience.sensitiveGroup} (${groupFallback}).` : `they go only to ${audience.sensitive}.`),
   chooseDepartment: 'Which part of UzSU Germany is it about?',
   teamHint: esc('Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.'),
   chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
-  chooseRoute:
+  /** The reviewer choice for confidential cases; with `group`, the confidential group and the private-message routes are named. */
+  chooseRoute: (group: boolean) =>
     'Who should receive it?\n\n' +
-    `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n\n` +
-    `🌐 ${bold('UzSU Global only')}: only ${audience.global}. Choose this if it involves the Secretary-General or the Deputy Secretary-General.`,
+    (group
+      ? `🔒 ${bold('Confidential team')}: ${audience.sensitiveGroup} (${groupFallback}).\n\n` +
+        `🌐 ${bold('UzSU Global only')}: only ${audience.global}, by private message. `
+      : `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n\n` + `🌐 ${bold('UzSU Global only')}: only ${audience.global}. `) +
+    'Choose this if it involves the Secretary-General or the Deputy Secretary-General.',
   myId: (id: number) =>
     `Your Telegram id is ${code(String(id))}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
   chooseIdentity:
@@ -450,13 +476,16 @@ export const member = {
     'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key.',
   /** After the "case sent" message, carrying the menu under the chat. */
   menuAfterSent: 'Use the menu below for a new case or to check one.',
-  privacy: (contact: string) =>
+  privacy: (contact: string, group = false) =>
     `${bold('Privacy notice')}\n\n` +
     `${bold('Named cases:')} the bot stores your Telegram id, chat id, username and display name with the time you sent the case, so the team can see who wrote and the bot can send you updates.\n\n` +
     `${bold('Anonymous cases:')} the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives an anonymous case, and anything you add to it, as soon as you send it. Your writing style, small details, a very small department or the moment a message arrives can still identify you.\n\n` +
-    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}.\n\n` +
+    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. ` +
+    (group
+      ? `Cases about working with someone and compliance concerns go only to ${audience.sensitiveGroup}, or to each of them by private message if that group is not available; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}, by private message.\n\n`
+      : `Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}.\n\n`) +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
-    `${bold('Retention:')} closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards and notices in the team chat and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n` +
+    `${bold('Retention:')} closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards and notices in the team chat${group ? ', in the confidential group' : ''} and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n` +
     `${bold('Deletion requests and questions:')} ${esc(contact)}`,
 };
 
@@ -552,6 +581,14 @@ export const reviewer = {
   casePromptDm: 'Send the case reference, for example UZ-XXXX.',
   casePromptExpired: 'This prompt has expired. Send /case again.',
   caseNotHere: 'No case with that reference is available here.',
+  /**
+   * Sent by private message to each sensitive reviewer once per episode in
+   * which the confidential group fails its membership check.
+   */
+  groupGuardWarning:
+    'The confidential group has members other than the three reviewers; confidential cases go by private message until this is fixed.',
+  /** Toast on a text action in the confidential group while it fails its membership check (plain text). */
+  groupUnsafe: 'The confidential group has other members right now. The case was sent to your private chat with the bot.',
   additionNamed: (reference: string, when: string, text: string, target?: RefTarget) =>
     `Added detail on ${caseRef(reference, target)} (${when}):\n\n${esc(text)}`,
   additionAnonymous: (reference: string, date: string, text: string, target?: RefTarget) =>

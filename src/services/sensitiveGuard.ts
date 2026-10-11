@@ -1,0 +1,101 @@
+import type { Api } from 'grammy';
+import type { RoutingConfig } from '../config';
+import { reviewer } from '../copy';
+import { systemClock, type Clock } from '../domain/dates';
+import { logError, type Logger } from '../logger';
+import { checkGroupMembers } from './groupMembers';
+
+/** A check result is reused for at most this long. */
+export const GUARD_CACHE_MS = 60 * 1000;
+
+/** Thrown for a message to the confidential group while its membership check fails. */
+export class SensitiveGroupBlockedError extends Error {
+  override readonly name = 'SensitiveGroupBlockedError';
+}
+
+/** The Telegram calls the guard makes: two reads, and the warning to each reviewer. */
+export type GuardApi = Pick<Api, 'getChatMemberCount' | 'getChatMember' | 'sendMessage'>;
+
+/**
+ * The membership guard of the confidential group. Before anything about a
+ * confidential case is posted or edited there, the group must contain
+ * exactly the configured `sensitiveReviewers` plus the bot:
+ * getChatMemberCount equals the number of reviewers plus one, and
+ * getChatMember finds each reviewer as member, administrator or creator.
+ * Since the bot is itself a member, an equal count with every reviewer
+ * present leaves room for nobody else.
+ *
+ * A result (pass or fail) is reused for at most GUARD_CACHE_MS. A failed or
+ * erroring check starts a failure episode: each sensitive reviewer is
+ * warned once by private message, and the episode ends with the next check
+ * that passes. A failure is logged as `sensitive_group_guard_failed` with
+ * counts only, never ids or names. Without a configured group the guard
+ * never allows anything.
+ */
+export class SensitiveGroupGuard {
+  private cached: { ok: boolean; at: number } | null = null;
+  private running: Promise<boolean> | null = null;
+  /** Inside a failure episode: the reviewers were warned already. */
+  private failing = false;
+
+  constructor(
+    private readonly api: GuardApi,
+    private readonly routing: RoutingConfig,
+    private readonly logger: Logger,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  /** The confidential group's chat id, or null when none is configured. */
+  get chatId(): number | null {
+    return this.routing.sensitive?.chatId ?? null;
+  }
+
+  /** Whether the bot may post or edit in the confidential group now. Never throws. */
+  allows(): Promise<boolean> {
+    if (!this.routing.sensitive) return Promise.resolve(false);
+    const now = this.clock().getTime();
+    if (this.cached && now - this.cached.at < GUARD_CACHE_MS && now >= this.cached.at) {
+      return Promise.resolve(this.cached.ok);
+    }
+    // Concurrent callers share one check.
+    this.running ??= this.check().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async check(): Promise<boolean> {
+    let ok = false;
+    try {
+      const result = await checkGroupMembers(this.api, this.routing.sensitive!.chatId, this.routing.sensitiveReviewers);
+      ok = result.ok;
+      if (!ok) {
+        const { members, expected, missingReviewers } = result;
+        this.logger.warn({ event: 'sensitive_group_guard_failed', members, expected, missingReviewers }, 'sensitive_group_guard_failed');
+      }
+    } catch (error) {
+      ok = false;
+      logError(this.logger, error, 'sensitive_group_guard_failed');
+    }
+    this.cached = { ok, at: this.clock().getTime() };
+    if (ok) {
+      if (this.failing) this.logger.info({ event: 'sensitive_group_guard_recovered' }, 'sensitive_group_guard_recovered');
+      this.failing = false;
+    } else if (!this.failing) {
+      this.failing = true;
+      await this.warnReviewers();
+    }
+    return ok;
+  }
+
+  /** One private message to each sensitive reviewer; a refusal is logged by name and code. */
+  private async warnReviewers(): Promise<void> {
+    for (const id of this.routing.sensitiveReviewers) {
+      try {
+        await this.api.sendMessage(id, reviewer.groupGuardWarning);
+      } catch (error) {
+        logError(this.logger, error, 'sensitive_group_warning_failed');
+      }
+    }
+  }
+}

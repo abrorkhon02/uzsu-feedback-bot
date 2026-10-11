@@ -1,6 +1,6 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
-import { isSwitchUser, type RoutingConfig } from './config';
+import { isSwitchUser, SENSITIVE_ROUTE, TEAM_ROUTE, workGroupOf, type RoutingConfig } from './config';
 import { DAILY_CASE_LIMIT, toast } from './copy';
 import { systemClock, type Clock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
@@ -11,6 +11,7 @@ import { syncProfile, type ProfileSyncResult } from './bot/profile';
 import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
 import { Board } from './services/board';
+import { SensitiveGroupBlockedError, SensitiveGroupGuard } from './services/sensitiveGuard';
 import { scrubSession, SESSION_TTL_MS, type BotContext, type SessionData } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, setBotUsername, type Sleep } from './text';
@@ -64,6 +65,10 @@ export interface App {
   settings: Settings;
   /** The pinned open-cases board in the team topic. */
   board: Board;
+  /** The pinned open-cases board in the confidential group's topic (idle without routing.sensitive). */
+  sensitiveBoard: Board;
+  /** The confidential group's membership check. */
+  guard: SensitiveGroupGuard;
 }
 
 /** Methods whose text is sent in HTML parse mode. */
@@ -86,9 +91,45 @@ export const htmlParseMode: Transformer = (prev, method, payload, signal) => {
   return prev(method, payload, signal);
 };
 
-/** The chats whose switches can be set: the team chat and every reviewer's private chat. */
+/** The chats whose switches can be set: the team chat, the confidential group and every reviewer's private chat. */
 function mayBeQuiet(routing: RoutingConfig, chatId: number): boolean {
-  return chatId === routing.team.chatId || isSwitchUser(routing, chatId);
+  return workGroupOf(routing, chatId) !== undefined || isSwitchUser(routing, chatId);
+}
+
+/** Methods that put something into a chat. Reading and deleting are not among them. */
+const POSTING_METHODS = new Set([
+  'sendMessage',
+  'editMessageText',
+  'editMessageReplyMarkup',
+  'pinChatMessage',
+  'copyMessage',
+  'copyMessages',
+  'forwardMessage',
+  'forwardMessages',
+  'sendPhoto',
+  'sendDocument',
+]);
+
+/**
+ * The last line of the confidential group's membership guard: any call that
+ * would post or edit in the confidential group while it fails its check is
+ * refused before it reaches Telegram. Delivery checks the guard itself and
+ * sends the case privately instead; this keeps every other path from
+ * reaching the group.
+ */
+function guardTransformer(routing: RoutingConfig, guard: SensitiveGroupGuard): Transformer {
+  return async (prev, method, payload, signal) => {
+    const chatId = payload ? (payload as { chat_id?: unknown }).chat_id : undefined;
+    if (
+      routing.sensitive &&
+      chatId === routing.sensitive.chatId &&
+      POSTING_METHODS.has(method) &&
+      !(await guard.allows())
+    ) {
+      throw new SensitiveGroupBlockedError('the confidential group failed its membership check');
+    }
+    return prev(method, payload, signal);
+  };
 }
 
 export function createApp(options: AppOptions): App {
@@ -129,11 +170,26 @@ export function createApp(options: AppOptions): App {
     }
     return prev(method, payload, signal);
   });
-  const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
-  const delivery = new Delivery(bot.api, options.routing, cases, options.logger, clock, settings, board, {
-    delayMs: options.pushDelayMs ?? PUSH_DELAY_MS,
-    schedule: options.pushSchedule ?? options.schedule ?? realSchedule,
-  });
+  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock);
+  bot.api.config.use(guardTransformer(options.routing, guard));
+  const board = new Board(bot.api, TEAM_ROUTE, options.routing, options.store, settings, options.logger, clock);
+  const sensitiveBoard = new Board(bot.api, SENSITIVE_ROUTE, options.routing, options.store, settings, options.logger, clock, () =>
+    guard.allows(),
+  );
+  const delivery = new Delivery(
+    bot.api,
+    options.routing,
+    cases,
+    options.logger,
+    clock,
+    settings,
+    [board, sensitiveBoard],
+    {
+      delayMs: options.pushDelayMs ?? PUSH_DELAY_MS,
+      schedule: options.pushSchedule ?? options.schedule ?? realSchedule,
+    },
+    guard,
+  );
   const rateLimiter = options.rateLimiter ?? new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -161,6 +217,7 @@ export function createApp(options: AppOptions): App {
     now,
     schedule: options.schedule ?? realSchedule,
     topicCase,
+    guard,
   });
   // Manager commands in the team topic, and leaving unknown groups.
   bot.use(
@@ -169,7 +226,7 @@ export function createApp(options: AppOptions): App {
       cases,
       delivery,
       settings,
-      board,
+      boards: [board, sensitiveBoard],
       logger: options.logger,
       api: bot.api,
       now,
@@ -210,5 +267,7 @@ export function createApp(options: AppOptions): App {
     syncProfile: () => syncProfile(bot.api, options.logger, options.routing),
     settings,
     board,
+    sensitiveBoard,
+    guard,
   };
 }

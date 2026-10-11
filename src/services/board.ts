@@ -1,12 +1,12 @@
 import { GrammyError, type Api } from 'grammy';
-import { findDepartment, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { findDepartment, SENSITIVE_ROUTE, TEAM_ROUTE, workGroupFor, type RoutingConfig, type WorkGroup } from '../config';
 import { caseKindLabel, team } from '../copy';
 import { addDays, berlinDate, daysBetween, readableDateTime, systemClock, type Clock } from '../domain/dates';
-import type { CaseRecord } from '../domain/types';
+import type { CardKind, CaseRecord } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseStore } from '../store/types';
-import { inTeam, TELEGRAM_MAX_TEXT, visibleLength, type MessagePlace } from '../text';
+import { inGroup, TELEGRAM_MAX_TEXT, visibleLength, type MessagePlace } from '../text';
 import type { Settings } from './settings';
 
 /** At most this many case lines on the board, then "and N more". */
@@ -32,20 +32,30 @@ function isGone(error: unknown): boolean {
   );
 }
 
+/** The group card kind of each route that has a group topic. */
+const CARD_KIND: Record<WorkGroup['routeKey'], CardKind> = {
+  [TEAM_ROUTE]: 'TEAM_CARD',
+  [SENSITIVE_ROUTE]: 'SENSITIVE_CARD',
+};
+
 /**
- * The open-cases board: one bot message in the team topic, pinned silently,
- * listing the open team cases whose card is in the topic, one line each
- * (reference, type, department, status, age in days, author), the team
- * cases closed in the last 30 days (newest close date first), the all-time
- * totals of closed team cases, and when it was last updated. The author is
- * the submitter's display name for a named case and "anonymous" otherwise,
- * as on the team card. It never lists a confidential case.
+ * The open-cases board of one group topic: one bot message, pinned
+ * silently, listing the open cases of the group's route whose card is in
+ * the topic, one line each (reference, type, department when the case has
+ * one, status, age in days, author), the cases closed in the last 30 days
+ * (newest close date first), the totals of closed cases of the route, and
+ * when it was last updated. The author is the submitter's display name for
+ * a named case and "anonymous" otherwise, as on the card. The team topic's
+ * board never lists a confidential case; the confidential group's board
+ * lists confidential cases only.
  *
- * The same message is edited whenever a team case is released or changes;
- * a new board is posted only when none is stored or the stored one is gone.
- * The message is kept in bot_settings. While the team chat naps, updates
- * wait and are applied on /wakeup there, like the team card edits. A failed
- * edit is retried by the hourly batch.
+ * The same message is edited whenever a case of the route is released or
+ * changes; a new board is posted only when none is stored or the stored one
+ * is gone. The message is kept in bot_settings. While the group naps,
+ * updates wait and are applied on /wakeup there, like the card edits. In
+ * the confidential group they wait the same way while the group fails its
+ * membership check (`allowed`). A failed edit is retried by the hourly
+ * batch.
  */
 export class Board {
   private readonly lock = new KeyedLock();
@@ -56,11 +66,15 @@ export class Board {
 
   constructor(
     private readonly api: Api,
+    /** The route whose group topic holds this board: the team topic, or the confidential group. */
+    readonly routeKey: WorkGroup['routeKey'],
     private readonly routing: RoutingConfig,
     private readonly store: CaseStore,
     private readonly settings: Settings,
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
+    /** Whether the bot may post in the group now (the confidential group's membership check). */
+    private readonly allowed: () => Promise<boolean> = () => Promise.resolve(true),
   ) {}
 
   /** Whether an update is owed (held while napping, or refused). */
@@ -68,16 +82,26 @@ export class Board {
     return this.pending;
   }
 
-  /** The cases among `records` whose card is in the team topic, in the same order. */
+  /** The group topic under the current config; undefined when the route has none configured. */
+  private get group(): WorkGroup | undefined {
+    return workGroupFor(this.routing, this.routeKey);
+  }
+
+  /** The board's chat under the current config, or null when the route has no group topic. */
+  get chatId(): number | null {
+    return this.group?.chatId ?? null;
+  }
+
   /**
-   * The live team card message of each case among `records`, looked up in
-   * one query. A case without one (held by a nap, or pending) is left out of
+   * The live card message in this group of each case among `records`,
+   * looked up in one query. A case without one (held by a nap, pending, or
+   * a confidential case delivered by private message only) is left out of
    * the board.
    */
-  private async liveCards(records: CaseRecord[]): Promise<Map<string, MessagePlace>> {
+  private async liveCards(group: WorkGroup, records: CaseRecord[]): Promise<Map<string, MessagePlace>> {
     const places = new Map<string, MessagePlace>();
-    for (const c of await this.store.listTeamCards(records.map((r) => r.id))) {
-      if (c.chatId !== this.routing.team.chatId || c.messageId === null || c.deliveryPending) continue;
+    for (const c of await this.store.listGroupCards(CARD_KIND[group.routeKey], records.map((r) => r.id))) {
+      if (c.chatId !== group.chatId || c.messageId === null || c.deliveryPending) continue;
       places.set(c.caseId, { chatId: c.chatId, threadId: c.threadId, messageId: c.messageId });
     }
     return places;
@@ -96,17 +120,17 @@ export class Board {
    * The board text without its update line. The open list is cut ("and N
    * more") until the whole message, update line included, fits Telegram's limit.
    */
-  private async body(): Promise<string> {
+  private async body(group: WorkGroup): Promise<string> {
     const today = berlinDate(this.clock());
     const since = addDays(today, -(BOARD_CLOSED_DAYS - 1));
-    const openCases = await this.store.listOpenCases(TEAM_ROUTE);
-    const closedCases = await this.store.listClosedSince(TEAM_ROUTE, since);
-    const cards = await this.liveCards([...openCases, ...closedCases]);
+    const openCases = await this.store.listOpenCases(group.routeKey);
+    const closedCases = await this.store.listClosedSince(group.routeKey, since);
+    const cards = await this.liveCards(group, [...openCases, ...closedCases]);
     const open = openCases.filter((r) => cards.has(r.id));
     const closed = closedCases.filter((r) => cards.has(r.id));
-    const totals = await this.store.countClosed(TEAM_ROUTE);
-    // Each reference links to its card message in the topic.
-    const ref = (record: CaseRecord) => inTeam(cards.get(record.id) ?? null);
+    const totals = await this.store.countClosed(group.routeKey);
+    // Each reference links to its card message in this group's topic.
+    const ref = (record: CaseRecord) => inGroup(group.chatId, cards.get(record.id) ?? null);
 
     const openLines = open.map((record) =>
       team.boardOpenLine(
@@ -158,7 +182,9 @@ export class Board {
 
   /** The current list as a plain message, for when the board cannot be pinned. */
   async text(): Promise<string> {
-    return `${await this.body()}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
+    const group = this.group;
+    if (!group) return team.noCases;
+    return `${await this.body(group)}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
   }
 
   /**
@@ -174,28 +200,31 @@ export class Board {
   update(options: { force?: boolean; existingOnly?: boolean } = {}): Promise<BoardOutcome> {
     return this.lock.run('board', async () => {
       try {
-        const stored = await this.settings.board();
-        const here = stored && stored.chatId === this.routing.team.chatId ? stored : null;
+        const group = this.group;
+        if (!group) return 'current';
+        const stored = await this.settings.board(group.chatId);
+        const here = stored && stored.chatId === group.chatId ? stored : null;
         if (options.existingOnly && !here) return 'current';
-        if (await this.settings.isPaused(this.routing.team.chatId)) {
-          // A refresh owes nothing: the next batch after /wakeup repeats it.
+        if ((await this.settings.isPaused(group.chatId)) || !(await this.allowed())) {
+          // A refresh owes nothing: the next batch after /wakeup (or once the
+          // group passes its membership check again) repeats it.
           if (!options.existingOnly) this.pending = true;
           return 'held';
         }
-        const body = await this.body();
+        const body = await this.body(group);
         if (here && body === this.shown && !options.force) {
           this.pending = false;
           return 'current';
         }
         const text = `${body}\n\n${team.boardUpdated(readableDateTime(this.clock()))}`;
-        if (here && (await this.edit(here.messageId, text))) {
+        if (here && (await this.edit(group.chatId, here.messageId, text))) {
           this.shown = body;
           this.pending = false;
           return 'updated';
         }
         // The stored board is gone: the next change to a team case posts a new one.
         if (options.existingOnly) return 'current';
-        await this.post(text);
+        await this.post(group, text);
         this.shown = body;
         this.pending = false;
         return 'updated';
@@ -208,9 +237,9 @@ export class Board {
   }
 
   /** Edits the board. False when the message is gone; throws on any other refusal. */
-  private async edit(messageId: number, text: string): Promise<boolean> {
+  private async edit(chatId: number, messageId: number, text: string): Promise<boolean> {
     try {
-      await this.api.editMessageText(this.routing.team.chatId, messageId, text);
+      await this.api.editMessageText(chatId, messageId, text);
       return true;
     } catch (error) {
       if (isNotModified(error)) return true;
@@ -220,12 +249,12 @@ export class Board {
   }
 
   /** Posts a new board, stores it, and pins it silently (a refused pin is logged). */
-  private async post(text: string): Promise<void> {
-    const sent = await this.api.sendMessage(this.routing.team.chatId, text, {
-      message_thread_id: this.routing.team.topicId,
+  private async post(group: WorkGroup, text: string): Promise<void> {
+    const sent = await this.api.sendMessage(group.chatId, text, {
+      message_thread_id: group.topicId,
       disable_notification: true,
     });
-    await this.settings.setBoard({ chatId: this.routing.team.chatId, messageId: sent.message_id });
+    await this.settings.setBoard({ chatId: group.chatId, messageId: sent.message_id });
     await this.pin();
   }
 
@@ -234,8 +263,10 @@ export class Board {
    * most often because the bot lacks the "Pin messages" right.
    */
   async pin(): Promise<boolean> {
-    const stored = await this.settings.board();
-    if (!stored || stored.chatId !== this.routing.team.chatId) return false;
+    const chatId = this.chatId;
+    if (chatId === null) return false;
+    const stored = await this.settings.board(chatId);
+    if (!stored || stored.chatId !== chatId) return false;
     try {
       await this.api.pinChatMessage(stored.chatId, stored.messageId, { disable_notification: true });
       return true;

@@ -143,6 +143,12 @@ export class TelegramStub {
     shortDescription: '',
     description: '',
   };
+  /**
+   * Group membership behind getChatMemberCount and getChatMember, by chat
+   * id: the member count Telegram reports, and each user's status (a user
+   * not listed is "left").
+   */
+  readonly groups = new Map<number, { count: number; status: Record<number, string> }>();
   private readonly failures: {
     method: string;
     code: number;
@@ -336,6 +342,13 @@ export class TelegramStub {
         };
       case 'editMessageText':
         return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
+      case 'getChatMemberCount':
+        return this.groups.get(chatId)?.count ?? 0;
+      case 'getChatMember': {
+        const userId = payload.user_id as number;
+        const status = this.groups.get(chatId)?.status[userId] ?? 'left';
+        return { status, user: { id: userId, is_bot: false, first_name: 'Member' } };
+      }
       case 'getMyCommands':
         return this.profile.commands[scopeKey(payload.scope)] ?? [];
       case 'setMyCommands':

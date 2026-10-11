@@ -69,23 +69,29 @@ export function topicMessageLink(place: MessagePlace): string {
  * Where a message naming a case goes, which decides how the reference is
  * linked (caseRef):
  * - private: a private chat; the bot deep link (?start=case_<REF>);
- * - team: the team chat; the case's live team card message, so a tap stays
- *   in the group, or plain text when there is none (held by a nap, pending,
- *   or a case that never has a team card);
+ * - group: a group topic the bot works in (the team chat, or the
+ *   confidential group); the case's live card message in that same chat,
+ *   so a tap stays in the group, or plain text when there is none (held by
+ *   a nap, pending, or a card that lives in another chat);
  * - card: the card itself; plain text.
  */
-export type RefTarget = { kind: 'private' } | { kind: 'team'; card: MessagePlace | null } | { kind: 'card' };
+export type RefTarget =
+  | { kind: 'private' }
+  | { kind: 'group'; chatId: number; card: MessagePlace | null }
+  | { kind: 'card' };
 export const IN_PRIVATE: RefTarget = { kind: 'private' };
 export const ON_CARD: RefTarget = { kind: 'card' };
-export const inTeam = (card: MessagePlace | null): RefTarget => ({ kind: 'team', card });
+/** A message posted in the group `chatId`, about a case whose live card there is `card`. */
+export const inGroup = (chatId: number, card: MessagePlace | null): RefTarget => ({ kind: 'group', chatId, card });
 
 /** A case reference as HTML for the given destination. The one place the link is chosen. */
 export function caseRef(reference: string, target: RefTarget = IN_PRIVATE): string {
   switch (target.kind) {
     case 'private':
       return caseLink(reference);
-    case 'team':
-      return target.card
+    case 'group':
+      // A link only to a card in the same chat: a message never points into another group.
+      return target.card && target.card.chatId === target.chatId
         ? `<a href="${escapeHtml(topicMessageLink(target.card))}">${escapeHtml(reference)}</a>`
         : escapeHtml(reference);
     case 'card':

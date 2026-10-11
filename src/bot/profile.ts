@@ -10,6 +10,10 @@ export interface ProfileSyncResult {
   groupCommands: boolean;
   /** The team chat's menu for its admins. */
   adminCommands: boolean;
+  /** The confidential group's menu for everyone in it (false when none is configured). */
+  confidentialGroupCommands: boolean;
+  /** The confidential group's menu for its admins (false when none is configured). */
+  confidentialAdminCommands: boolean;
   /** How many managers' private-chat menus were written. */
   managerMenus: number;
   /** How many private-chat menus of reviewers who are not managers were written. */
@@ -76,7 +80,9 @@ async function syncCommands(api: Api, commands: readonly Command[], scope: Comma
  * - each sensitive or global reviewer's private chat (not a manager): the
  *   switches, then the member commands;
  * - the team chat: /whatsup and /help for everyone, plus the switches for
- *   its admins.
+ *   its admins;
+ * - the confidential group, when configured: the same two menus as the
+ *   team chat.
  * A menu only shows commands; who may use them is still decided by the
  * routing lists. Each value is read first and written only when it
  * differs, so a restart does not repeat the writes. A failure is logged by
@@ -87,6 +93,8 @@ export async function syncProfile(api: Api, logger: Logger, routing: RoutingConf
     commands: false,
     groupCommands: false,
     adminCommands: false,
+    confidentialGroupCommands: false,
+    confidentialAdminCommands: false,
     managerMenus: 0,
     reviewerMenus: 0,
     shortDescription: false,
@@ -110,6 +118,23 @@ export async function syncProfile(api: Api, logger: Logger, routing: RoutingConf
     result.adminCommands = await syncCommands(api, groupAdminCommands, { type: 'chat_administrators', chat_id: teamChat });
   } catch (error) {
     logError(logger, error, 'admin_commands_sync_failed');
+  }
+
+  const confidential = routing.sensitive?.chatId;
+  if (confidential !== undefined) {
+    try {
+      result.confidentialGroupCommands = await syncCommands(api, groupCommands, { type: 'chat', chat_id: confidential });
+    } catch (error) {
+      logError(logger, error, 'confidential_group_commands_sync_failed');
+    }
+    try {
+      result.confidentialAdminCommands = await syncCommands(api, groupAdminCommands, {
+        type: 'chat_administrators',
+        chat_id: confidential,
+      });
+    } catch (error) {
+      logError(logger, error, 'confidential_admin_commands_sync_failed');
+    }
   }
 
   for (const menu of privateMenus(routing)) {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, allowedActors, dmRecipients, loadRouting, parseEnv, parseRouting } from '../../src/config';
+import { ConfigError, allowedActors, dmRecipients, loadRouting, parseEnv, parseRouting, workGroupFor, workGroupOf, workGroups } from '../../src/config';
 
 const examplePath = resolve(__dirname, '../../config/routing.example.json');
 
@@ -26,6 +26,22 @@ describe('routing config', () => {
     expect(dmRecipients(routing, 'team')).toEqual([]);
     expect(dmRecipients(routing, 'sensitive')).toEqual(routing.sensitiveReviewers);
     expect(dmRecipients(routing, 'global')).toEqual(routing.globalReviewers);
+  });
+
+  it('takes an optional confidential group, worked like the team topic by the sensitive reviewers', () => {
+    const routing = loadRouting(examplePath);
+    expect(routing.sensitive).toEqual({ chatId: -1000000000002, topicId: 2 });
+    expect(workGroups(routing).map((g) => [g.routeKey, g.chatId, g.topicId, g.actors])).toEqual([
+      ['team', routing.team.chatId, routing.team.topicId, routing.managers],
+      ['sensitive', -1000000000002, 2, routing.sensitiveReviewers],
+    ]);
+    expect(workGroupOf(routing, -1000000000002)?.routeKey).toBe('sensitive');
+    expect(workGroupFor(routing, 'global')).toBeUndefined();
+    const { sensitive: _omitted, ...withoutGroup } = example();
+    const plain = parseRouting(withoutGroup);
+    expect(plain.sensitive).toBeUndefined();
+    expect(workGroups(plain).map((g) => g.routeKey)).toEqual(['team']);
+    expect(workGroupOf(plain, -1000000000002)).toBeUndefined();
   });
 
   it('allows one person in both reviewer lists', () => {
@@ -67,8 +83,31 @@ describe('routing config', () => {
       return { ...c, departments: [{ ...departments[0], key: 'ops' }, ...departments.slice(1)] };
     }],
     ['the old per-department routing', (c: Record<string, unknown>) => ({ ...c, sensitive: { chatId: -100123 } })],
+    ['a confidential group without a topic id', (c: Record<string, unknown>) => ({ ...c, sensitive: { chatId: -100123 } })],
+    ['a confidential group with a positive chat id', (c: Record<string, unknown>) => ({ ...c, sensitive: { chatId: 100123, topicId: 2 } })],
+    ['the team chat as the confidential group', (c: Record<string, unknown>) => ({
+      ...c,
+      sensitive: { chatId: (c.team as { chatId: number }).chatId, topicId: 9 },
+    })],
+    ['a confidential group listed in standbyChats', (c: Record<string, unknown>) => ({
+      ...c,
+      standbyChats: [(c.sensitive as { chatId: number }).chatId],
+    })],
   ])('rejects %s', (_label, mutate) => {
     expect(() => parseRouting(mutate(example()))).toThrow(ConfigError);
+  });
+
+  it('names the confidential group rule that failed, without echoing the id', () => {
+    const config = example();
+    const chatId = (config.team as { chatId: number }).chatId;
+    try {
+      parseRouting({ ...config, sensitive: { chatId, topicId: 9 }, standbyChats: [chatId] });
+      expect.unreachable();
+    } catch (error) {
+      expect((error as Error).message).toContain('sensitive.chatId: must not be the team chat');
+      expect((error as Error).message).toContain('sensitive.chatId: must not be listed in standbyChats');
+      expect((error as Error).message).not.toContain(String(chatId));
+    }
   });
 });
 

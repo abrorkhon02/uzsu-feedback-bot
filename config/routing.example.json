@@ -1,5 +1,6 @@
 {
   "team": { "chatId": -1000000000001, "topicId": 2 },
+  "sensitive": { "chatId": -1000000000002, "topicId": 2 },
   "departments": [
     {
       "key": "OPERATIONS",

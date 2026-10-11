@@ -1,5 +1,5 @@
 import { Composer, type Api } from 'grammy';
-import { findDepartment, isSwitchUser, TEAM_ROUTE, type RoutingConfig } from '../config';
+import { findDepartment, isSwitchUser, TEAM_ROUTE, workGroupOf, type RoutingConfig, type WorkGroup } from '../config';
 import { caseKindLabel, groupCommandNames, managerCommands, reviewer, switchCommandNames, team, teamCommandAliases } from '../copy';
 import { berlinDate, daysBetween } from '../domain/dates';
 import { normalizeReference } from '../domain/keys';
@@ -32,16 +32,20 @@ export interface TeamDeps {
   cases: CaseService;
   delivery: Delivery;
   settings: Settings;
-  board: Board;
+  /** The open-cases board of each group topic (the team topic, the confidential group). */
+  boards: Board[];
   logger: Logger;
   api: Api;
   now?: () => number;
   schedule?: Schedule;
-  /** /case <args> in the topic, from a manager (topicCaseLookup). */
-  topicCase: (args: string) => Promise<void>;
-  /** A bare /case in the topic: asks the manager for the reference (the reviewer flow's prompt). */
+  /** /case <args> in a group topic, from someone who may act there (topicCaseLookup). */
+  topicCase: TopicCase;
+  /** A bare /case in a group topic: asks for the reference (the reviewer flow's prompt). */
   askCaseReference: (ctx: BotContext) => Promise<void>;
 }
+
+/** /case <args> in the topic of `group`. */
+export type TopicCase = (group: WorkGroup, args: string) => Promise<void>;
 
 export interface TopicCaseDeps {
   routing: RoutingConfig;
@@ -53,21 +57,23 @@ export interface TopicCaseDeps {
 }
 
 /**
- * /case in the topic, from a manager: reposts a released team case's card
- * there. Every other reference gets the same short reply as an unknown
- * one, and nothing about it is looked up beyond its route; text that is no
- * reference gets the usage. Both replies delete themselves. Shared by the
- * typed command and the answer to the reference prompt.
+ * /case in a group topic, from someone who may act there (a manager in the
+ * team topic, a sensitive reviewer in the confidential group): reposts a
+ * released case of that group's route there. Every other reference gets
+ * the same short reply as an unknown one, and nothing about it is looked
+ * up beyond its route; text that is no reference gets the usage. Both
+ * replies delete themselves. Shared by the typed command and the answer to
+ * the reference prompt.
  */
-export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<void> {
-  const { routing, cases, delivery, logger, api } = deps;
+export function topicCaseLookup(deps: TopicCaseDeps): TopicCase {
+  const { cases, delivery, logger, api } = deps;
   const schedule = deps.schedule ?? realSchedule;
 
-  async function inTopic(text: string): Promise<void> {
+  async function inTopic(group: WorkGroup, text: string): Promise<void> {
     try {
-      const sent = await api.sendMessage(routing.team.chatId, text, {
+      const sent = await api.sendMessage(group.chatId, text, {
         disable_notification: true,
-        message_thread_id: routing.team.topicId,
+        message_thread_id: group.topicId,
       });
       schedule(() => {
         api.deleteMessage(sent.chat.id, sent.message_id).catch(() => {
@@ -79,19 +85,19 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
     }
   }
 
-  return async (args: string) => {
+  return async (group: WorkGroup, args: string) => {
     const reference = normalizeReference(args);
-    if (!reference) return inTopic(reviewer.caseUsage);
+    if (!reference) return inTopic(group, reviewer.caseUsage);
     const record = await cases.findByReference(reference);
-    if (record && !record.deliveryPending && record.routeKey === TEAM_ROUTE) {
-      const place = { chatId: routing.team.chatId, threadId: routing.team.topicId };
+    if (record && !record.deliveryPending && record.routeKey === group.routeKey) {
+      const place = { chatId: group.chatId, threadId: group.topicId };
       try {
         if (await delivery.repostCard(record.id, place)) return;
       } catch (error) {
         logError(logger, error, 'case_repost_failed');
       }
     }
-    await inTopic(reviewer.caseNotHere);
+    await inTopic(group, reviewer.caseNotHere);
   };
 }
 
@@ -99,8 +105,13 @@ export function topicCaseLookup(deps: TopicCaseDeps): (args: string) => Promise<
 const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !== 'case');
 
 /**
- * Commands in the team topic and in managers' private chats, and keeping
- * the bot out of every other group.
+ * Commands in the group topics (the team topic, and the confidential
+ * group's topic when configured) and in managers' private chats, and
+ * keeping the bot out of every other group.
+ *
+ * The confidential group works like the team topic, for confidential cases
+ * and with `sensitiveReviewers` in place of `managers`; nothing of one
+ * group is ever shown in the other.
  *
  * The switches (/takeanap, /wakeup, /shutup, /speak, /vibecheck) act on the
  * chat they are sent in: the team chat when sent in the team topic, or the
@@ -136,18 +147,19 @@ const MANAGER_COMMANDS = managerCommands.map((c) => c.command).filter((c) => c !
  * once without posting or handling it, and logs only that it did.
  */
 export function teamComposer(deps: TeamDeps): Composer<BotContext> {
-  const { routing, cases, delivery, settings, board, logger, api } = deps;
+  const { routing, cases, delivery, settings, boards, logger, api } = deps;
   const now = deps.now ?? Date.now;
   const schedule = deps.schedule ?? realSchedule;
   const composer = new Composer<BotContext>();
 
   // Any update from a group or channel other than the configured team chat
-  // (an old team chat, or one the bot was added to by mistake): the bot
-  // leaves it at once, answers nothing there, and handles no command from it.
-  // A chat in `standbyChats` is ignored the same way, but the bot stays in it.
+  // and confidential group (an old team chat, or one the bot was added to
+  // by mistake): the bot leaves it at once, answers nothing there, and
+  // handles no command from it. A chat in `standbyChats` is ignored the
+  // same way, but the bot stays in it.
   composer.use(async (ctx, next) => {
     const chat = ctx.chat;
-    if (!chat || chat.type === 'private' || chat.id === routing.team.chatId) return next();
+    if (!chat || chat.type === 'private' || workGroupOf(routing, chat.id)) return next();
     if (routing.standbyChats?.includes(chat.id)) return;
     const status = ctx.myChatMember?.new_chat_member.status;
     if (status === 'left' || status === 'kicked') return; // Already out.
@@ -193,18 +205,23 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     }
   }
 
-  /** A message in the topic that deletes itself after `ttl`. */
-  async function inTopic(text: string, ttl: number): Promise<void> {
+  /** A message in a group's topic that deletes itself after `ttl`. */
+  async function inTopic(group: WorkGroup, text: string, ttl: number): Promise<void> {
     try {
-      await selfDeleting(routing.team.chatId, text, ttl, routing.team.topicId);
+      await selfDeleting(group.chatId, text, ttl, group.topicId);
     } catch (error) {
       logError(logger, error, 'team_message_failed');
     }
   }
 
-  /** A manager, in person (not as an anonymous admin). */
-  function isManager(ctx: BotContext): boolean {
-    return Boolean(ctx.from && !ctx.msg?.sender_chat && routing.managers.includes(ctx.from.id));
+  /** Someone who may act in the group (a manager, or a sensitive reviewer), in person (not as an anonymous admin). */
+  function isActor(ctx: BotContext, group: WorkGroup): boolean {
+    return Boolean(ctx.from && !ctx.msg?.sender_chat && group.actors.includes(ctx.from.id));
+  }
+
+  /** The board of a group topic. */
+  function boardOf(group: WorkGroup): Board | undefined {
+    return boards.find((b) => b.routeKey === group.routeKey);
   }
 
   /** The command name as typed, mapped from a hidden alias to its menu name. */
@@ -219,16 +236,17 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   }
 
   /**
-   * The switches, acting on `chatId` (the team chat, or the private chat
-   * they were sent in). `say` delivers the answer where it belongs.
+   * The switches, acting on `chatId` (a group, or the private chat they
+   * were sent in). `say` delivers the answer where it belongs.
    */
   async function runSwitch(name: string, chatId: number, ctx: BotContext, say: (text: string) => Promise<void>): Promise<void> {
-    const isTeam = chatId === routing.team.chatId;
+    const group = workGroupOf(routing, chatId);
+    const isTeam = group?.routeKey === TEAM_ROUTE;
     switch (name) {
       case 'takeanap':
         if (await settings.isPaused(chatId)) return say(team.alreadyPaused);
         await settings.setPaused(chatId, true);
-        return say(isTeam ? team.paused : team.pausedHere);
+        return say(isTeam ? team.paused : group ? team.pausedConfidential : team.pausedHere);
       case 'wakeup': {
         if (!(await settings.isPaused(chatId))) return say(team.notPaused);
         await settings.setPaused(chatId, false);
@@ -251,6 +269,11 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
         if (isTeam) {
           const state = await teamState();
           return say(team.settings(state.paused, state.quiet, state.open));
+        }
+        if (group) {
+          // The confidential group: its own switches and its route's open cases.
+          const open = (await cases.store.listOpenCases(group.routeKey)).length;
+          return say(team.settings(await settings.isPaused(chatId), await settings.isQuiet(chatId), open));
         }
         const here = { paused: await settings.isPaused(chatId), quiet: await settings.isQuiet(chatId) };
         const manager = ctx.from !== undefined && routing.managers.includes(ctx.from.id);
@@ -298,54 +321,58 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     await handlers[name]?.(ctx);
   });
 
-  // The team chat: only the topic counts.
-  const inTeam = composer.filter((ctx) => ctx.chat?.id === routing.team.chatId);
-  inTeam.command([...commandNames, 'case'], async (ctx) => {
+  // The group topics: in each group only its topic counts.
+  const inGroups = composer.filter((ctx) => workGroupOf(routing, ctx.chat?.id) !== undefined);
+  inGroups.command([...commandNames, 'case'], async (ctx) => {
+    const group = workGroupOf(routing, ctx.chat.id)!;
     const msg = ctx.msg;
-    if (msg.is_topic_message !== true || msg.message_thread_id !== routing.team.topicId) return;
+    if (msg.is_topic_message !== true || msg.message_thread_id !== group.topicId) return;
     const name = commandName(ctx);
 
     if (!groupCommandNames.includes(name)) return;
     await quietDelete(ctx.chat.id, msg.message_id);
     if (name === 'case') {
-      if (!isManager(ctx)) return; // Deleted without a word for everyone else.
+      if (!isActor(ctx, group)) return; // Deleted without a word for everyone else.
       // Picked from the command menu, /case arrives without a reference:
-      // the manager is asked for it, and the answer runs /case <answer>.
+      // the sender is asked for it, and the answer runs /case <answer>.
       if (ctx.match.trim() === '') return deps.askCaseReference(ctx);
-      await deps.topicCase(ctx.match);
+      await deps.topicCase(group, ctx.match);
       return;
     }
     if (switchCommandNames.includes(name)) {
-      if (!isManager(ctx)) return; // Deleted without a word for everyone else.
-      await runSwitch(name, routing.team.chatId, ctx, (text) => inTopic(text, GROUP_CONFIRM_TTL_MS));
+      if (!isActor(ctx, group)) return; // Deleted without a word for everyone else.
+      await runSwitch(name, group.chatId, ctx, (text) => inTopic(group, text, GROUP_CONFIRM_TTL_MS));
       return;
     }
     if (name === 'help') {
-      await inTopic(team.groupHelp(), GROUP_HELP_TTL_MS);
+      const help = group.routeKey === TEAM_ROUTE ? team.groupHelp() : team.groupHelp('reviewers', 'a card');
+      await inTopic(group, help, GROUP_HELP_TTL_MS);
       return;
     }
     // /whatsup, from anyone in the topic: refresh and pin the board again.
-    // While the team chat naps the board waits for /wakeup, like the cards.
+    // While the group naps the board waits for /wakeup, like the cards.
+    const board = boardOf(group);
+    if (!board) return;
     const outcome = await board.update({ force: true });
     if (outcome === 'held') return;
     if (!(await board.pin())) {
       // The board cannot be pinned: the list itself, and no pointer.
-      await inTopic(await board.text(), CASES_TTL_MS);
+      await inTopic(group, await board.text(), CASES_TTL_MS);
       return;
     }
-    if (outcome !== 'failed') await pointToBoard();
+    if (outcome !== 'failed') await pointToBoard(group);
   });
 
   /**
    * A short silent reply to the board message, so tapping its quote jumps to
    * the board; it deletes itself like the other topic answers.
    */
-  async function pointToBoard(): Promise<void> {
-    const stored = await settings.board();
-    if (!stored || stored.chatId !== routing.team.chatId) return;
+  async function pointToBoard(group: WorkGroup): Promise<void> {
+    const stored = await settings.board(group.chatId);
+    if (!stored || stored.chatId !== group.chatId) return;
     try {
-      const sent = await api.sendMessage(routing.team.chatId, team.boardPointer, {
-        message_thread_id: routing.team.topicId,
+      const sent = await api.sendMessage(group.chatId, team.boardPointer, {
+        message_thread_id: group.topicId,
         reply_parameters: { message_id: stored.messageId, allow_sending_without_reply: true },
         disable_notification: true,
       });

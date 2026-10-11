@@ -34,15 +34,22 @@ export interface SubmitterIdentity {
   displayName: string;
 }
 
-/** TEAM_CARD: the card in the team topic. DM_CARD: one reviewer's copy. */
-export type CardKind = 'TEAM_CARD' | 'DM_CARD';
+/**
+ * TEAM_CARD: the card in the team topic. SENSITIVE_CARD: the card of a
+ * confidential case in the confidential group's topic. DM_CARD: one
+ * reviewer's copy in their private chat.
+ */
+export type CardKind = 'TEAM_CARD' | 'SENSITIVE_CARD' | 'DM_CARD';
+
+/** A copy in a group topic (the team topic or the confidential group), not a private chat. */
+export const isGroupCard = (kind: CardKind): boolean => kind === 'TEAM_CARD' || kind === 'SENSITIVE_CARD';
 
 /** One Telegram copy of a case card. */
 export interface CardCopy {
   id: string;
   caseId: string;
   kind: CardKind;
-  /** Team chat id, or for DM_CARD the reviewer's private chat id. */
+  /** The group chat id, or for DM_CARD the reviewer's private chat id. */
   chatId: number;
   threadId: number | null;
   /** Null while delivery is pending. */

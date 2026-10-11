@@ -3,6 +3,7 @@ import { dbToIsoDate, isoDateToDb } from '../domain/dates';
 import { OPEN_STATUSES } from '../domain/status';
 import type {
   CardCopy,
+  CardKind,
   CardNotice,
   NewCardCopy,
   NewCardNotice,
@@ -284,9 +285,9 @@ export class PrismaCaseStore implements CaseStore {
     return rows.map(toCard);
   }
 
-  async listTeamCards(caseIds: string[]): Promise<CardCopy[]> {
+  async listGroupCards(kind: CardKind, caseIds: string[]): Promise<CardCopy[]> {
     if (caseIds.length === 0) return [];
-    const rows = await this.prisma.caseCard.findMany({ where: { caseId: { in: caseIds }, kind: 'TEAM_CARD' } });
+    const rows = await this.prisma.caseCard.findMany({ where: { caseId: { in: caseIds }, kind } });
     return rows.map(toCard);
   }
 

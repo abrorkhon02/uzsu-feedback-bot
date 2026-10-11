@@ -178,6 +178,8 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
   priv.use(session<SessionData, BotContext>({ initial: initialSession, storage: sessions }));
 
   const currentYear = () => Number(berlinDate(new Date(now())).slice(0, 4));
+  /** Confidential cases go to the confidential group (routing.sensitive), which the copy says. */
+  const confidentialGroup = () => routing.sensitive !== undefined;
 
   function backTo(step: BuilderStep, draft: Draft): BuilderStep | null {
     switch (step) {
@@ -225,7 +227,8 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     lines.push(field(labels.type, esc(caseKindLabel(d.type, d.sentiment, memberTypeLabel))));
     lines.push(field(labels.to, esc(memberRoute({ routeKey: d.routeKey, department: d.department ?? null, region: d.region ?? null }))));
     lines.push(field(labels.sentAs, d.anonymous ? labels.anonymous : labels.withYourName));
-    const who = d.routeKey === SENSITIVE_ROUTE ? seenBy.sensitive : d.routeKey === GLOBAL_ROUTE ? seenBy.global : seenBy.team;
+    const seen = seenBy(confidentialGroup());
+    const who = d.routeKey === SENSITIVE_ROUTE ? seen.sensitive : d.routeKey === GLOBAL_ROUTE ? seen.global : seen.team;
     lines.push(field(labels.seenBy, who));
     lines.push('', esc(d.body));
     if (d.solution) lines.push('', bold(`${labels.proposedSolution}:`), esc(d.solution));
@@ -254,7 +257,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
           .text(buttons.typePerson, cb('m:type:PERSON'))
           .row()
           .text(buttons.typeCompliance, cb('m:type:COMPLIANCE'));
-        return { text: `${head}${member.chooseType}`, keyboard };
+        return { text: `${head}${member.chooseType(confidentialGroup())}`, keyboard };
       case 'choose_department': {
         const lines = routing.departments.map((dept) => {
           const shown = memberDepartment(dept.key, dept.label);
@@ -273,7 +276,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       }
       case 'choose_route':
         keyboard.text(buttons.routeSensitive, cb('m:route:sensitive')).row().text(buttons.routeGlobal, cb('m:route:global'));
-        return { text: `${head}${member.chooseRoute}`, keyboard: nav() };
+        return { text: `${head}${member.chooseRoute(confidentialGroup())}`, keyboard: nav() };
       case 'choose_identity':
         keyboard.text(buttons.named, cb('m:id:named')).text(buttons.anonymous, cb('m:id:anon'));
         return { text: `${head}${member.chooseIdentity}`, keyboard: nav() };
@@ -606,7 +609,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await ctx.reply(member.myId(ctx.from.id), { reply_markup: menuKeyboard() });
   });
 
-  const showPrivacy = (ctx: BotContext) => sendMenu(ctx, member.privacy(routing.privacyContact));
+  const showPrivacy = (ctx: BotContext) => sendMenu(ctx, member.privacy(routing.privacyContact, confidentialGroup()));
   priv.command('privacy', showPrivacy);
   priv.hears(menu.privacy, showPrivacy);
 

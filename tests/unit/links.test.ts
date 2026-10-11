@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { caseRef, IN_PRIVATE, inTeam, ON_CARD, setBotUsername, topicMessageLink } from '../../src/text';
+import { caseRef, IN_PRIVATE, inGroup, ON_CARD, setBotUsername, topicMessageLink } from '../../src/text';
 
 // The one place a case reference's link is chosen, by destination.
 
@@ -15,10 +15,15 @@ describe('caseRef', () => {
     expect(caseRef('UZ-7KQ2')).toBe(caseRef('UZ-7KQ2', IN_PRIVATE));
   });
 
-  it('links to the live team card in the team chat, and is plain without one', () => {
+  it('links to the live card in the same group, and is plain without one', () => {
     setBotUsername(() => 'uzsu_bot');
-    expect(caseRef('UZ-7KQ2', inTeam(place))).toBe('<a href="https://t.me/c/1234567890/7/42">UZ-7KQ2</a>');
-    expect(caseRef('UZ-7KQ2', inTeam(null))).toBe('UZ-7KQ2');
+    expect(caseRef('UZ-7KQ2', inGroup(place.chatId, place))).toBe('<a href="https://t.me/c/1234567890/7/42">UZ-7KQ2</a>');
+    expect(caseRef('UZ-7KQ2', inGroup(place.chatId, null))).toBe('UZ-7KQ2');
+  });
+
+  it('never links a message in one group to a card in another group', () => {
+    setBotUsername(() => 'uzsu_bot');
+    expect(caseRef('UZ-7KQ2', inGroup(-1009999999999, place))).toBe('UZ-7KQ2');
   });
 
   it('is plain on the card itself', () => {
