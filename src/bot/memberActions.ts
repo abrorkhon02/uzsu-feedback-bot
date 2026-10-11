@@ -231,7 +231,5 @@ export function memberActions(deps: MemberDeps): MemberActions {
     await sendMenu(ctx, member.menuPrompt);
   }
 
-  // Anything but the member's own named case opens the key prompt, with no hint whether the case exists.
-
   return { stripButtons, reset, onBuilder, showStep, sendMenu, startNewCase, submit, sendStatusView, lookUp, myCasesScreen, showMyCases, ownCase, askKey, statusCaseId, stale };
 }

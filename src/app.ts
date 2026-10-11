@@ -27,8 +27,9 @@ import { toast } from './copy/member';
 const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
 
 /**
- * Every message and edit is sent in HTML parse mode. copy.ts escapes all
- * member and reviewer text, so input is never read as markup.
+ * Every message and edit is sent in HTML parse mode. The copy modules
+ * (src/copy/*) escape all member and reviewer text, so input is never read
+ * as markup.
  */
 const htmlParseMode: Transformer = (prev, method, payload, signal) => {
   if (HTML_METHODS.has(method) && payload) {

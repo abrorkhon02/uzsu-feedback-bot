@@ -98,5 +98,3 @@ export function eventCreateData(caseId: string, seq: number, event: NewEventData
     pushPending: event.pushPending,
   };
 }
-
-// The increment holds the case row lock, so concurrent events get distinct seq values.

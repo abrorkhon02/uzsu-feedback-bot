@@ -45,6 +45,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     stale,
   } = memberActions(deps);
 
+  // Anything but the member's own named case opens the key prompt, with no hint whether the case exists.
   priv.command('start', async (ctx) => {
     const link = /^case_(\S*)$/.exec(ctx.match.trim());
     if (!link) return startNewCase(ctx, true);

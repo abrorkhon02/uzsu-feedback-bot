@@ -38,6 +38,7 @@ async function queueNoticesIn(tx: Prisma.TransactionClient, notices: NewCardNoti
   }
 }
 
+// The increment holds the case row lock, so concurrent events get distinct seq values.
 async function nextSeq(tx: Tx, caseId: string): Promise<number> {
   const { eventSeq } = await tx.case.update({
     where: { id: caseId },
