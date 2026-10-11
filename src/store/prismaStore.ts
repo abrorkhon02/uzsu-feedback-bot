@@ -320,9 +320,9 @@ export class PrismaCaseStore implements CaseStore {
     });
   }
 
-  async queueNotices(notices: NewCardNotice[], options: { rearm?: boolean } = {}): Promise<void> {
+  async queueNotices(notices: NewCardNotice[]): Promise<void> {
     if (notices.length === 0) return;
-    await this.prisma.$transaction((tx) => queueNoticesIn(tx, notices, options.rearm ?? false));
+    await this.prisma.$transaction((tx) => queueNoticesIn(tx, notices, false));
   }
 
   async listPendingNotices(cardId: string): Promise<CardNotice[]> {

@@ -220,7 +220,7 @@ export class MemoryCaseStore implements CaseStore {
   setCardMessage(copyId: string, messageId: number, threadId: number | null, notices: NewCardNotice[] = []): Promise<void> {
     const copy = this.cards.get(copyId);
     if (copy) Object.assign(copy, { messageId, threadId, deliveryPending: false, refreshPending: false });
-    return this.queueNotices(notices, { rearm: true });
+    return this.addNotices(notices, true);
   }
 
   /** Mirrors the case_card_notices_match trigger. */
@@ -232,7 +232,11 @@ export class MemoryCaseStore implements CaseStore {
     if (card.messageId === null) throw new Error('a notice needs a delivered card copy');
   }
 
-  queueNotices(notices: NewCardNotice[], options: { rearm?: boolean } = {}): Promise<void> {
+  queueNotices(notices: NewCardNotice[]): Promise<void> {
+    return this.addNotices(notices, false);
+  }
+
+  private addNotices(notices: NewCardNotice[], rearm: boolean): Promise<void> {
     try {
       for (const notice of notices) this.checkNotice(notice);
     } catch (error) {
@@ -241,7 +245,7 @@ export class MemoryCaseStore implements CaseStore {
     for (const notice of notices) {
       const existing = [...this.notices.values()].find((n) => n.cardId === notice.cardId && n.eventId === notice.eventId);
       if (existing) {
-        if (options.rearm) existing.deliveryPending = true;
+        if (rearm) existing.deliveryPending = true;
         continue;
       }
       this.notices.set(notice.id, { ...notice, deliveryPending: true });

@@ -69,7 +69,7 @@ export interface CaseStore {
   removeCard(copyId: string): Promise<void>;
   markCardDelivered(copyId: string, messageId: number, notices?: NewCardNotice[]): Promise<boolean>;
   setCardMessage(copyId: string, messageId: number, threadId: number | null, notices?: NewCardNotice[]): Promise<void>;
-  queueNotices(notices: NewCardNotice[], options?: { rearm?: boolean }): Promise<void>;
+  queueNotices(notices: NewCardNotice[]): Promise<void>;
   listPendingNotices(cardId: string): Promise<CardNotice[]>;
   markNoticeDelivered(noticeId: string): Promise<boolean>;
   findCardByMessage(chatId: number, messageId: number): Promise<CardCopy | null>;
