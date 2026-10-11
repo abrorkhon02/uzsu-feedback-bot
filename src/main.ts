@@ -24,7 +24,7 @@ async function main(): Promise<void> {
     process.exit(1);
   });
 
-  const stopBatch = scheduleHourly(logger, 'batch', () => app.runBatch());
+  const stopBatch = scheduleHourly(logger, 'batch', () => app.delivery.runBatch());
   const stopRetention = scheduleDaily(logger, 'retention', () => app.runRetention());
   const purgeTimer = setInterval(() => {
     app.purgeSessions().catch((error: unknown) => logError(logger, error, 'purge_failed'));
@@ -51,8 +51,8 @@ async function main(): Promise<void> {
   await prisma.$connect();
   // getMe first: every case link, in the pushes below too, needs the bot's username.
   await app.bot.init();
-  await app.reportPendingDms();
-  await app.dispatchDuePushes().catch((error: unknown) => logError(logger, error, 'startup_push_failed'));
+  await app.delivery.reportPendingDms();
+  await app.pushes.dispatchDue().catch((error: unknown) => logError(logger, error, 'startup_push_failed'));
   await app.syncProfile();
   await app.bot.start({
     allowed_updates: ['message', 'callback_query', 'my_chat_member'],

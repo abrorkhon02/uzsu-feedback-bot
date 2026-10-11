@@ -54,7 +54,7 @@ async function anonymousIdea(): Promise<Submitted> {
     body: 'The website has broken links.',
     solution: 'Run a link checker.',
   });
-  await h.app.runBatch();
+  await h.app.delivery.runBatch();
   return result;
 }
 
@@ -527,8 +527,8 @@ describe('push to named submitters only', () => {
     await act(h, manager, 'impl', result.caseId, 'All links fixed.');
     // Past the push delay, through the timers and the batch too.
     await elapse(h);
-    await h.app.runBatch();
-    await h.app.dispatchDuePushes();
+    await h.app.delivery.runBatch();
+    await h.app.pushes.dispatchDue();
 
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('IMPLEMENTED');
     expect(toAnon()).toBe(before);
@@ -778,7 +778,7 @@ describe('/case', () => {
     await inTopic(manager, `/case ${record.reference}`);
     expect(h.tg.textsTo(CHATS.team)).toEqual([NOT_HERE]);
     expect(cardsTo(h, CHATS.team)).toEqual([]);
-    expect(await h.app.runBatch()).toMatchObject({ cards: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ cards: 1 });
     expect(String(cardsTo(h, CHATS.team).at(-1)!.payload.text)).toContain(record.reference);
   });
 

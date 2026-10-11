@@ -258,7 +258,7 @@ describe('anonymity guarantee', () => {
 
     // The hourly job only retries: the push to the named member, and the
     // chair's notice (which fails once more here).
-    const second = await h.app.runBatch();
+    const second = await h.app.delivery.runBatch();
     expect(second).toMatchObject({ cards: 0, withdrawals: 0, additions: 0, pushes: 1, notices: 0 });
     expect(h.tg.textsTo(chair.id).join('\n')).not.toContain('It was the second evening.');
     const pendingNotices = await prisma.$queryRaw<{ n: number }[]>`
@@ -289,7 +289,7 @@ describe('anonymity guarantee', () => {
     await h.send(privateCallback(probe, `m:mine:c:${caseA.caseId}`));
     expect(h.tg.calls.filter((c) => c.method === 'answerCallbackQuery').at(-1)!.payload.text).toBe('Case not found');
     expect(h.tg.messagesTo(PROBE_ID)).toHaveLength(sentToProbe);
-    expect(await h.app.runBatch()).toMatchObject({ notices: 1, additions: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ notices: 1, additions: 0 });
     for (const r of SENSITIVE) {
       expect(h.tg.textsTo(r.id).filter((t) => t.includes('It was the second evening.'))).toHaveLength(1);
     }

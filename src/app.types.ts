@@ -36,10 +36,7 @@ export interface App {
   cases: CaseService;
   delivery: Delivery;
   sessions: PurgingMemoryStorage<SessionData>;
-  runBatch: () => ReturnType<Delivery['runBatch']>;
   pushes: SubmitterPushes;
-  dispatchDuePushes: () => ReturnType<SubmitterPushes['dispatchDue']>;
-  reportPendingDms: () => Promise<void>;
   runRetention: () => Promise<number>;
   purgeSessions: () => Promise<number>;
   syncProfile: () => Promise<ProfileSyncResult>;

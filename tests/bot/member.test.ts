@@ -178,7 +178,7 @@ describe('member flow', () => {
       expect(copies.every((c) => !c.deliveryPending)).toBe(true);
 
       // The hourly batch has nothing to add.
-      expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
+      expect(await h.app.delivery.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
       expect(cardChats().flatMap((chat) => cardsTo(h, chat))).toHaveLength(spec.team ? 1 : spec.dms.length);
     });
   }
@@ -395,7 +395,7 @@ describe('/status, add detail and withdraw', () => {
       expect(h.tg.lastTextTo(r.id)).toBe(`Added detail on ${result.reference} (anonymous, 3 Oct 2026):\n\nIt happened twice.`);
     }
     expect(teamMessages(h)).toEqual([]);
-    expect((await h.app.runBatch()).additions).toBe(0);
+    expect((await h.app.delivery.runBatch()).additions).toBe(0);
   });
 
   it('withdraws a named case at once and updates the card', async () => {
