@@ -7,7 +7,15 @@ import {
 } from '../../src/domain/status';
 import type { CaseStatus } from '../../src/domain/domain.types';
 
-const CASE_STATUSES: readonly CaseStatus[] = ['RECEIVED', 'SEEN', 'IN_PROGRESS', 'IMPLEMENTED', 'DECLINED', 'WITHDRAWN'];
+const EVERY_STATUS: Record<CaseStatus, true> = {
+  RECEIVED: true,
+  SEEN: true,
+  IN_PROGRESS: true,
+  IMPLEMENTED: true,
+  DECLINED: true,
+  WITHDRAWN: true,
+};
+const CASE_STATUSES = Object.keys(EVERY_STATUS) as CaseStatus[];
 
 describe('status transitions', () => {
   it('follows RECEIVED -> SEEN -> IN_PROGRESS -> IMPLEMENTED | DECLINED', () => {
