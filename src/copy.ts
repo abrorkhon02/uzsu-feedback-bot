@@ -115,7 +115,7 @@ export const seenBy = (group: boolean) => ({
 });
 
 export const routeLabel = {
-  sensitive: 'Secretary-General, Deputy Secretary-General and UzSU Global Chairperson',
+  sensitive: 'Supreme People’s Council',
   global: 'UzSU Global Chairperson',
 };
 
