@@ -1,5 +1,5 @@
 import { Composer } from 'grammy';
-import { findDepartment, isReviewer, TEAM_ROUTE } from '../config';
+import { findDepartment, isStaff, TEAM_ROUTE } from '../config';
 import { berlinDate, daysBetween } from '../domain/dates';
 import { normalizeReference } from '../domain/keys';
 import { logError } from '../logger';
@@ -169,7 +169,7 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
   composer.chatType('private').command(commandNames, async (ctx, next) => {
     const name = commandName(ctx);
     const from = ctx.from.id;
-    if (switchCommandNames.includes(name) && isReviewer(routing, from)) {
+    if (switchCommandNames.includes(name) && isStaff(routing, from)) {
       await runSwitch(name, ctx.chat.id, ctx, (text) => answer(ctx, text));
       return;
     }

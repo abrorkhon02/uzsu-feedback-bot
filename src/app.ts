@@ -1,5 +1,5 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
-import { isReviewer } from './config';
+import { isStaff } from './config';
 import { systemClock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
 import { logError } from './logger';
@@ -44,7 +44,7 @@ const htmlParseMode: Transformer = (prev, method, payload, signal) => {
 };
 
 function mayBeQuiet(routing: RoutingConfig, chatId: number): boolean {
-  return chatId === routing.team.chatId || isReviewer(routing, chatId);
+  return chatId === routing.team.chatId || isStaff(routing, chatId);
 }
 
 export function createApp(options: AppOptions): App {

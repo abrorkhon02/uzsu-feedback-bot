@@ -1,6 +1,6 @@
 import { Composer } from 'grammy';
 import type { Message } from 'grammy/types';
-import { isReviewer, TEAM_ROUTE } from '../config';
+import { isStaff, TEAM_ROUTE } from '../config';
 import { normalizeReference, UUID_SOURCE } from '../domain/keys';
 import { checkReviewerTransition } from '../domain/status';
 import type { CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
@@ -176,12 +176,12 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
 
   composer.chatType('private').command('start', async (ctx, next) => {
     const link = /^case_(\S*)$/.exec(ctx.match.trim());
-    if (!link || !isReviewer(routing, ctx.from.id)) return next();
+    if (!link || !isStaff(routing, ctx.from.id)) return next();
     await caseInPrivate(ctx, link[1]!);
   });
 
   composer.chatType('private').command('case', async (ctx, next) => {
-    if (!isReviewer(routing, ctx.from.id)) return next();
+    if (!isStaff(routing, ctx.from.id)) return next();
     if (ctx.match.trim() === '') {
       const sent = await ctx.reply(reviewer.casePromptDm, { reply_markup: { force_reply: true }, disable_notification: true });
       await prompts.add(sent, ctx.from.id, { action: 'case', caseId: null });
@@ -363,7 +363,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     await prompts.purge();
     const prompt = prompts.get(key) ?? (await recoverPrompt(ctx, replyTo, 'dm'));
     if (prompt?.action === 'case') {
-      if (ctx.from.id !== prompt.actorId || !isReviewer(routing, ctx.from.id)) return next();
+      if (ctx.from.id !== prompt.actorId || !isStaff(routing, ctx.from.id)) return next();
       await answerCasePrompt(ctx, key, prompt, false);
       return;
     }

@@ -125,7 +125,7 @@ export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly
   return [];
 }
 
-export function isReviewer(routing: RoutingConfig, userId: number): boolean {
+export function isStaff(routing: RoutingConfig, userId: number): boolean {
   return (
     routing.managers.includes(userId) ||
     routing.sensitiveReviewers.includes(userId) ||
