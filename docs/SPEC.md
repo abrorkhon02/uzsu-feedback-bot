@@ -117,10 +117,12 @@ Changing any of it is a config edit and a restart.
 6. `/status <key>`, "Check a case", or a key pasted while no step expects
    text, shows the case: its status, its details, and its history with one
    entry per status change, added detail and the withdrawal ("5 Oct: 🛠 In
-   progress"; a result or reason follows the status line as "Result:" or
-   "Reason:" on its own line and the text in a blockquote). Public replies
-   follow in their own section, "💬 Replies from the UzSU Germany team" in
-   bold, each reply as its date in italics and the text in a blockquote.
+   progress"; a result or reason follows the status line after a blank
+   line, as "Result:" or "Reason:" on its own line and the text in a
+   blockquote). Public replies follow in their own section, "💬 Replies
+   from the UzSU Germany team" in bold, each reply as one blockquote holding
+   the text and, on its last line, the date in italics, with a blank line
+   between replies.
    Reviewer text is always escaped. A view longer than one message is split
    between entries only, so a quoted text is never cut across two messages.
    After a wrong key the bot keeps waiting for a key. An open case offers
@@ -164,15 +166,30 @@ translation later is a copy change.
 
 ## Case links
 
-Every case reference the bot writes (the confirmation, pushes, the status
-view header, reviewer cards, prompts, relays, notices, the pinned board and
-`/whatsup`) is a link to `https://t.me/<bot username>?start=case_<REF>`,
-with the bot's own username from its getMe answer (read at startup before
-anything is sent). Telegram cannot combine code and a link, so the
-reference is plain link text; the access key stays in code with its copy
-button. Link previews are off for every message and edit unless a call
-sets them. Length limits count the visible text, so the links do not
-shorten the cards, the board or the views.
+Every case reference the bot writes is a link, chosen by where the message
+goes (`caseRef` in `src/text.ts`, the one place this is decided):
+
+- in a private chat (the confirmation, pushes, the status view, `/whatsup`
+  in a manager's private chat, reviewers' private-chat prompts, relays and
+  notices, and the read-only team view a manager gets from `/case`): a link
+  to `https://t.me/<bot username>?start=case_<REF>`, with the bot's own
+  username from its getMe answer (read at startup before anything is
+  sent);
+- in the team chat (the pinned board and its fallback list, prompts and
+  saved notes in the topic, and notices under a team card): a link to the
+  case's live team card message,
+  `https://t.me/c/<chat id without -100>/<topic id>/<message id>`, so a tap
+  stays in the group. A case without a live team card message (held by a
+  nap or pending delivery) is plain text; a confidential case is never
+  named in the team chat at all. The board looks the card messages up in
+  one query;
+- on a card itself: plain text.
+
+Telegram cannot combine code and a link, so the reference is plain link
+text; the access key stays in code with its copy button. Link previews are
+off for every message and edit unless a call sets them. Length limits count
+the visible text, so the links do not shorten the cards, the board or the
+views.
 
 `/start case_<REF>` in a private chat:
 
@@ -219,10 +236,11 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
   status is now 👀 Seen." or "Reply on your case UZ-XXXX:" with the reply
   in a blockquote). Two or more read "Updates on your case UZ-XXXX:", then
   one block per update ("• Status: 🛠 In progress"; "• Status: ✅
-  Implemented", then "Result:" on its own line and the text in a
-  blockquote; "• Reply:" with the text in a blockquote), separated by blank
-  lines, and the signature. A single closing push puts "Result:" or
-  "Reason:" on its own line and the text in a blockquote as well.
+  Implemented", a blank line, then "Result:" on its own line and the text
+  in a blockquote; "• Reply:" with the text in a blockquote), separated by
+  blank lines, and the signature. A single closing push puts "Result:" or
+  "Reason:" after a blank line, on its own line, and the text in a
+  blockquote as well.
   A combined message longer than Telegram allows is split into several, in
   order, without leaving an update out. A pending status is left out only
   when a later status or the withdrawal already overtook it outside this
@@ -489,9 +507,12 @@ In the team topic (anywhere else in the team chat commands are ignored):
 
 - `/whatsup`, from anyone in the topic: the command is deleted (with the
   "Delete messages" right), the board is brought up to date and pinned
-  again. Nothing new is posted. When the board cannot be pinned (no "Pin
-  messages" right), the list is posted once and deletes itself after 2
-  minutes.
+  again; no new board is posted. A short silent message, "📋 The pinned
+  board is updated. Tap here to see it.", follows as a reply to the board
+  message, so tapping its quote jumps to the board, and deletes itself
+  after 30 seconds. When the board cannot be pinned (no "Pin messages"
+  right), the list is posted once and deletes itself after 2 minutes, and
+  no pointer is sent.
 - `/takeanap`, `/wakeup`, `/shutup`, `/speak` and `/vibecheck`, from
   managers only: the command is deleted, the switch applies to the whole
   team chat, and the answer is posted silently in the topic and deletes
@@ -566,7 +587,9 @@ The open-cases board:
   the topic (reference, type, department, status, age in days, author), at
   most 30 lines and then "and N more". The author is the submitter's
   display name (cut to 32 characters) for a named case, as on the team
-  card, and "anonymous" otherwise; usernames and ids never appear.
+  card, and "anonymous" otherwise; usernames and ids never appear. Each
+  reference links to that case's card message in the topic (see "Case
+  links").
 - Then "Closed in the last 30 days": team cases (Implemented, Declined,
   Withdrawn) whose card is in the topic and whose close date (`closed_on`,
   a Berlin calendar date) is today or one of the 29 days before, newest

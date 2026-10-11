@@ -179,6 +179,12 @@ export class MemoryCaseStore implements CaseStore {
     return Promise.resolve(true);
   }
 
+  listTeamCards(caseIds: string[]): Promise<CardCopy[]> {
+    return Promise.resolve(
+      [...this.cards.values()].filter((c) => c.kind === 'TEAM_CARD' && caseIds.includes(c.caseId)).map((c) => ({ ...c })),
+    );
+  }
+
   listCards(caseId: string): Promise<CardCopy[]> {
     return Promise.resolve(
       [...this.cards.values()]

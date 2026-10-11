@@ -230,8 +230,8 @@ describe('journey: a named idea from submission to closing', () => {
     await h.send(privateText(alice, `/status ${result.key}`));
     const view = h.tg.lastTextTo(alice.id);
     expect(view).toContain('Status: ✅ Implemented');
-    expect(view).toContain('3 Oct: ✅ Implemented\nResult:\nThe calendar is linked from /start.');
-    expect(view).toContain('💬 Replies from the UzSU Germany team\n3 Oct\nWe will link it from the menu.');
+    expect(view).toContain('3 Oct: ✅ Implemented\n\nResult:\nThe calendar is linked from /start.');
+    expect(view).toContain('💬 Replies from the UzSU Germany team\nWe will link it from the menu.\n3 Oct');
     // Each saved answer was confirmed by a short note in the topic, deleted after 10 seconds.
     expect(h.tg.scheduled.filter((j) => j.ms === 10_000).length).toBeGreaterThan(0);
     h.tg.runScheduled();
@@ -299,8 +299,8 @@ describe('journey: an anonymous idea', () => {
     await h.send(privateText(anon, `/status ${result.key}`));
     const view = h.tg.lastTextTo(anon.id);
     expect(view).toContain('Status: ✅ Implemented');
-    expect(view).toContain('3 Oct: ✅ Implemented\nResult:\nAll links fixed.');
-    expect(view).toContain('💬 Replies from the UzSU Germany team\n3 Oct\nThanks, we are fixing the links.');
+    expect(view).toContain('3 Oct: ✅ Implemented\n\nResult:\nAll links fixed.');
+    expect(view).toContain('💬 Replies from the UzSU Germany team\nThanks, we are fixing the links.\n3 Oct');
     expect(view).toContain('Sent: 3 Oct 2026');
   });
 });

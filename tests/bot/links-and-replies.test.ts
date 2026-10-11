@@ -14,6 +14,8 @@ import {
   testPrisma,
   usingPrisma,
   type Harness,
+  TEAM_TOPIC,
+  teamCardLinkHtml,
 } from '../helpers/harness';
 import { caseLinkHtml, htmlProblem, plainText, privateText, user } from '../helpers/telegram';
 
@@ -51,10 +53,14 @@ describe('case references are deep links', () => {
     expect(confirmation).toContain(`Your case ${link} was sent.`);
     expect(confirmation).toContain(`<code>${result.key}</code>`);
 
-    // The team card and the board.
-    expect(String(cardsTo(h, CHATS.team).at(-1)!.payload.text).startsWith(`${link} | `)).toBe(true);
+    // The team card names itself in plain text; the board links to the card message, in the group.
+    const card = cardsTo(h, CHATS.team).at(-1)!;
+    expect(String(card.payload.text).startsWith(`${result.reference} | `)).toBe(true);
+    const cardLink = await teamCardLinkHtml(h, result.caseId, result.reference);
+    expect(cardLink).toBe(`<a href="https://t.me/c/1000000001/${TEAM_TOPIC}/${card.messageId}">${result.reference}</a>`);
     const board = boardCalls(h).filter((c) => !c.failed && typeof c.payload.text === 'string').at(-1)!;
-    expect(String(board.payload.text)).toContain(`${link} | Idea`);
+    expect(String(board.payload.text)).toContain(`${cardLink} | Idea`);
+    expect(String(board.payload.text)).not.toContain('?start=case_');
 
     // Single pushes: status and reply.
     await press(h, manager, 'seen', result.caseId);
@@ -73,10 +79,14 @@ describe('case references are deep links', () => {
     await h.send(privateText(alice, `/status ${result.key}`));
     expect(rawTo(alice.id).at(-1)!.startsWith(`<b>Case</b> ${link}`)).toBe(true);
 
-    // A notice to the team chat.
+    // A notice to the team chat links to the card there.
     await tap(h, alice, 'm:withdraw');
     await tap(h, alice, 'm:withdraw:yes');
-    expect(String(teamMessages(h).at(-1)!.payload.text)).toBe(`${link} was withdrawn by the submitter.`);
+    expect(String(teamMessages(h).at(-1)!.payload.text)).toBe(`${cardLink} was withdrawn by the submitter.`);
+    // No message in the team chat carries a bot deep link.
+    for (const call of h.tg.allCalls.filter((c) => c.payload.chat_id === CHATS.team)) {
+      expect(JSON.stringify(call.payload)).not.toContain('?start=case_');
+    }
 
     // /whatsup in a manager's private chat lists open cases with links.
     const open = await submitCase(h, bob, idea('Still open.'));
@@ -128,6 +138,8 @@ describe('case references are deep links', () => {
     const view = h.tg.lastTextTo(manager.id);
     expect(view).toContain(own.reference);
     expect(view).toContain('Open the live card in the team topic');
+    // The read-only team view in a private chat links the reference to the bot, not to the group.
+    expect(rawTo(manager.id).at(-1)!.startsWith(`${caseLinkHtml(own.reference)} | `)).toBe(true);
     // Not the member's status view: none of its buttons.
     expect(h.tg.withButtons(manager.id).flatMap((m) => m.buttons)).not.toContain('m:detail');
     // A reference the reviewer may not see gets the uniform answer.
@@ -151,6 +163,19 @@ describe('replies in the member view and in pushes', () => {
     );
   });
 
+  it('shows each reply as one quote with its date inside, a blank line between replies', async () => {
+    const result = await submitCase(h, alice, idea('Two replies.'));
+    await h.app.cases.reviewerReply(result.caseId, { id: manager.id, name: 'Rita' }, 'First <reply>.', 'PUBLIC_REPLY');
+    h.now.value = new Date('2026-10-08T10:00:00.000Z');
+    await h.app.cases.reviewerReply(result.caseId, { id: manager.id, name: 'Rita' }, 'Second reply.', 'PUBLIC_REPLY');
+    await h.send(privateText(alice, `/status ${result.key}`));
+    expect(rawTo(alice.id).at(-1)!.endsWith(
+      '<b>💬 Replies from the UzSU Germany team</b>\n' +
+        '<blockquote>First &lt;reply&gt;.\n<i>3 Oct</i></blockquote>\n\n' +
+        '<blockquote>Second reply.\n<i>8 Oct</i></blockquote>',
+    )).toBe(true);
+  });
+
   it('keeps each quoted reply whole when a long view is split', async () => {
     const result = await submitCase(h, alice, idea('Many replies.'));
     // Multi-line replies: a split by lines alone could cut a blockquote in two.
@@ -161,7 +186,7 @@ describe('replies in the member view and in pushes', () => {
     expect(parts[0]).toContain('<b>Case</b>');
     for (const part of parts) expect(htmlProblem(part)).toBeNull();
     for (const text of replies) {
-      const holding = parts.filter((p) => p.includes(`<blockquote>${text}</blockquote>`));
+      const holding = parts.filter((p) => p.includes(`<blockquote>${text}\n<i>3 Oct</i></blockquote>`));
       expect(holding).toHaveLength(1);
     }
     expect(h.tg.htmlErrors).toEqual([]);

@@ -341,7 +341,8 @@ describe('anonymity guarantee', () => {
     expect(noticeRows[0]!.n).toBeGreaterThan(0);
 
     // The team chat never received anything of the person cases.
-    for (const ref of [caseB.reference, caseD.reference]) expect(teamCallsMentioning(ref)).toEqual([]);
+    // No confidential reference in any team chat message, the board and its links included.
+    for (const ref of [caseB.reference, caseD.reference, caseN.reference]) expect(teamCallsMentioning(ref)).toEqual([]);
     expect(teamCallsMentioning('A volunteer was treated unfairly')).toEqual([]);
     expect(teamCallsMentioning('It was the second evening.')).toEqual([]);
     const dCopies = await h.store.listCards(caseD.caseId);

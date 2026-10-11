@@ -344,3 +344,14 @@ export function cardsTo(h: Harness, chatId: number) {
     return markup?.inline_keyboard?.flat().some((b) => b.callback_data?.startsWith('r:')) ?? false;
   });
 }
+
+/**
+ * A case reference as rendered in the team chat: a link to the case's live
+ * team card message (https://t.me/c/<chat id without -100>/<topic>/<message>).
+ */
+export async function teamCardLinkHtml(h: Harness, caseId: string, reference: string): Promise<string> {
+  const card = (await h.store.listCards(caseId)).find((c) => c.kind === 'TEAM_CARD' && c.chatId === CHATS.team);
+  if (!card?.messageId) throw new Error('no live team card');
+  const internal = String(CHATS.team).replace(/^-100/, '');
+  return `<a href="https://t.me/c/${internal}/${card.threadId}/${card.messageId}">${reference}</a>`;
+}

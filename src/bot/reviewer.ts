@@ -10,6 +10,7 @@ import { REVIEWER_ACTIONS, type Delivery, type ReviewerAction } from '../service
 import type { Message } from 'grammy/types';
 import type { BotContext } from './context';
 import { reviewerName } from './names';
+import { IN_PRIVATE, topicMessageLink, type RefTarget } from '../text';
 
 export const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 /** Short hints in a reviewer chat are deleted after this long. */
@@ -22,7 +23,7 @@ const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID})$`);
 type TextAction = 'impl' | 'decl' | 'reply' | 'note';
 
 /** The prompt text of each text action, as copy.ts writes it. */
-const PROMPT_TEXT: Record<TextAction, (reference: string) => string> = {
+const PROMPT_TEXT: Record<TextAction, (reference: string, target?: RefTarget) => string> = {
   impl: reviewer.promptResult,
   decl: reviewer.promptReason,
   reply: reviewer.promptReply,
@@ -203,16 +204,6 @@ function failureText(reason: ReviewerFailure): string {
  * public reply or note (same text, same reviewer, within two minutes) is
  * refused by the case service and answered with "Already saved.".
  */
-/**
- * A link to a message in a forum topic of a supergroup:
- * https://t.me/c/<chat id without -100>/<topic id>/<message id>. Without a
- * topic the topic part is left out.
- */
-export function topicMessageLink(place: { chatId: number; threadId: number | null; messageId: number }): string {
-  const internal = String(place.chatId).replace(/^-100/, '');
-  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
-}
-
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   const { routing, cases, delivery, logger, api } = deps;
   const now = deps.now ?? Date.now;
@@ -446,15 +437,10 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       }
     }
 
-    const promptText =
-      action === 'impl'
-        ? reviewer.promptResult(record.reference)
-        : action === 'decl'
-          ? reviewer.promptReason(record.reference)
-          : action === 'reply'
-            ? reviewer.promptReply(record.reference)
-            : reviewer.promptNote(record.reference);
     const inTopic = record.routeKey === TEAM_ROUTE;
+    // In the topic the reference links to the card; in a private chat, to the bot.
+    const target = inTopic ? await delivery.teamTarget(record.id) : IN_PRIVATE;
+    const promptText = PROMPT_TEXT[action](record.reference, target);
     let sent;
     try {
       sent = inTopic
@@ -688,7 +674,8 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     // a short note says the answer was saved.
     await quietDelete(prompt.chatId, prompt.messageId);
     await quietDelete(ctx.chat!.id, msg.message_id);
-    await confirm(ctx, reviewer.answerSaved(prompt.action, record.reference), topic);
+    const target = topic ? await delivery.teamTarget(record.id) : IN_PRIVATE;
+    await confirm(ctx, reviewer.answerSaved(prompt.action, record.reference, target), topic);
   }
 
   // In the team chat: replies to the bot's messages in the topic.

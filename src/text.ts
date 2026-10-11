@@ -48,6 +48,51 @@ export function caseLink(reference: string): string {
   return url ? `<a href="${escapeHtml(url)}">${escapeHtml(reference)}</a>` : escapeHtml(reference);
 }
 
+/** A message in a forum topic of a supergroup, or in a chat without topics. */
+export interface MessagePlace {
+  chatId: number;
+  threadId: number | null;
+  messageId: number;
+}
+
+/**
+ * A link to a message in a supergroup:
+ * https://t.me/c/<chat id without -100>/<topic id>/<message id>. Without a
+ * topic the topic part is left out.
+ */
+export function topicMessageLink(place: MessagePlace): string {
+  const internal = String(place.chatId).replace(/^-100/, '');
+  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
+}
+
+/**
+ * Where a message naming a case goes, which decides how the reference is
+ * linked (caseRef):
+ * - private: a private chat; the bot deep link (?start=case_<REF>);
+ * - team: the team chat; the case's live team card message, so a tap stays
+ *   in the group, or plain text when there is none (held by a nap, pending,
+ *   or a case that never has a team card);
+ * - card: the card itself; plain text.
+ */
+export type RefTarget = { kind: 'private' } | { kind: 'team'; card: MessagePlace | null } | { kind: 'card' };
+export const IN_PRIVATE: RefTarget = { kind: 'private' };
+export const ON_CARD: RefTarget = { kind: 'card' };
+export const inTeam = (card: MessagePlace | null): RefTarget => ({ kind: 'team', card });
+
+/** A case reference as HTML for the given destination. The one place the link is chosen. */
+export function caseRef(reference: string, target: RefTarget = IN_PRIVATE): string {
+  switch (target.kind) {
+    case 'private':
+      return caseLink(reference);
+    case 'team':
+      return target.card
+        ? `<a href="${escapeHtml(topicMessageLink(target.card))}">${escapeHtml(reference)}</a>`
+        : escapeHtml(reference);
+    case 'card':
+      return escapeHtml(reference);
+  }
+}
+
 /**
  * Packs whole blocks into messages of at most `max` characters as Telegram
  * counts them (tags not counted), joined by

@@ -7,7 +7,7 @@ import { newId } from '../domain/keys';
 import type { CardCopy, CardKind, CaseEventRecord, CaseRecord, NewCardCopy, NewCardNotice } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
-import { MESSAGE_CHUNK, visibleLength } from '../text';
+import { IN_PRIVATE, inTeam, MESSAGE_CHUNK, ON_CARD, visibleLength, type MessagePlace, type RefTarget } from '../text';
 import type { CaseService } from './caseService';
 import type { Board } from './board';
 import type { Settings } from './settings';
@@ -101,6 +101,11 @@ export type CardRefreshedListener = (caseId: string, chatId: number) => void;
  * Card work for a case runs under one per-case lock and push dispatch under
  * another, so concurrent senders never deliver the same copy or push twice.
  */
+/** Where a delivered copy's card message is, or null while it has none. */
+function livePlace(copy: CardCopy): MessagePlace | null {
+  return copy.messageId !== null && !copy.deliveryPending ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId } : null;
+}
+
 export class Delivery {
   private readonly lock = new KeyedLock();
   private readonly refreshedListeners: CardRefreshedListener[] = [];
@@ -149,8 +154,23 @@ export class Delivery {
     return record.region ? `${label}, ${record.region}` : label;
   }
 
-  renderCardText(record: CaseRecord, events: CaseEventRecord[]): string {
-    return renderCard(record, events, this.routing, Number(berlinDate(this.clock()).slice(0, 4)));
+  /**
+   * How a case reference links in a message that goes where `copy` is: in
+   * the team chat, to the live team card (plain text without one); in a
+   * private chat, the bot deep link.
+   */
+  refTargetFor(copy: CardCopy): RefTarget {
+    return copy.kind === 'TEAM_CARD' ? inTeam(livePlace(copy)) : IN_PRIVATE;
+  }
+
+  /** The target for a message about a case posted in the team chat: its live team card, or none. */
+  async teamTarget(caseId: string): Promise<RefTarget> {
+    const copy = (await this.cases.store.listCards(caseId)).find((c) => c.kind === 'TEAM_CARD' && c.chatId === this.routing.team.chatId);
+    return inTeam(copy ? livePlace(copy) : null);
+  }
+
+  renderCardText(record: CaseRecord, events: CaseEventRecord[], target: RefTarget = ON_CARD): string {
+    return renderCard(record, events, this.routing, Number(berlinDate(this.clock()).slice(0, 4)), target);
   }
 
   /**
@@ -214,30 +234,32 @@ export class Delivery {
     });
   }
 
-  private additionText(record: CaseRecord, event: CaseEventRecord): string {
+  private additionText(record: CaseRecord, event: CaseEventRecord, target: RefTarget): string {
     return record.anonymous
-      ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '')
+      ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '', target)
       : reviewer.additionNamed(
           record.reference,
           event.occurredAt ? readableDateTime(event.occurredAt) : readableDate(event.occurredOn),
           event.text ?? '',
+          target,
         );
   }
 
-  /** The text of a notice about `event`, sent as a reply to a card copy. */
-  private noticeText(record: CaseRecord, event: CaseEventRecord): string | null {
+  /** The text of a notice about `event`, sent as a reply to the card copy `copy`. */
+  private noticeText(record: CaseRecord, event: CaseEventRecord, copy: CardCopy): string | null {
     const name = event.actorName ?? reviewer.fallbackName;
+    const target = this.refTargetFor(copy);
     switch (event.kind) {
       case 'SUBMITTER_ADDITION':
-        return event.text ? this.additionText(record, event) : null;
+        return event.text ? this.additionText(record, event, target) : null;
       case 'WITHDRAWN':
-        return reviewer.withdrawnNotice(record.reference);
+        return reviewer.withdrawnNotice(record.reference, target);
       case 'STATUS_CHANGE':
-        return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus) : null;
+        return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus, target) : null;
       case 'PUBLIC_REPLY':
-        return reviewer.relayReply(name, record.reference, event.text ?? '');
+        return reviewer.relayReply(name, record.reference, event.text ?? '', target);
       case 'INTERNAL_NOTE':
-        return reviewer.relayNote(name, record.reference, event.text ?? '');
+        return reviewer.relayNote(name, record.reference, event.text ?? '', target);
     }
   }
 
@@ -276,7 +298,7 @@ export class Delivery {
     let sent = 0;
     for (const notice of await this.cases.store.listPendingNotices(copy.id)) {
       const event = events.find((e) => e.id === notice.eventId);
-      const text = event ? this.noticeText(record, event) : null;
+      const text = event ? this.noticeText(record, event, copy) : null;
       if (text !== null) {
         try {
           await this.replyTo(copy, text);
@@ -545,7 +567,8 @@ export class Delivery {
       copy && copy.messageId !== null && !copy.deliveryPending
         ? { chatId: copy.chatId, threadId: copy.threadId, messageId: copy.messageId }
         : null;
-    return { text: this.renderCardText(record, events), live };
+    // Shown in a manager's private chat: the reference is the bot deep link there.
+    return { text: this.renderCardText(record, events, IN_PRIVATE), live };
   }
 
   /** Best-effort removal of every copy, used by the retention job. */

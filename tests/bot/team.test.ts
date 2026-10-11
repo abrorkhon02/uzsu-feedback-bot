@@ -814,7 +814,7 @@ describe('round 11: the open-cases board', () => {
     expect(live('sendMessage')).toHaveLength(1);
   });
 
-  it('refreshes and pins the board again on /whatsup from anyone in the topic, posting nothing new', async () => {
+  it('refreshes and pins the board again on /whatsup from anyone in the topic, then points to it for 30 seconds', async () => {
     const result = await submitCase(h, alice, idea('Refresh me.'));
     h.now.value = new Date('2026-10-05T16:04:00.000Z');
     const before = h.tg.allCalls.length;
@@ -824,8 +824,20 @@ describe('round 11: the open-cases board', () => {
       ['deleteMessage', CHATS.team],
       ['editMessageText', CHATS.team],
       ['pinChatMessage', CHATS.team],
+      ['sendMessage', CHATS.team],
     ]);
-    expect(calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
+    // No new board: the only message is a silent pointer replying to the board.
+    const stored = (await h.app.settings.board())!;
+    expect(calls[3]!.payload).toMatchObject({
+      text: '📋 The pinned board is updated. Tap here to see it.',
+      message_thread_id: TEAM_TOPIC,
+      reply_parameters: { message_id: stored.messageId, allow_sending_without_reply: true },
+      disable_notification: true,
+    });
+    expect(h.tg.scheduled.at(-1)!.ms).toBe(30_000);
+    h.tg.runScheduled();
+    expect(h.tg.callsOf('deleteMessage').at(-1)!.payload).toEqual({ chat_id: CHATS.team, message_id: calls[3]!.messageId });
+    expect(await h.app.settings.board()).toEqual(stored);
     expect(lastBoard().split('\n')).toEqual([
       '📋 Open cases (1)',
       `${result.reference} | Idea | ${IT} | 📥 Received | 2 days | Alice`,
@@ -836,7 +848,7 @@ describe('round 11: the open-cases board', () => {
     // The alias works the same.
     const aliasBefore = h.tg.allCalls.length;
     await command(manager, '/cases');
-    expect(h.tg.allCalls.slice(aliasBefore).map((c) => c.method)).toEqual(['deleteMessage', 'editMessageText', 'pinChatMessage']);
+    expect(h.tg.allCalls.slice(aliasBefore).map((c) => c.method)).toEqual(['deleteMessage', 'editMessageText', 'pinChatMessage', 'sendMessage']);
   });
 
   it('posts the list once for 2 minutes when the board cannot be pinned', async () => {
@@ -852,6 +864,8 @@ describe('round 11: the open-cases board', () => {
     // The list is not the board: the stored board stays.
     expect(await h.app.settings.board()).toEqual(stored);
     expect(h.logs.join('')).toContain('board_pin_failed');
+    // No pointer to a board that is not pinned.
+    expect(h.tg.calls.some((c) => typeof c.payload.text === 'string' && c.payload.text.startsWith('📋 The pinned board'))).toBe(false);
   });
 
   it('lists open team cases only, with the author: never a confidential case, a username or an id', async () => {

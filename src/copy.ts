@@ -7,7 +7,7 @@
 // (answerCallbackQuery) are plain text and must not contain markup.
 
 import type { CaseStatus, CaseType, Sentiment } from './domain/types';
-import { bold, caseLink, code, escapeHtml as esc, quote } from './text';
+import { bold, caseLink, caseRef, code, escapeHtml as esc, quote, type RefTarget } from './text';
 
 export const MAX_MEMBER_TEXT = 1200;
 export const MAX_REVIEWER_TEXT = 800;
@@ -297,12 +297,12 @@ export const team = {
   /** The author on the board: the submitter's display name, or "anonymous". */
   boardAuthor: (displayName: string | null) =>
     displayName === null ? 'anonymous' : esc(displayName.length > 32 ? `${displayName.slice(0, 32)}…` : displayName),
-  boardOpenLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string, author: string) =>
-    `${caseLink(reference)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${age} | ${author}`,
+  boardOpenLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string, author: string, target?: RefTarget) =>
+    `${caseRef(reference, target)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${age} | ${author}`,
   boardClosedTitle: bold('Closed in the last 30 days'),
   boardNoClosed: 'No cases closed in the last 30 days.',
-  boardClosedLine: (reference: string, kind: string, department: string, status: CaseStatus, author: string) =>
-    `${caseLink(reference)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${author}`,
+  boardClosedLine: (reference: string, kind: string, department: string, status: CaseStatus, author: string, target?: RefTarget) =>
+    `${caseRef(reference, target)} | ${esc(kind)} | ${esc(department)} | ${statusText(status)} | ${author}`,
   boardMoreClosed: (n: number) => `+${n} more closed in the last 30 days`,
   boardTotals: (implemented: number, declined: number, withdrawn: number) =>
     `Last 12 months: ${statusEmoji.IMPLEMENTED} ${implemented} implemented · ${statusEmoji.DECLINED} ${declined} declined · ` +
@@ -338,6 +338,8 @@ export const team = {
     'card read-only with a link to the live card, in the team topic it posts the card again there. In the team ' +
     'topic /whatsup refreshes the pinned board and /help lists what works there.',
   /** /help in the team topic: only what works there. */
+  /** After /whatsup in the topic: a reply to the pinned board, so a tap on the quote jumps to it. */
+  boardPointer: '📋 The pinned board is updated. Tap here to see it.',
   groupHelp: () =>
     `${bold('Commands here')}\n` +
     '/whatsup: refresh the pinned open-cases board\n\n' +
@@ -418,7 +420,8 @@ export const member = {
   keyNotFound: 'No case matches this key. Check it and send it again.',
   /** The section after History in the status view: every public reply, quoted. */
   repliesTitle: bold(`💬 Replies from the ${SIGNATURE}`),
-  replyEntry: (date: string, text: string) => `<i>${esc(date)}</i>\n${quote(text)}`,
+  /** One reply: a blockquote holding the text and, on its last line, the date in italics. */
+  replyEntry: (date: string, text: string) => `<blockquote>${esc(text)}\n<i>${esc(date)}</i></blockquote>`,
   statusHeader: (reference: string) => `${bold('Case')} ${caseLink(reference)}`,
   promptAddition: 'Write the detail you want to add.',
   additionSaved: 'Your detail was added to the case.',
@@ -427,7 +430,7 @@ export const member = {
     statusChanged: (date: string, status: CaseStatus, text: string | null) => {
       const head = `${date}: ${statusText(status)}`;
       if (!text) return head;
-      return `${head}\n${closingLabel(status)}:\n${quote(text)}`;
+      return `${head}\n\n${closingLabel(status)}:\n${quote(text)}`;
     },
     addition: (date: string, text: string) => `${date}: You added: ${esc(oneLine(text))}`,
     withdrawn: (date: string) => `${date}: You withdrew the case`,
@@ -485,7 +488,7 @@ export const push = {
   updates: (reference: string, blocks: string[]) =>
     [`Updates on your case ${caseLink(reference)}:`, ...blocks, SIGNATURE].join('\n\n'),
   statusBlock: (status: CaseStatus, text: string | null) =>
-    `• Status: ${statusText(status)}` + (text ? `\n${closingLabel(status)}:\n${quote(text)}` : ''),
+    `• Status: ${statusText(status)}` + (text ? `\n\n${closingLabel(status)}:\n${quote(text)}` : ''),
   replyBlock: (text: string) => `• Reply:\n${quote(text)}`,
 };
 
@@ -501,22 +504,22 @@ export const reviewer = {
   notForward: 'The case is already at or past that status.',
   caseMissing: 'Case not found.',
   statusSet: (status: CaseStatus) => `Status set to ${statusText(status)}.`,
-  promptResult: (reference: string) =>
-    `${PROMPT_MARKER} the result for ${caseLink(reference)}. The submitter will see it.`,
-  promptReason: (reference: string) =>
-    `${PROMPT_MARKER} the reason for declining ${caseLink(reference)}. The submitter will see it.`,
-  promptReply: (reference: string) =>
-    `${PROMPT_MARKER} the public reply for ${caseLink(reference)}. The submitter will see it, signed "${SIGNATURE}".`,
-  promptNote: (reference: string) =>
-    `${PROMPT_MARKER} the internal note for ${caseLink(reference)}. The submitter never sees it.`,
+  promptResult: (reference: string, target?: RefTarget) =>
+    `${PROMPT_MARKER} the result for ${caseRef(reference, target)}. The submitter will see it.`,
+  promptReason: (reference: string, target?: RefTarget) =>
+    `${PROMPT_MARKER} the reason for declining ${caseRef(reference, target)}. The submitter will see it.`,
+  promptReply: (reference: string, target?: RefTarget) =>
+    `${PROMPT_MARKER} the public reply for ${caseRef(reference, target)}. The submitter will see it, signed "${SIGNATURE}".`,
+  promptNote: (reference: string, target?: RefTarget) =>
+    `${PROMPT_MARKER} the internal note for ${caseRef(reference, target)}. The submitter never sees it.`,
   /** A prompt on its own, in a reviewer's private chat. */
   capitalized: (prompt: string) => prompt.charAt(0).toUpperCase() + prompt.slice(1),
-  relayStatus: (name: string, reference: string, status: CaseStatus) =>
-    `${esc(name)} set ${caseLink(reference)} to ${bold(statusText(status))}.`,
-  relayReply: (name: string, reference: string, text: string) =>
-    `${esc(name)} posted a public reply on ${caseLink(reference)}:\n\n${esc(text)}`,
-  relayNote: (name: string, reference: string, text: string) =>
-    `${esc(name)} added an internal note on ${caseLink(reference)}:\n\n${esc(text)}`,
+  relayStatus: (name: string, reference: string, status: CaseStatus, target?: RefTarget) =>
+    `${esc(name)} set ${caseRef(reference, target)} to ${bold(statusText(status))}.`,
+  relayReply: (name: string, reference: string, text: string, target?: RefTarget) =>
+    `${esc(name)} posted a public reply on ${caseRef(reference, target)}:\n\n${esc(text)}`,
+  relayNote: (name: string, reference: string, text: string, target?: RefTarget) =>
+    `${esc(name)} added an internal note on ${caseRef(reference, target)}:\n\n${esc(text)}`,
   promptSent: 'Reply to the bot’s message to continue.',
   /** Toast on a team card's text button: the prompt is under the card in the topic (plain text). */
   promptInTopic: 'Reply to the bot’s message in the topic.',
@@ -530,12 +533,12 @@ export const reviewer = {
   cardBehind: 'Saved. The card will update shortly.',
   saved: 'Saved. The card shows it.',
   /** Shown for a few seconds after an answer to a prompt is saved and the card shows it. */
-  answerSaved: (action: 'impl' | 'decl' | 'reply' | 'note', reference: string) =>
+  answerSaved: (action: 'impl' | 'decl' | 'reply' | 'note', reference: string, target?: RefTarget) =>
     action === 'reply'
-      ? `Public reply saved on ${caseLink(reference)}.`
+      ? `Public reply saved on ${caseRef(reference, target)}.`
       : action === 'note'
-        ? `Internal note saved on ${caseLink(reference)}.`
-        : `Marked ${statusText(action === 'impl' ? 'IMPLEMENTED' : 'DECLINED')} on ${caseLink(reference)}.`,
+        ? `Internal note saved on ${caseRef(reference, target)}.`
+        : `Marked ${statusText(action === 'impl' ? 'IMPLEMENTED' : 'DECLINED')} on ${caseRef(reference, target)}.`,
   /** The same reply or note was just saved by the same reviewer; the repeat is dropped. */
   alreadySaved: 'Already saved.',
   promptExpired: 'This prompt has expired. Press the button on the case card again.',
@@ -549,13 +552,13 @@ export const reviewer = {
   casePromptDm: 'Send the case reference, for example UZ-XXXX.',
   casePromptExpired: 'This prompt has expired. Send /case again.',
   caseNotHere: 'No case with that reference is available here.',
-  additionNamed: (reference: string, when: string, text: string) =>
-    `Added detail on ${caseLink(reference)} (${when}):\n\n${esc(text)}`,
-  additionAnonymous: (reference: string, date: string, text: string) =>
-    `Added detail on ${caseLink(reference)} (anonymous, ${date}):\n\n${esc(text)}`,
-  withdrawnNotice: (reference: string) => `${caseLink(reference)} was withdrawn by the submitter.`,
+  additionNamed: (reference: string, when: string, text: string, target?: RefTarget) =>
+    `Added detail on ${caseRef(reference, target)} (${when}):\n\n${esc(text)}`,
+  additionAnonymous: (reference: string, date: string, text: string, target?: RefTarget) =>
+    `Added detail on ${caseRef(reference, target)} (anonymous, ${date}):\n\n${esc(text)}`,
+  withdrawnNotice: (reference: string, target?: RefTarget) => `${caseRef(reference, target)} was withdrawn by the submitter.`,
   card: {
-    header: (reference: string, kind: string) => `${caseLink(reference)} | ${bold(esc(kind))}`,
+    header: (reference: string, kind: string, target?: RefTarget) => `${caseRef(reference, target)} | ${bold(esc(kind))}`,
     department: 'Department',
     region: 'Region',
     sentTo: 'Sent to',

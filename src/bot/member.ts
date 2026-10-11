@@ -474,7 +474,9 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     if (history.length > 0) blocks.push(`\n${bold(`${labels.history}:`)}`, ...history);
     const replies = events.filter((e) => e.kind === 'PUBLIC_REPLY' && e.text);
     if (replies.length > 0) {
-      blocks.push(`\n${member.repliesTitle}`, ...replies.map((e) => member.replyEntry(shortDate(e.occurredOn, year), e.text!)));
+      // A blank line between replies.
+      const entries = replies.map((e, i) => `${i > 0 ? '\n' : ''}${member.replyEntry(shortDate(e.occurredOn, year), e.text!)}`);
+      blocks.push(`\n${member.repliesTitle}`, ...entries);
     }
     return packBlocks(blocks);
   }

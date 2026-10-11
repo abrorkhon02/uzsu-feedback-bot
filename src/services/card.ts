@@ -2,7 +2,7 @@ import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE, type RoutingConfig } from '..
 import { caseKindLabel, field, reviewer, routeLabel, statusText } from '../copy';
 import { readableDate, readableDateTime, shortDate } from '../domain/dates';
 import type { CaseEventRecord, CaseRecord } from '../domain/types';
-import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import { bold, escapeHtml as esc, ON_CARD, TELEGRAM_MAX_TEXT, visibleLength, type RefTarget } from '../text';
 
 /**
  * The reviewer card: the record of a case in Telegram. It shows the
@@ -17,6 +17,8 @@ export function renderCard(
   events: CaseEventRecord[],
   routing: RoutingConfig,
   currentYear: number,
+  // The reference is plain on the card itself; a read-only copy in a private chat links it.
+  target: RefTarget = ON_CARD,
 ): string {
   const c = reviewer.card;
   const day = (e: CaseEventRecord) => shortDate(e.occurredOn, currentYear);
@@ -25,7 +27,7 @@ export function renderCard(
 
   const build = (skipNotes: number, skipReplies: number, textMax: number): string => {
     const clip = (text: string) => (text.length > textMax ? `${text.slice(0, textMax)}…` : text);
-    const lines: string[] = [c.header(record.reference, caseKindLabel(record.type, record.sentiment))];
+    const lines: string[] = [c.header(record.reference, caseKindLabel(record.type, record.sentiment), target)];
     if (record.routeKey === TEAM_ROUTE) {
       const dept = record.department ? findDepartment(routing, record.department) : undefined;
       lines.push(field(c.department, esc(dept?.label ?? record.department ?? '')));

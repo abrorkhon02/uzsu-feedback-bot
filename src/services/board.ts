@@ -6,7 +6,7 @@ import type { CaseRecord } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import { logError, type Logger } from '../logger';
 import type { CaseStore } from '../store/types';
-import { TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import { inTeam, TELEGRAM_MAX_TEXT, visibleLength, type MessagePlace } from '../text';
 import type { Settings } from './settings';
 
 /** At most this many case lines on the board, then "and N more". */
@@ -69,13 +69,18 @@ export class Board {
   }
 
   /** The cases among `records` whose card is in the team topic, in the same order. */
-  private async posted(records: CaseRecord[]): Promise<CaseRecord[]> {
-    const posted: CaseRecord[] = [];
-    for (const record of records) {
-      const cards = await this.store.listCards(record.id);
-      if (cards.some((c) => c.kind === 'TEAM_CARD' && c.messageId !== null && !c.deliveryPending)) posted.push(record);
+  /**
+   * The live team card message of each case among `records`, looked up in
+   * one query. A case without one (held by a nap, or pending) is left out of
+   * the board.
+   */
+  private async liveCards(records: CaseRecord[]): Promise<Map<string, MessagePlace>> {
+    const places = new Map<string, MessagePlace>();
+    for (const c of await this.store.listTeamCards(records.map((r) => r.id))) {
+      if (c.chatId !== this.routing.team.chatId || c.messageId === null || c.deliveryPending) continue;
+      places.set(c.caseId, { chatId: c.chatId, threadId: c.threadId, messageId: c.messageId });
     }
-    return posted;
+    return places;
   }
 
   private department(record: CaseRecord): string {
@@ -93,10 +98,15 @@ export class Board {
    */
   private async body(): Promise<string> {
     const today = berlinDate(this.clock());
-    const open = await this.posted(await this.store.listOpenCases(TEAM_ROUTE));
     const since = addDays(today, -(BOARD_CLOSED_DAYS - 1));
-    const closed = await this.posted(await this.store.listClosedSince(TEAM_ROUTE, since));
+    const openCases = await this.store.listOpenCases(TEAM_ROUTE);
+    const closedCases = await this.store.listClosedSince(TEAM_ROUTE, since);
+    const cards = await this.liveCards([...openCases, ...closedCases]);
+    const open = openCases.filter((r) => cards.has(r.id));
+    const closed = closedCases.filter((r) => cards.has(r.id));
     const totals = await this.store.countClosed(TEAM_ROUTE);
+    // Each reference links to its card message in the topic.
+    const ref = (record: CaseRecord) => inTeam(cards.get(record.id) ?? null);
 
     const openLines = open.map((record) =>
       team.boardOpenLine(
@@ -106,12 +116,20 @@ export class Board {
         record.status,
         team.age(daysBetween(record.submittedOn, today)),
         this.author(record),
+        ref(record),
       ),
     );
     const closedLines = closed
       .slice(0, BOARD_MAX_CLOSED_LINES)
       .map((record) =>
-        team.boardClosedLine(record.reference, caseKindLabel(record.type, record.sentiment), this.department(record), record.status, this.author(record)),
+        team.boardClosedLine(
+          record.reference,
+          caseKindLabel(record.type, record.sentiment),
+          this.department(record),
+          record.status,
+          this.author(record),
+          ref(record),
+        ),
       );
     if (closed.length > BOARD_MAX_CLOSED_LINES) closedLines.push(team.boardMoreClosed(closed.length - BOARD_MAX_CLOSED_LINES));
     const rest = [

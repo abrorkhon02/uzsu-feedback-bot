@@ -312,7 +312,7 @@ describe('/status, add detail and withdraw', () => {
     // History: status changes (a reason on its own line, then quoted), no replies.
     // The replies follow in their own section, each quoted under its date.
     expect(view).toContain(
-      'History:\n3 Oct: 👀 Seen\n3 Oct: ❌ Declined\nReason:\nOut of budget\nthis year.\n\n💬 Replies from the UzSU Germany team\n3 Oct\nThanks, we are looking at it.',
+      'History:\n3 Oct: 👀 Seen\n3 Oct: ❌ Declined\n\nReason:\nOut of budget\nthis year.\n\n💬 Replies from the UzSU Germany team\nThanks, we are looking at it.\n3 Oct',
     );
     expect(view).toContain(SPECS.IDEA.body);
     expect(view).not.toContain('INTERNAL');
@@ -320,9 +320,9 @@ describe('/status, add detail and withdraw', () => {
     const raw = h.tg.rawTextsTo(alice.id).at(-1)!;
     expect(raw).toContain(`${caseLinkHtml(result.reference)}`);
     expect(raw).toContain('<b>Status:</b> <b>❌ Declined</b>');
-    expect(raw).toContain('3 Oct: ❌ Declined\nReason:\n<blockquote>Out of budget\nthis year.</blockquote>');
+    expect(raw).toContain('3 Oct: ❌ Declined\n\nReason:\n<blockquote>Out of budget\nthis year.</blockquote>');
     expect(raw).toContain(
-      '<b>💬 Replies from the UzSU Germany team</b>\n<i>3 Oct</i>\n<blockquote>Thanks, we are looking at it.</blockquote>',
+      '<b>💬 Replies from the UzSU Germany team</b>\n<blockquote>Thanks, we are looking at it.\n<i>3 Oct</i></blockquote>',
     );
     const markup = h.tg.messagesTo(alice.id).at(-1)!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
     expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(['Check another case', 'Main menu']);

@@ -98,7 +98,7 @@ describe('status emojis', () => {
     await act(h, manager, 'decl', result.caseId, 'Out of scope.');
     await elapse(h);
     expect(h.tg.lastTextTo(alice.id)).toBe(
-      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Status: ❌ Declined\nReason:\nOut of scope.\n\nUzSU Germany team`,
+      `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Status: ❌ Declined\n\nReason:\nOut of scope.\n\nUzSU Germany team`,
     );
   });
 

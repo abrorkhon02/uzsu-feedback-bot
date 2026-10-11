@@ -24,6 +24,8 @@ export const CASES_MAX_LINES = 30;
 export const GROUP_CONFIRM_TTL_MS = 15 * 1000;
 /** /help in the topic deletes itself after this long. */
 export const GROUP_HELP_TTL_MS = 30 * 1000;
+/** The pointer to the board after /whatsup in the topic deletes itself after this long. */
+export const BOARD_POINTER_TTL_MS = 30 * 1000;
 
 export interface TeamDeps {
   routing: RoutingConfig;
@@ -326,8 +328,32 @@ export function teamComposer(deps: TeamDeps): Composer<BotContext> {
     // While the team chat naps the board waits for /wakeup, like the cards.
     const outcome = await board.update({ force: true });
     if (outcome === 'held') return;
-    if (!(await board.pin())) await inTopic(await board.text(), CASES_TTL_MS);
+    if (!(await board.pin())) {
+      // The board cannot be pinned: the list itself, and no pointer.
+      await inTopic(await board.text(), CASES_TTL_MS);
+      return;
+    }
+    if (outcome !== 'failed') await pointToBoard();
   });
+
+  /**
+   * A short silent reply to the board message, so tapping its quote jumps to
+   * the board; it deletes itself like the other topic answers.
+   */
+  async function pointToBoard(): Promise<void> {
+    const stored = await settings.board();
+    if (!stored || stored.chatId !== routing.team.chatId) return;
+    try {
+      const sent = await api.sendMessage(routing.team.chatId, team.boardPointer, {
+        message_thread_id: routing.team.topicId,
+        reply_parameters: { message_id: stored.messageId, allow_sending_without_reply: true },
+        disable_notification: true,
+      });
+      schedule(() => void quietDelete(sent.chat.id, sent.message_id), BOARD_POINTER_TTL_MS);
+    } catch (error) {
+      logError(logger, error, 'team_message_failed');
+    }
+  }
 
   return composer;
 }

@@ -284,6 +284,12 @@ export class PrismaCaseStore implements CaseStore {
     return rows.map(toCard);
   }
 
+  async listTeamCards(caseIds: string[]): Promise<CardCopy[]> {
+    if (caseIds.length === 0) return [];
+    const rows = await this.prisma.caseCard.findMany({ where: { caseId: { in: caseIds }, kind: 'TEAM_CARD' } });
+    return rows.map(toCard);
+  }
+
   async addCards(caseId: string, copies: NewCardCopy[]): Promise<void> {
     if (copies.length === 0) return;
     await this.prisma.caseCard.createMany({
