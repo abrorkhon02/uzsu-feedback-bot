@@ -286,7 +286,7 @@ export const team = {
   welcomeSensitive: '🍞 Toaster reporting for very quiet duty. Confidential cases land here, for the three of you only. Send /help to see what works here.',
   /** Said once when the bot joins a standby group, the only thing it ever says there. */
   welcomeStandby: (username: string) =>
-    `🍞 Hi everyone, I’m the Feedback Toaster! Got an idea, praise, a complaint or a concern? Toss it into the toaster: open @${username} and press Start. I’ll stay quiet in here, promise.`,
+    `🍞 *ding* A fresh toaster just popped up in the chat. I don’t do bread, I do ideas and feedback. Find me at @${username}. I’ll stay quiet in here, promise.`,
   paused: 'Taking a nap. New cases in the team topic wait until /wakeup. Private-chat cases are not affected.',
   /** /takeanap in the confidential group's topic. */
   pausedConfidential: 'Taking a nap. New cases in this topic wait until /wakeup. Private-chat cases are not affected.',
