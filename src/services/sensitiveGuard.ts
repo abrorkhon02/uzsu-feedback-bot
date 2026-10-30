@@ -92,7 +92,7 @@ export class SensitiveGroupGuard {
   private async warnReviewers(): Promise<void> {
     for (const id of this.routing.sensitiveReviewers) {
       try {
-        await this.api.sendMessage(id, reviewer.groupGuardWarning);
+        await this.api.sendMessage(id, reviewer.groupGuardWarning, { disable_notification: true });
       } catch (error) {
         logError(this.logger, error, 'sensitive_group_warning_failed');
       }

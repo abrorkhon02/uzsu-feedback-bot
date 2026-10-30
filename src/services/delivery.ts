@@ -272,9 +272,15 @@ export class Delivery {
     return this.cases.store.listCards(record.id);
   }
 
-  private sendCard(record: CaseRecord, events: CaseEventRecord[], chatId: number, threadId: number | null) {
+  /**
+   * Posts a card. Only the first delivery of a new case notifies
+   * (`announce`); a re-post of an existing card is silent. /shutup still
+   * silences an announcing card in a quiet chat.
+   */
+  private sendCard(record: CaseRecord, events: CaseEventRecord[], chatId: number, threadId: number | null, announce: boolean) {
     return this.api.sendMessage(chatId, this.renderCardText(record, events), {
       reply_markup: this.cardKeyboard(record),
+      disable_notification: !announce,
       ...(threadId ? { message_thread_id: threadId } : {}),
     });
   }
@@ -282,6 +288,7 @@ export class Delivery {
   private replyTo(copy: CardCopy, text: string) {
     if (copy.messageId === null) return Promise.resolve(null);
     return this.api.sendMessage(copy.chatId, text, {
+      disable_notification: true,
       ...(copy.threadId ? { message_thread_id: copy.threadId } : {}),
       reply_parameters: { message_id: copy.messageId, allow_sending_without_reply: true },
     });
@@ -332,7 +339,7 @@ export class Delivery {
    * refuses; returns null when the copy was delivered meanwhile.
    */
   private async sendPendingCopy(record: CaseRecord, copy: CardCopy, events: CaseEventRecord[]): Promise<CardCopy | null> {
-    const sent = await this.sendCard(record, events, copy.chatId, copy.threadId);
+    const sent = await this.sendCard(record, events, copy.chatId, copy.threadId, true);
     const live: CardCopy = { ...copy, messageId: sent.message_id, deliveryPending: false };
     const delivered = await this.cases.store.markCardDelivered(copy.id, sent.message_id, this.additionNotices(live, events));
     return delivered ? live : null;
@@ -652,7 +659,7 @@ export class Delivery {
           if (live) await this.drainNotices(record, live, events);
           return true;
         }
-        const sent = await this.sendCard(record, events, place.chatId, place.threadId);
+        const sent = await this.sendCard(record, events, place.chatId, place.threadId, false);
         const live: CardCopy = {
           ...copy,
           messageId: sent.message_id,

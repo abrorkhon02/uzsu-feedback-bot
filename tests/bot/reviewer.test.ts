@@ -572,7 +572,7 @@ describe('/case', () => {
     ]);
     expect(reposted.payload).toMatchObject({ message_thread_id: TEAM_TOPIC });
     expect(String(reposted.payload.text)).toContain(result.reference);
-    expect(reposted.payload.disable_notification).toBeUndefined();
+    expect(reposted.payload.disable_notification).toBe(true);
     const [copy] = await h.store.listCards(result.caseId);
     expect(copy!.messageId).toBe(reposted.messageId);
 

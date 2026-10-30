@@ -202,9 +202,9 @@ describe("round 9: /takeanap and /wakeup", () => {
 describe("round 9: /shutup and /speak", () => {
   it("sends every team chat message without a notification while silent", async () => {
     const loud = await submitCase(h, alice, idea("Loud card."));
-    expect(
-      cardsTo(h, CHATS.team)[0]!.payload.disable_notification,
-    ).toBeUndefined();
+    expect(cardsTo(h, CHATS.team)[0]!.payload.disable_notification).toBe(
+      false,
+    );
 
     // In the topic: the command is removed and a 15-second confirmation is posted, silently.
     await command(manager, "/shutup");
@@ -229,7 +229,7 @@ describe("round 9: /shutup and /speak", () => {
     // A manager's private chat has its own switch: /speak there leaves the team chat silent.
     await dm(manager, "/speak");
     expect(h.tg.lastTextTo(manager.id)).toBe(
-      "Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.",
+      "Speaking again: new cases notify. Everything else stays silent.",
     );
     await submitCase(h, alice, idea("Still quiet."));
     expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(
@@ -237,13 +237,13 @@ describe("round 9: /shutup and /speak", () => {
     );
     await command(manager2, "/speak");
     expect(teamMessages(h).at(-1)!.payload).toMatchObject({
-      text: "Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.",
+      text: "Speaking again: new cases notify. Everything else stays silent.",
       disable_notification: true,
     });
     await submitCase(h, alice, idea("Loud again."));
-    expect(
-      cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification,
-    ).toBeUndefined();
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(
+      false,
+    );
     // Edits never notify, and prompts and hints are always silent.
     await act(h, manager, "note", loud.caseId, "Silent prompt.");
     expect(
@@ -360,7 +360,7 @@ describe("round 11: who may use which command where", () => {
       ["/wakeup", "Awake. Nothing was waiting."],
       [
         "/speak",
-        "Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.",
+        "Speaking again: new cases notify. Everything else stays silent.",
       ],
       [
         "/settings",
@@ -1504,9 +1504,9 @@ describe("round 12: the switches are kept per chat", () => {
     await dm(manager2, "/myid");
     expect(lastTo(manager2.id).payload.disable_notification).toBeUndefined();
     await submitCase(h, alice, idea("Loud in the topic."));
-    expect(
-      cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification,
-    ).toBeUndefined();
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(
+      false,
+    );
 
     await dm(secGen, "/shh");
     await submitCase(h, alice, compliance("Quiet for one reviewer."));
@@ -1514,9 +1514,9 @@ describe("round 12: the switches are kept per chat", () => {
       true,
     );
     for (const r of [deputy, chair])
-      expect(
-        cardsTo(h, r.id).at(-1)!.payload.disable_notification,
-      ).toBeUndefined();
+      expect(cardsTo(h, r.id).at(-1)!.payload.disable_notification).toBe(
+        false,
+      );
 
     // Quiet in the topic: the team card is silent, private-chat cards are not.
     await dm(secGen, "/speak");
@@ -1527,9 +1527,9 @@ describe("round 12: the switches are kept per chat", () => {
     );
     await submitCase(h, alice, compliance("Loud in private chats."));
     for (const r of SENSITIVE)
-      expect(
-        cardsTo(h, r.id).at(-1)!.payload.disable_notification,
-      ).toBeUndefined();
+      expect(cardsTo(h, r.id).at(-1)!.payload.disable_notification).toBe(
+        false,
+      );
     await dm(manager2, "/myid");
     expect(lastTo(manager2.id).payload.disable_notification).toBeUndefined();
   });

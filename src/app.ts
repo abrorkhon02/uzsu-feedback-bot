@@ -152,21 +152,27 @@ export function createApp(options: AppOptions): App {
     }),
   );
   bot.api.config.use(htmlParseMode);
-  // /shutup is kept per chat: every message to a quiet chat (the team chat,
-  // or a reviewer's private chat) goes out without a notification, unless
-  // the call already chose (prompts and hints are always silent). Member
-  // chats are never quiet, so their messages skip the lookup.
+  // Notifications: every message to a reviewer destination is silent except
+  // the card that delivers a new case, which the call site marks with
+  // `disable_notification: false`. In the team chat and the confidential
+  // group a call that does not choose is silent. In a private chat the call
+  // site decides, because a reviewer may also be a member, and member
+  // messages notify. /shutup is kept per chat: an announcing card to a quiet
+  // chat (the team chat, or a reviewer's private chat) is silenced here.
   bot.api.config.use(async (prev, method, payload, signal) => {
     const chatId = payload ? (payload as { chat_id?: unknown }).chat_id : undefined;
-    if (
-      method === 'sendMessage' &&
-      payload &&
-      typeof chatId === 'number' &&
-      !('disable_notification' in payload) &&
-      mayBeQuiet(options.routing, chatId) &&
-      (await settings.isQuiet(chatId))
-    ) {
-      return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+    if (method === 'sendMessage' && payload && typeof chatId === 'number') {
+      const chosen = (payload as { disable_notification?: unknown }).disable_notification;
+      if (chosen === undefined && workGroupOf(options.routing, chatId) !== undefined) {
+        return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+      }
+      if (
+        (chosen === undefined || chosen === false) &&
+        mayBeQuiet(options.routing, chatId) &&
+        (await settings.isQuiet(chatId))
+      ) {
+        return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+      }
     }
     return prev(method, payload, signal);
   });

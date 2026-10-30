@@ -303,7 +303,7 @@ export const team = {
   notPaused: 'Already awake. Nothing is waiting.',
   quiet: 'Silent mode on: no notification sounds in the team chat.',
   quietHere: 'Silent mode on: no notification sounds in this chat.',
-  loud: 'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
+  loud: 'Speaking again: new cases notify. Everything else stays silent.',
   casesTitle: (n: number) => bold(`Open cases (${n})`),
   noCases: 'No open cases.',
   caseLine: (reference: string, kind: string, department: string, status: CaseStatus, age: string) =>

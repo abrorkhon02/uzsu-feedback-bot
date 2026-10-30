@@ -42,6 +42,9 @@ function htmlToPlain(html: string): string {
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Reviewer-facing messages never notify; only a new case card does. */
+const SILENT = { disable_notification: true } as const;
+
 const REFERENCE_SLOT = 'REFERENCESLOT';
 const NAME_SLOT = 'NAMESLOT';
 const REFERENCE_GROUP = `(${REFERENCE_PATTERN.source.replace(/^\^|\$$/g, '')})`;
@@ -555,7 +558,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const from = ctx.from!.id;
     const chatId = ctx.chat!.id;
     const reference = normalizeReference(args);
-    if (!reference) return void (await ctx.reply(reviewer.caseUsage));
+    if (!reference) return void (await ctx.reply(reviewer.caseUsage, SILENT));
     const record = await cases.findByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
       if (await showGroupCard(ctx, record, team.caseLiveLink, team.caseNotLive())) return;
@@ -570,7 +573,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         return;
       }
     }
-    await ctx.reply(reviewer.caseNotHere);
+    await ctx.reply(reviewer.caseNotHere, SILENT);
   }
 
   /**
@@ -589,7 +592,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const view = await delivery.groupCardView(record.id);
     if (!view) return false;
     const footer = view.live ? liveLink(topicMessageLink(view.live)) : notLive;
-    const sent = await ctx.reply(`${view.text}\n\n${footer}`, { link_preview_options: { is_disabled: true } });
+    const sent = await ctx.reply(`${view.text}\n\n${footer}`, { link_preview_options: { is_disabled: true }, disable_notification: true });
     const key = `${chatId}:${record.id}`;
     const previous = caseViews.get(key);
     caseViews.set(key, sent.message_id);
@@ -639,7 +642,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         await quietDelete(ctx.chat!.id, msg.message_id);
         await deps.topicCase(group, text);
       } else {
-        await ctx.reply(reviewer.caseUsage);
+        await ctx.reply(reviewer.caseUsage, SILENT);
       }
       return;
     }

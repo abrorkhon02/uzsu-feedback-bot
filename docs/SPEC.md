@@ -403,7 +403,7 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
   a private-chat card, the other reviewers' copies are edited too and each of
   them also receives a short reply under their copy naming who did what (a
   status change, a public reply with its text, or an internal note with its
-  text), since an edit alone does not notify them.
+  text), since an edit alone does not show them the change. The reply is silent.
 - Authorization is by allowlist and by place, never by group membership:
   - a `team` card only from the team topic, by a user in `managers`;
   - a `sensitive` card in the confidential group only from its topic, by a
@@ -658,12 +658,28 @@ these commands in a private chat gets the member flow's usual answer.
   memory only; after a restart during a nap the held items post by
   submission date. Cards already posted may still be acted on, and `/case`
   still posts a card on request.
-- `/shutup` in the team topic: every bot message to the team chat is sent
+- Notifications. Every message the bot sends to reviewers is silent
+  (`disable_notification`), in the team chat, the confidential group and
+  reviewers' private chats alike: notices about added details and
+  withdrawals, relays, `/case` re-posts, the board and its pointer,
+  `/help`, `/vibecheck`, the switch confirmations, welcomes, group-guard
+  warnings, prompts and hints. The one exception is the message that
+  delivers a new case: the team card, the confidential group card and each
+  reviewer DM card notify. A card released by `/wakeup` is such a delivery
+  and notifies; notices released by `/wakeup` stay silent. Messages to
+  members (confirmations, status updates, replies) notify, also when the
+  member is a reviewer.
+  The rule is applied where the message is sent. The delivery code marks
+  only a new case's first card as announcing; the API layer makes a message
+  to the team chat or the confidential group silent unless the call
+  announces, and each reviewer-facing call to a private chat is marked
+  silent at its call site, because a reviewer's private chat also receives
+  member messages.
+- `/shutup` in the team topic: an announcing card to the team chat is sent
   without a notification. In a reviewer's or manager's private chat: every
-  bot message to that chat (cards, notices, relays, hints, member answers)
-  is sent without a notification. Other chats are not affected. With
-  `/speak` (the default) new cards and notices notify. Edits never notify,
-  and prompts, hints, confirmations and the board are always silent.
+  bot message to that chat that would notify (announcing cards and member
+  messages) is sent without a notification. Other chats are not affected.
+  With `/speak` (the default) new case cards notify. Edits never notify.
 - `/whatsup` lists the open team cases (received, seen, in progress), one
   line each: reference, type, department, status and age in days. It never
   shows a submitter or a confidential case. At most 30 lines, then
