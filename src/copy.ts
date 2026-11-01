@@ -115,7 +115,7 @@ export const seenBy = (group: boolean) => ({
 });
 
 export const routeLabel = {
-  sensitive: 'Supreme People’s Council',
+  sensitive: 'UzSU Germany’s Leadership Team + UzSU Global Chairperson',
   global: 'UzSU Global Chairperson',
 };
 

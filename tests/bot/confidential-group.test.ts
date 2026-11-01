@@ -104,7 +104,7 @@ describe('routing with a confidential group', () => {
     for (const card of cards) {
       expect(card.payload.message_thread_id).toBe(CONFIDENTIAL_TOPIC);
       expect(plainText(String(card.payload.text))).toContain(
-        'Sent to: Supreme People’s Council',
+        'Sent to: UzSU Germany’s Leadership Team + UzSU Global Chairperson',
       );
     }
     // Zero calls to the team chat and zero private messages to the sensitive reviewers.
