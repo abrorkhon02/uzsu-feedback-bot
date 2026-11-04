@@ -5,8 +5,10 @@ import { systemClock, type Clock } from '../domain/dates';
 import { logError, type Logger } from '../logger';
 import { checkGroupMembers } from './groupMembers';
 
-/** A check result is reused for at most this long. */
+/** A passing check is reused for at most this long. */
 export const GUARD_CACHE_MS = 60 * 1000;
+/** A failing check is reused for at most this long: enough for one delivery, short enough to notice a reviewer leaving. */
+export const GUARD_FAILURE_CACHE_MS = 5 * 1000;
 
 /** Thrown for a message to the confidential group while its membership check fails. */
 export class SensitiveGroupBlockedError extends Error {
@@ -25,7 +27,8 @@ export type GuardApi = Pick<Api, 'getChatMemberCount' | 'getChatMember' | 'sendM
  * Since the bot is itself a member, an equal count with every reviewer
  * present leaves room for nobody else.
  *
- * A pass is reused for at most GUARD_CACHE_MS; a failure never. A failed or
+ * A pass is reused for at most GUARD_CACHE_MS, a failure for at most
+ * GUARD_FAILURE_CACHE_MS. A failed or
  * erroring check starts a failure episode: each sensitive reviewer is
  * warned once by private message, and the episode ends with the next check
  * that passes. A failure is logged as `sensitive_group_guard_failed` with
@@ -55,7 +58,8 @@ export class SensitiveGroupGuard {
   /**
    * Reviewers the last completed check found outside the group. They get
    * no confidential case by private message: leaving the group is how a
-   * reviewer stops seeing cases. Empty after a check Telegram refused.
+   * reviewer stops seeing cases. A check Telegram refused keeps the
+   * previous answer.
    */
   absentReviewers(): ReadonlySet<number> {
     return this.absent;
@@ -65,9 +69,9 @@ export class SensitiveGroupGuard {
   allows(): Promise<boolean> {
     if (!this.routing.sensitive) return Promise.resolve(false);
     const now = this.clock().getTime();
-    // Only a pass is reused: a failing group is checked again at each use,
-    // so a reviewer who leaves meanwhile is found at once.
-    if (this.cached?.ok && now - this.cached.at < GUARD_CACHE_MS && now >= this.cached.at) {
+    // A failure is reused only briefly, so a reviewer who leaves a failing group is found within seconds.
+    const lifetime = this.cached?.ok ? GUARD_CACHE_MS : GUARD_FAILURE_CACHE_MS;
+    if (this.cached && now - this.cached.at < lifetime && now >= this.cached.at) {
       return Promise.resolve(this.cached.ok);
     }
     // Concurrent callers share one check.
@@ -79,7 +83,8 @@ export class SensitiveGroupGuard {
 
   private async check(): Promise<boolean> {
     let ok = false;
-    let absent: ReadonlySet<number> = new Set();
+    // A check Telegram refused keeps the reviewers last found outside the group.
+    let absent = this.absent;
     try {
       const result = await checkGroupMembers(this.api, this.routing.sensitive!.chatId, this.routing.sensitiveReviewers);
       ok = result.ok;

@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { groupAdminCommands, groupCommands, reviewer as copy } from '../../src/copy';
-import { GUARD_CACHE_MS } from '../../src/services/sensitiveGuard';
+import { GUARD_CACHE_MS, GUARD_FAILURE_CACHE_MS } from '../../src/services/sensitiveGuard';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
   CHATS,
@@ -492,9 +492,9 @@ describe('the membership guard of the confidential group', () => {
     for (let i = 0; i < 20; i += 1) h.tg.failNext('getChatMemberCount', 400, 'Bad Request: chat not found');
     const refused = await submitCase(h, nora, person('The check errors.'));
     expect(postsTo(CHATS.confidential).filter((c) => !c.failed && JSON.stringify(c.payload).includes(refused.reference))).toEqual([]);
-    // A refused check names nobody as absent, so every reviewer gets the case.
+    // A refused check keeps the last answer: the deputy is still outside and gets nothing.
     for (const r of SENSITIVE) {
-      const expected = r.id === deputy.id ? [refused.reference] : [missing.reference, refused.reference];
+      const expected = r.id === deputy.id ? [] : [missing.reference, refused.reference];
       expect(cardsTo(h, r.id).map((m) => plainText(String(m.payload.text)).split(' | ')[0])).toEqual(expected);
       // Still the same episode: one warning.
       expect(h.tg.textsTo(r.id).filter((t) => t === WARNING)).toHaveLength(1);
@@ -510,8 +510,9 @@ describe('the membership guard of the confidential group', () => {
     const before = await submitCase(h, nora, person('Before the deputy left.'));
     expect(cardsTo(h, deputy.id)).toEqual([]);
 
-    // The deputy leaves at once, inside the minute of the last check.
+    // The deputy leaves; a failed check is reused for a few seconds only.
     setConfidentialMembers(h.tg, [secGen.id, chair.id], 2);
+    h.now.value = new Date(h.now.value.getTime() + GUARD_FAILURE_CACHE_MS + 1000);
     const after = await submitCase(h, nora, person('After the deputy left.'));
     await h.app.runBatch();
     passGuardCache();
@@ -528,6 +529,17 @@ describe('the membership guard of the confidential group', () => {
       await h.send(privateText(deputy, `/case ${ref}`));
       expect(h.tg.lastTextTo(deputy.id)).toBe(copy.caseNotHere);
     }
+  });
+
+  it('reuses a failed check for a few seconds only', async () => {
+    addStranger();
+    await submitCase(h, nora, person('First.'));
+    const afterFirst = membershipChecks();
+    await submitCase(h, nora, person('Within the same seconds.'));
+    expect(membershipChecks()).toBe(afterFirst);
+    h.now.value = new Date(h.now.value.getTime() + GUARD_FAILURE_CACHE_MS + 1000);
+    await submitCase(h, nora, person('A little later.'));
+    expect(membershipChecks()).toBe(afterFirst + 1);
   });
 
   it('reuses a check for at most 60 seconds', async () => {

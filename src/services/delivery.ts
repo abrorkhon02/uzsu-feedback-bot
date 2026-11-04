@@ -181,7 +181,7 @@ export class Delivery {
    * Sensitive reviewers a fresh membership check finds outside the
    * confidential group: they get no confidential case by private message
    * and may not open or act on one there. Empty without a confidential
-   * group, and after a check Telegram refused.
+   * group; a check Telegram refused keeps the previous answer.
    */
   async reviewersOutsideGroup(): Promise<ReadonlySet<number>> {
     if (!this.guard || !this.routing.sensitive) return new Set();
