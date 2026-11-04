@@ -177,6 +177,18 @@ export class Delivery {
     return (await this.guard?.allows()) ?? false;
   }
 
+  /**
+   * Sensitive reviewers a fresh membership check finds outside the
+   * confidential group: they get no confidential case by private message
+   * and may not open or act on one there. Empty without a confidential
+   * group, and after a check Telegram refused.
+   */
+  async reviewersOutsideGroup(): Promise<ReadonlySet<number>> {
+    if (!this.guard || !this.routing.sensitive) return new Set();
+    await this.guard.allows();
+    return this.guard.absentReviewers();
+  }
+
   /** Registers a listener for copies brought up to date (used to clean up reviewer prompts). */
   onCardRefreshed(listener: CardRefreshedListener): void {
     this.refreshedListeners.push(listener);
@@ -233,10 +245,15 @@ export class Delivery {
    * - a team case: the team topic;
    * - a confidential case with a confidential group configured: that
    *   group's topic, plus a private copy for each sensitive reviewer once
-   *   the case was sent privately (the group failed its membership check);
+   *   the case was sent privately (the group failed its membership check),
+   *   except reviewers found outside the group (`outside`);
    * - otherwise one private copy per reviewer of the route.
    */
-  private desiredCopies(record: CaseRecord, existing: readonly CardCopy[]): Omit<NewCardCopy, 'id'>[] {
+  private desiredCopies(
+    record: CaseRecord,
+    existing: readonly CardCopy[],
+    outside: ReadonlySet<number> = new Set(),
+  ): Omit<NewCardCopy, 'id'>[] {
     const dms = () =>
       dmRecipients(this.routing, record.routeKey).map((chatId): Omit<NewCardCopy, 'id'> => ({ kind: 'DM_CARD', chatId, threadId: null }));
     if (record.routeKey === TEAM_ROUTE) {
@@ -245,9 +262,16 @@ export class Delivery {
     const group = record.routeKey === SENSITIVE_ROUTE ? this.routing.sensitive : undefined;
     if (group) {
       const sentPrivately = existing.some((c) => c.kind === 'DM_CARD');
-      return [{ kind: 'SENSITIVE_CARD', chatId: group.chatId, threadId: group.topicId }, ...(sentPrivately ? dms() : [])];
+      const privateCopies = sentPrivately ? dms().filter((c) => !outside.has(c.chatId)) : [];
+      return [{ kind: 'SENSITIVE_CARD', chatId: group.chatId, threadId: group.topicId }, ...privateCopies];
     }
     return dms();
+  }
+
+  /** Reviewers outside the confidential group, checked only for a confidential case with private copies. */
+  private outsideFor(record: CaseRecord, copies: readonly CardCopy[]): Promise<ReadonlySet<number>> {
+    if (record.routeKey !== SENSITIVE_ROUTE || !copies.some((c) => c.kind === 'DM_CARD')) return Promise.resolve(new Set());
+    return this.reviewersOutsideGroup();
   }
 
   private static copyKey(copy: { kind: CardKind; chatId: number; threadId: number | null }): string {
@@ -261,7 +285,8 @@ export class Delivery {
    */
   private async reconcile(record: CaseRecord): Promise<CardCopy[]> {
     const existing = await this.cases.store.listCards(record.id);
-    const desired = this.desiredCopies(record, existing);
+    const outside = await this.outsideFor(record, existing);
+    const desired = this.desiredCopies(record, existing, outside);
     const wanted = new Set(desired.map((c) => Delivery.copyKey(c)));
     const have = new Set(existing.map((c) => Delivery.copyKey(c)));
     for (const copy of existing) {
@@ -384,8 +409,11 @@ export class Delivery {
   ): Promise<{ cards: number; notices: number; failed: boolean }> {
     const result = { cards: 0, notices: 0, failed: false };
     const copies = await this.guardGroupCopy(record, given);
+    const outside = await this.outsideFor(record, copies);
     for (const original of copies) {
       let copy = original;
+      // A reviewer who left the confidential group gets nothing more about the case.
+      if (copy.kind === 'DM_CARD' && outside.has(copy.chatId)) continue;
       if (await this.isNapping(copy.chatId)) {
         // /takeanap holds this chat's copy and its notices where they are;
         // copies in other chats go on.
@@ -445,7 +473,7 @@ export class Delivery {
     }
     if (await this.groupAllowed()) return copies;
     const have = new Set(all.filter((c) => c.kind === 'DM_CARD').map((c) => c.chatId));
-    const absent = this.guard?.absentReviewers() ?? new Set<number>();
+    const absent = await this.reviewersOutsideGroup();
     const missing = dmRecipients(this.routing, SENSITIVE_ROUTE)
       .filter((chatId) => !have.has(chatId) && !absent.has(chatId))
       .map((chatId): NewCardCopy => ({ id: newId(), kind: 'DM_CARD', chatId, threadId: null }));

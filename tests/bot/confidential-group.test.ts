@@ -488,7 +488,8 @@ describe('the membership guard of the confidential group', () => {
 
     fixGroup();
     passGuardCache();
-    h.tg.failNext('getChatMemberCount', 400, 'Bad Request: chat not found');
+    // A lasting outage: a failed check is never reused, so each use asks again.
+    for (let i = 0; i < 20; i += 1) h.tg.failNext('getChatMemberCount', 400, 'Bad Request: chat not found');
     const refused = await submitCase(h, nora, person('The check errors.'));
     expect(postsTo(CHATS.confidential).filter((c) => !c.failed && JSON.stringify(c.payload).includes(refused.reference))).toEqual([]);
     // A refused check names nobody as absent, so every reviewer gets the case.
@@ -500,6 +501,33 @@ describe('the membership guard of the confidential group', () => {
     }
     expect(h.logs.join('')).toContain('sensitive_group_guard_failed');
     expect(missing.caseId).not.toBe(refused.caseId);
+  });
+
+  it('sends nothing more to a reviewer who left the group, by any path', async () => {
+    // A stranger breaks the group while every reviewer is in it; the deputy's private card fails to send.
+    addStranger();
+    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', deputy.id, 'Before the deputy left.');
+    const before = await submitCase(h, nora, person('Before the deputy left.'));
+    expect(cardsTo(h, deputy.id)).toEqual([]);
+
+    // The deputy leaves at once, inside the minute of the last check.
+    setConfidentialMembers(h.tg, [secGen.id, chair.id], 2);
+    const after = await submitCase(h, nora, person('After the deputy left.'));
+    await h.app.runBatch();
+    passGuardCache();
+    await h.app.runBatch();
+    await act(h, secGen, 'note', before.caseId, 'A note on the earlier case.');
+
+    // Neither case, nor anything about them, reached the deputy; the others have both.
+    for (const ref of [before.reference, after.reference]) expect(callsMentioning(deputy.id, ref).filter((c) => !c.failed)).toEqual([]);
+    for (const r of [secGen, chair]) {
+      expect(cardsTo(h, r.id).map((m) => plainText(String(m.payload.text)).split(' | ')[0])).toEqual([before.reference, after.reference]);
+    }
+    // /case in the deputy's private chat opens neither.
+    for (const ref of [before.reference, after.reference]) {
+      await h.send(privateText(deputy, `/case ${ref}`));
+      expect(h.tg.lastTextTo(deputy.id)).toBe(copy.caseNotHere);
+    }
   });
 
   it('reuses a check for at most 60 seconds', async () => {

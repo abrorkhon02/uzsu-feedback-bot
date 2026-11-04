@@ -25,7 +25,7 @@ export type GuardApi = Pick<Api, 'getChatMemberCount' | 'getChatMember' | 'sendM
  * Since the bot is itself a member, an equal count with every reviewer
  * present leaves room for nobody else.
  *
- * A result (pass or fail) is reused for at most GUARD_CACHE_MS. A failed or
+ * A pass is reused for at most GUARD_CACHE_MS; a failure never. A failed or
  * erroring check starts a failure episode: each sensitive reviewer is
  * warned once by private message, and the episode ends with the next check
  * that passes. A failure is logged as `sensitive_group_guard_failed` with
@@ -65,7 +65,9 @@ export class SensitiveGroupGuard {
   allows(): Promise<boolean> {
     if (!this.routing.sensitive) return Promise.resolve(false);
     const now = this.clock().getTime();
-    if (this.cached && now - this.cached.at < GUARD_CACHE_MS && now >= this.cached.at) {
+    // Only a pass is reused: a failing group is checked again at each use,
+    // so a reviewer who leaves meanwhile is found at once.
+    if (this.cached?.ok && now - this.cached.at < GUARD_CACHE_MS && now >= this.cached.at) {
       return Promise.resolve(this.cached.ok);
     }
     // Concurrent callers share one check.

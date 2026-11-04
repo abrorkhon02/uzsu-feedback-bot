@@ -358,14 +358,19 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
    * in a private chat, only a confidential or global case, in the sender's
    * own chat.
    */
-  function isAuthorized(ctx: BotContext, record: CaseRecord): boolean {
+  async function isAuthorized(ctx: BotContext, record: CaseRecord): Promise<boolean> {
     const chat = ctx.chat;
     const from = ctx.from;
     if (!chat || !from) return false;
     if (!allowedActors(routing, record.routeKey).includes(from.id)) return false;
     const group = workGroupOf(routing, chat.id);
     if (group) return group.routeKey === record.routeKey && ctx.msg?.message_thread_id === group.topicId;
-    return record.routeKey !== TEAM_ROUTE && chat.type === 'private' && chat.id === from.id;
+    return record.routeKey !== TEAM_ROUTE && chat.type === 'private' && chat.id === from.id && !(await leftGroup(from.id, record));
+  }
+
+  /** A sensitive reviewer who left the confidential group may not open or act on a confidential case privately. */
+  async function leftGroup(userId: number, record: CaseRecord): Promise<boolean> {
+    return record.routeKey === SENSITIVE_ROUTE && (await delivery.reviewersOutsideGroup()).has(userId);
   }
 
   /**
@@ -375,14 +380,14 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
    * other prompt in the reviewer's own private chat, while still allowed to
    * act.
    */
-  function mayAnswer(ctx: BotContext, record: CaseRecord, prompt: TextPrompt): boolean {
+  async function mayAnswer(ctx: BotContext, record: CaseRecord, prompt: TextPrompt): Promise<boolean> {
     const chat = ctx.chat;
     const from = ctx.from;
     if (!chat || !from) return false;
     if (!allowedActors(routing, record.routeKey).includes(from.id)) return false;
     const group = workGroupOf(routing, chat.id);
     if (group) return group.routeKey === record.routeKey && isActorInTopic(ctx, group) && from.id === prompt.actorId;
-    return record.routeKey !== TEAM_ROUTE && chat.type === 'private' && chat.id === from.id;
+    return record.routeKey !== TEAM_ROUTE && chat.type === 'private' && chat.id === from.id && !(await leftGroup(from.id, record));
   }
 
   /**
@@ -426,7 +431,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const action = ctx.match[1] as ReviewerAction;
     const caseId = ctx.match[2]!;
     const record = await cases.findById(caseId);
-    if (!visible(record) || !isAuthorized(ctx, record)) {
+    if (!visible(record) || !(await isAuthorized(ctx, record))) {
       await ctx.answerCallbackQuery({ text: reviewer.notAuthorized });
       return;
     }
@@ -562,7 +567,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const record = await cases.findByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
       if (await showGroupCard(ctx, record, team.caseLiveLink, team.caseNotLive())) return;
-    } else if (visible(record) && isAuthorized(ctx, record)) {
+    } else if (visible(record) && (await isAuthorized(ctx, record))) {
       if (await delivery.repostCard(record.id, { chatId, threadId: null })) return;
       // No private copy of their own: a case in the confidential group is shown read-only.
       if (
@@ -772,7 +777,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         if (owner) await managerHint(ctx, reviewer.caseMissing);
         return;
       }
-      if (!mayAnswer(ctx, record, prompt)) {
+      if (!(await mayAnswer(ctx, record, prompt))) {
         await quietDelete(ctx.chat.id, ctx.message.message_id);
         return;
       }
@@ -819,7 +824,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       const copy = await cases.store.findCardByMessage(ctx.chat.id, replyTo.message_id);
       if (!copy) return next(); // Not a reviewer message, for example a member's reply.
       const record = await cases.findById(copy.caseId);
-      if (visible(record) && isAuthorized(ctx, record)) await hint(ctx, reviewer.useButtons);
+      if (visible(record) && (await isAuthorized(ctx, record))) await hint(ctx, reviewer.useButtons);
       return;
     }
     const record = await cases.findById(prompt.caseId);
@@ -829,7 +834,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       await hint(ctx, reviewer.caseMissing);
       return;
     }
-    if (!mayAnswer(ctx, record, prompt)) {
+    if (!(await mayAnswer(ctx, record, prompt))) {
       await hint(ctx, reviewer.notAuthorized);
       return;
     }
