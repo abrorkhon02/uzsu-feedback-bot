@@ -117,6 +117,15 @@ describe('routing with a confidential group', () => {
     }
   });
 
+  it('names the route "Confidential team" on the member screens, and the people on the card only', async () => {
+    const p = await submitCase(h, nora, person('A volunteer was treated unfairly.'));
+    const shown = h.tg.allCalls.filter((call) => call.payload.chat_id === nora.id).map((call) => plainText(typeof call.payload.text === 'string' ? call.payload.text : ''));
+    expect(shown.filter((t) => t.includes('To: Confidential team'))).not.toEqual([]);
+    expect(shown.filter((t) => t.includes('Leadership Team +'))).toEqual([]);
+    await h.send(privateText(nora, `/status ${p.key}`));
+    expect(plainText(h.tg.lastShownTo(nora.id))).toContain('To: Confidential team');
+  });
+
   it('keeps ideas and feedback in the team topic only', async () => {
     const i = await submitCase(h, nora, idea('Longer registration.'));
     const f = await submitCase(h, nora, { type: 'FEEDBACK', department: 'INFOCOM', sentiment: 'NEGATIVE', anonymous: false, body: 'Late posts.' });
@@ -470,16 +479,22 @@ describe('the membership guard of the confidential group', () => {
     setConfidentialMembers(h.tg, [secGen.id, chair.id], 1);
     const missing = await submitCase(h, nora, person('A reviewer is missing.'));
     expect(postsTo(CHATS.confidential)).toEqual([]);
-    for (const r of SENSITIVE) expect(cardsTo(h, r.id)).toHaveLength(1);
+    // The reviewer who left gets no case; the two still in the group get it privately.
+    expect(cardsTo(h, deputy.id)).toEqual([]);
+    expect(callsMentioning(deputy.id, missing.reference)).toEqual([]);
+    for (const r of [secGen, chair]) expect(cardsTo(h, r.id)).toHaveLength(1);
     expect(h.logs.join('')).toContain('"members":4,"expected":4,"missingReviewers":1');
+    expect(h.logs.join('')).not.toContain(String(deputy.id));
 
     fixGroup();
     passGuardCache();
     h.tg.failNext('getChatMemberCount', 400, 'Bad Request: chat not found');
     const refused = await submitCase(h, nora, person('The check errors.'));
     expect(postsTo(CHATS.confidential).filter((c) => !c.failed && JSON.stringify(c.payload).includes(refused.reference))).toEqual([]);
+    // A refused check names nobody as absent, so every reviewer gets the case.
     for (const r of SENSITIVE) {
-      expect(cardsTo(h, r.id).map((m) => plainText(String(m.payload.text)).split(' | ')[0])).toEqual([missing.reference, refused.reference]);
+      const expected = r.id === deputy.id ? [refused.reference] : [missing.reference, refused.reference];
+      expect(cardsTo(h, r.id).map((m) => plainText(String(m.payload.text)).split(' | ')[0])).toEqual(expected);
       // Still the same episode: one warning.
       expect(h.tg.textsTo(r.id).filter((t) => t === WARNING)).toHaveLength(1);
     }

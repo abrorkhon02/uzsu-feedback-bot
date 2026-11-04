@@ -116,6 +116,8 @@ export const seenBy = (group: boolean) => ({
 
 export const routeLabel = {
   sensitive: 'UzSU Germany’s Leadership Team + UzSU Global Chairperson',
+  /** The sensitive route as members see it; the "Seen by" line names the people. */
+  sensitiveMember: 'Confidential team',
   global: 'UzSU Global Chairperson',
 };
 

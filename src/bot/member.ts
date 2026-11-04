@@ -11,6 +11,7 @@ import {
   memberDepartment,
   memberTypeLabel,
   menu,
+  routeLabel,
   seenBy,
   statusText,
   toast,
@@ -215,6 +216,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
 
   /** Where a case goes, in the names members see. */
   function memberRoute(target: { routeKey: string; department: string | null; region: string | null }): string {
+    if (target.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitiveMember;
     if (target.routeKey !== TEAM_ROUTE || !target.department) return delivery.routeDescription(target);
     const dept = findDepartment(routing, target.department);
     const name = memberDepartment(target.department, dept?.label ?? target.department).name;

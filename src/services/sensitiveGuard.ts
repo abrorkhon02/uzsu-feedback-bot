@@ -37,6 +37,8 @@ export class SensitiveGroupGuard {
   private running: Promise<boolean> | null = null;
   /** Inside a failure episode: the reviewers were warned already. */
   private failing = false;
+  /** Reviewers the last check found outside the group. */
+  private absent: ReadonlySet<number> = new Set();
 
   constructor(
     private readonly api: GuardApi,
@@ -48,6 +50,15 @@ export class SensitiveGroupGuard {
   /** The confidential group's chat id, or null when none is configured. */
   get chatId(): number | null {
     return this.routing.sensitive?.chatId ?? null;
+  }
+
+  /**
+   * Reviewers the last completed check found outside the group. They get
+   * no confidential case by private message: leaving the group is how a
+   * reviewer stops seeing cases. Empty after a check Telegram refused.
+   */
+  absentReviewers(): ReadonlySet<number> {
+    return this.absent;
   }
 
   /** Whether the bot may post or edit in the confidential group now. Never throws. */
@@ -66,9 +77,11 @@ export class SensitiveGroupGuard {
 
   private async check(): Promise<boolean> {
     let ok = false;
+    let absent: ReadonlySet<number> = new Set();
     try {
       const result = await checkGroupMembers(this.api, this.routing.sensitive!.chatId, this.routing.sensitiveReviewers);
       ok = result.ok;
+      absent = new Set(result.absentReviewers);
       if (!ok) {
         const { members, expected, missingReviewers } = result;
         this.logger.warn({ event: 'sensitive_group_guard_failed', members, expected, missingReviewers }, 'sensitive_group_guard_failed');
@@ -78,6 +91,7 @@ export class SensitiveGroupGuard {
       logError(this.logger, error, 'sensitive_group_guard_failed');
     }
     this.cached = { ok, at: this.clock().getTime() };
+    this.absent = absent;
     if (ok) {
       if (this.failing) this.logger.info({ event: 'sensitive_group_guard_recovered' }, 'sensitive_group_guard_recovered');
       this.failing = false;

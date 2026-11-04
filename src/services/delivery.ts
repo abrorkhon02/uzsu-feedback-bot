@@ -126,9 +126,9 @@ const FAILURE_EVENT: Record<CardKind, { card: string; notice: string }> = {
  *
  * Nothing about a confidential case is sent to or edited in the
  * confidential group unless the group passes its membership check (the
- * guard). While it fails, the case goes to each sensitive reviewer by
- * private message instead, and the group copy keeps what it owes until the
- * group passes again.
+ * guard). While it fails, the case goes by private message to each
+ * sensitive reviewer the check found in the group, and the group copy keeps
+ * what it owes until the group passes again.
  */
 export class Delivery {
   private readonly lock = new KeyedLock();
@@ -422,7 +422,8 @@ export class Delivery {
    * confidential case is sent or edited there. When the case's group copy
    * owes something (its card, a notice or an edit) and the group fails the
    * check, the case is sent to each sensitive reviewer by private message:
-   * a pending private copy is added for every reviewer without one, and the
+   * a pending private copy is added for every reviewer without one, except
+   * reviewers the check found outside the group, and the
    * group copy keeps what it owes until the group passes again. Returns
    * `copies` with the case's private copies added when that happened. With
    * `force` the check runs even when the group copy owes nothing (/case in
@@ -444,8 +445,9 @@ export class Delivery {
     }
     if (await this.groupAllowed()) return copies;
     const have = new Set(all.filter((c) => c.kind === 'DM_CARD').map((c) => c.chatId));
+    const absent = this.guard?.absentReviewers() ?? new Set<number>();
     const missing = dmRecipients(this.routing, SENSITIVE_ROUTE)
-      .filter((chatId) => !have.has(chatId))
+      .filter((chatId) => !have.has(chatId) && !absent.has(chatId))
       .map((chatId): NewCardCopy => ({ id: newId(), kind: 'DM_CARD', chatId, threadId: null }));
     if (missing.length > 0) {
       await this.cases.store.addCards(record.id, missing);

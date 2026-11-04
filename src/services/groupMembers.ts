@@ -11,15 +11,17 @@ export interface MemberReads {
   getChatMember(chatId: number, userId: number): Promise<{ status: string }>;
 }
 
-/** What a membership check found: counts only, never ids. */
+/** What a membership check found. Only the counts may be logged. */
 export interface MembershipResult {
   ok: boolean;
   /** Members Telegram counts in the group, the bot included. */
   members: number;
   /** The reviewers plus the bot. */
   expected: number;
-  /** Reviewers not found as member, administrator or creator (not checked when the count differs). */
+  /** Reviewers not found as member, administrator or creator. */
   missingReviewers: number;
+  /** The ids of those reviewers, for the guard's private fallback; never logged. */
+  absentReviewers: readonly number[];
 }
 
 /**
@@ -31,11 +33,11 @@ export interface MembershipResult {
 export async function checkGroupMembers(api: MemberReads, chatId: number, reviewers: readonly number[]): Promise<MembershipResult> {
   const expected = reviewers.length + 1;
   const members = await api.getChatMemberCount(chatId);
-  if (members !== expected) return { ok: false, members, expected, missingReviewers: 0 };
-  let missingReviewers = 0;
+  const absentReviewers: number[] = [];
   for (const id of reviewers) {
     const member = await api.getChatMember(chatId, id);
-    if (!PRESENT.has(member.status)) missingReviewers += 1;
+    if (!PRESENT.has(member.status)) absentReviewers.push(id);
   }
-  return { ok: missingReviewers === 0, members, expected, missingReviewers };
+  const missingReviewers = absentReviewers.length;
+  return { ok: members === expected && missingReviewers === 0, members, expected, missingReviewers, absentReviewers };
 }
