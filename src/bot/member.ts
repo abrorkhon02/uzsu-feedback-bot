@@ -1,508 +1,56 @@
-import { randomBytes } from 'node:crypto';
-import { Composer, InlineKeyboard, Keyboard, session } from 'grammy';
+import { Composer, InlineKeyboard, session } from 'grammy';
 import { findDepartment, GLOBAL_ROUTE, SENSITIVE_ROUTE, TEAM_ROUTE } from '../config';
-import {
-  buttons,
-  caseKindLabel,
-  field,
-  labels,
-  MAX_MEMBER_TEXT,
-  member,
-  memberDepartment,
-  memberTypeLabel,
-  menu,
-  seenBy,
-  statusText,
-  toast,
-} from '../copy';
-import { berlinDate, readableDate, shortDate } from '../domain/dates';
-import { normalizeAccessKey, normalizeReference } from '../domain/keys';
-import { isOpen } from '../domain/status';
-import type { CaseEventRecord, CaseRecord, CaseType, SubmitterIdentity } from '../domain/domain.types';
+import { normalizeAccessKey, normalizeReference, UUID_SOURCE } from '../domain/keys';
+import type { CaseType } from '../domain/domain.types';
 import { logError } from '../logger';
-import { DAILY_ADDITION_LIMIT, type CaseService } from '../services/caseService';
-import { bold, escapeHtml as esc, packBlocks, withRetry } from '../text';
-import { initialSession, scrubSession, STATUS_CONTEXT_TTL_MS } from './context';
-import type { BuilderStep, MemberDeps, Screen, ShowStepOptions } from './member.types';
-import type { BotContext, Draft, SessionData, Step } from './context.types';
-
-const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
-
-const MY_CASES_PAGE = 10;
+import { DAILY_ADDITION_LIMIT, MAX_MEMBER_TEXT } from '../domain/limits';
+import { initialSession } from './context';
+import { backTo, bound, isBuilderStep, isTeamType, menuKeyboard, newDraftToken } from './memberScreens';
+import { isNotModified } from '../services/telegramErrors';
+import { memberActions } from './memberActions';
+import type { MemberDeps } from './member.types';
+import type { BotContext, SessionData } from './context.types';
+import { buttons, menu } from '../copy/common';
+import { member, toast } from '../copy/member';
 
 /** Never anything secret: a page number or a case id. */
 const MY_PAGE = /^m:mine:p:(\d{1,4})$/;
-const MY_CASE = /^m:mine:c:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const MY_CASE = new RegExp(`^m:mine:c:(${UUID_SOURCE})$`);
 
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
 
-const BUILDER_STEPS: readonly Step[] = [
-  'choose_type',
-  'choose_department',
-  'choose_region',
-  'choose_route',
-  'choose_identity',
-  'confirm_anonymous',
-  'choose_sentiment',
-  'enter_body',
-  'enter_solution',
-  'preview',
-];
-
-function isBuilderStep(step: Step): step is BuilderStep {
-  return BUILDER_STEPS.includes(step);
-}
-
-function menuKeyboard(): Keyboard {
-  return new Keyboard()
-    .text(menu.newCase)
-    .text(menu.checkCase)
-    .row()
-    .text(menu.myCases)
-    .text(menu.privacy)
-    .resized()
-    .persistent();
-}
-
-function bodyPrompt(type: CaseType): string {
-  switch (type) {
-    case 'IDEA':
-      return member.promptProblem;
-    case 'FEEDBACK':
-      return member.promptFeedback;
-    case 'PERSON':
-      return member.promptPerson;
-    case 'COMPLIANCE':
-      return member.promptCompliance;
-  }
-}
-
-function namedIdentity(ctx: BotContext): SubmitterIdentity | null {
-  const from = ctx.from;
-  const chatId = ctx.chat?.id;
-  if (!from || chatId === undefined) return null;
-  const displayName = [from.first_name, from.last_name].filter(Boolean).join(' ').slice(0, 256);
-  return { telegramUserId: from.id, chatId, username: from.username ?? null, displayName };
-}
-
-function isDraftComplete(draft: Draft): draft is Draft & Required<Pick<Draft, 'type' | 'routeKey' | 'anonymous' | 'body'>> {
-  if (!draft.type || !draft.routeKey || draft.anonymous === undefined || !draft.body) return false;
-  if (draft.type === 'IDEA' && !draft.solution) return false;
-  if (draft.type === 'FEEDBACK' && !draft.sentiment) return false;
-  return true;
-}
-
-function isTeamType(type: CaseType | undefined): boolean {
-  return type === undefined || type === 'IDEA' || type === 'FEEDBACK';
-}
-
-function flowSteps(draft: Draft): BuilderStep[] {
-  const type = draft.type;
-  return [
-    'choose_type',
-    isTeamType(type) ? 'choose_department' : 'choose_route',
-    'choose_identity',
-    ...(type === 'FEEDBACK' ? (['choose_sentiment'] as const) : []),
-    'enter_body',
-    ...(type === undefined || type === 'IDEA' ? (['enter_solution'] as const) : []),
-    'preview',
-  ];
-}
-
-function stepLine(step: BuilderStep, draft: Draft): string {
-  const flow = flowSteps(draft);
-  const numbered = step === 'choose_region' ? 'choose_department' : step === 'confirm_anonymous' ? 'choose_identity' : step;
-  return member.step(flow.indexOf(numbered) + 1, flow.length);
-}
-
-/** Builder buttons carry their flow's token, so a button from an earlier flow never acts on a later one. */
-function newDraftToken(): string {
-  return randomBytes(4).toString('hex');
-}
-
-const bound = (data: string, token: string | null) => `${data}#${token ?? ''}`;
-
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
-  const { routing, cases, delivery, rateLimiter, logger, sessions, now, sleep } = deps;
+  const { routing, cases, store, delivery, rateLimiter, logger, sessions } = deps;
   const composer = new Composer<BotContext>();
   const priv = composer.chatType('private');
 
   // Drafts and the /status context live only in process memory.
   priv.use(session<SessionData, BotContext>({ initial: initialSession, storage: sessions }));
 
-  const currentYear = () => Number(berlinDate(new Date(now())).slice(0, 4));
-
-  function backTo(step: BuilderStep, draft: Draft): BuilderStep | null {
-    switch (step) {
-      case 'choose_type':
-        return null;
-      case 'choose_department':
-      case 'choose_route':
-        return 'choose_type';
-      case 'choose_region':
-        return 'choose_department';
-      case 'choose_identity':
-        if (draft.routeKey !== TEAM_ROUTE) return 'choose_route';
-        return draft.department && findDepartment(routing, draft.department)?.regions ? 'choose_region' : 'choose_department';
-      case 'confirm_anonymous':
-      case 'choose_sentiment':
-        return 'choose_identity';
-      case 'enter_body':
-        return draft.type === 'FEEDBACK' ? 'choose_sentiment' : 'choose_identity';
-      case 'enter_solution':
-        return 'enter_body';
-      case 'preview':
-        return draft.type === 'IDEA' ? 'enter_solution' : 'enter_body';
-    }
-  }
-
-  function navRow(keyboard: InlineKeyboard, step: BuilderStep, draft: Draft, token: string | null): InlineKeyboard {
-    if ((keyboard.inline_keyboard.at(-1)?.length ?? 0) > 0) keyboard.row();
-    if (backTo(step, draft)) keyboard.text(buttons.back, bound('m:back', token));
-    return keyboard.text(buttons.cancel, bound('m:cancel', token));
-  }
-
-  function memberRoute(target: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
-    if (target.routeKey !== TEAM_ROUTE || !target.department) return delivery.routeDescription(target);
-    const dept = findDepartment(routing, target.department);
-    const name = memberDepartment(target.department, dept?.label ?? target.department).name;
-    return target.region ? `${name}, ${target.region}` : name;
-  }
-
-  function previewText(draft: Draft): string {
-    const d = draft as Draft & Required<Pick<Draft, 'type' | 'routeKey' | 'anonymous' | 'body'>>;
-    const lines = [member.previewTitle, ''];
-    lines.push(field(labels.type, esc(caseKindLabel(d.type, d.sentiment, memberTypeLabel))));
-    lines.push(field(labels.to, esc(memberRoute({ routeKey: d.routeKey, department: d.department ?? null, region: d.region ?? null }))));
-    lines.push(field(labels.sentAs, d.anonymous ? labels.anonymous : labels.withYourName));
-    const who = d.routeKey === SENSITIVE_ROUTE ? seenBy.sensitive : d.routeKey === GLOBAL_ROUTE ? seenBy.global : seenBy.team;
-    lines.push(field(labels.seenBy, who));
-    lines.push('', esc(d.body));
-    if (d.solution) lines.push('', bold(`${labels.proposedSolution}:`), esc(d.solution));
-    return lines.join('\n');
-  }
-
-  function screen(
-    step: BuilderStep,
-    draft: Draft,
-    token: string | null,
-    intro = false,
-  ): Screen {
-    const head = `${intro ? `${member.intro}\n\n` : ''}${stepLine(step, draft)}\n`;
-    const keyboard = new InlineKeyboard();
-    const cb = (data: string) => bound(data, token);
-    const nav = () => navRow(keyboard, step, draft, token);
-    switch (step) {
-      case 'choose_type':
-        keyboard
-          .text(buttons.typeIdea, cb('m:type:IDEA'))
-          .row()
-          .text(buttons.typeFeedback, cb('m:type:FEEDBACK'))
-          .row()
-          .text(buttons.typePerson, cb('m:type:PERSON'))
-          .row()
-          .text(buttons.typeCompliance, cb('m:type:COMPLIANCE'));
-        return { text: `${head}${member.chooseType}`, keyboard };
-      case 'choose_department': {
-        const lines = routing.departments.map((dept) => {
-          const shown = memberDepartment(dept.key, dept.label);
-          keyboard.text(shown.button, cb(`m:dept:${dept.key}`)).row();
-          return shown.line;
-        });
-        return {
-          text: `${head}${member.chooseDepartment}\n\n${lines.join('\n\n')}\n\n<i>${member.teamHint}</i>`,
-          keyboard: nav(),
-        };
-      }
-      case 'choose_region': {
-        const regions = (draft.department && findDepartment(routing, draft.department)?.regions) || [];
-        regions.forEach((region, index) => keyboard.text(region, cb(`m:region:${index}`)).row());
-        return { text: `${head}${member.chooseRegion}`, keyboard: nav() };
-      }
-      case 'choose_route':
-        keyboard.text(buttons.routeSensitive, cb('m:route:sensitive')).row().text(buttons.routeGlobal, cb('m:route:global'));
-        return { text: `${head}${member.chooseRoute}`, keyboard: nav() };
-      case 'choose_identity':
-        keyboard.text(buttons.named, cb('m:id:named')).text(buttons.anonymous, cb('m:id:anon'));
-        return { text: `${head}${member.chooseIdentity}`, keyboard: nav() };
-      case 'confirm_anonymous':
-        keyboard.text(buttons.understood, cb('m:anonok')).row().text(buttons.named, cb('m:id:named'));
-        return { text: `${head}${member.anonymityNotice}`, keyboard: nav() };
-      case 'choose_sentiment':
-        keyboard.text(buttons.positive, cb('m:sent:POSITIVE')).text(buttons.negative, cb('m:sent:NEGATIVE'));
-        return { text: `${head}${member.chooseSentiment}`, keyboard: nav() };
-      case 'enter_body':
-        return { text: `${head}${bodyPrompt(draft.type ?? 'IDEA')}\n\n${member.lengthHint}`, keyboard: nav() };
-      case 'enter_solution':
-        return { text: `${head}${member.promptSolution}\n\n${member.lengthHint}`, keyboard: nav() };
-      case 'preview':
-        keyboard.text(buttons.send, cb('m:send'));
-        return { text: `${head}${previewText(draft)}`, keyboard: nav() };
-    }
-  }
-
-  async function stripButtons(ctx: BotContext, messageId: number | null | undefined): Promise<void> {
-    if (!messageId || !ctx.chat) return;
-    try {
-      await ctx.api.editMessageReplyMarkup(ctx.chat.id, messageId);
-    } catch {
-      // Already without buttons, or too old to edit.
-    }
-  }
-
-  async function reset(ctx: BotContext): Promise<void> {
-    const builderId = ctx.session.builderId;
-    const viewId = ctx.session.status?.messageId;
-    ctx.session.step = 'idle';
-    ctx.session.draft = {};
-    ctx.session.status = null;
-    ctx.session.builderId = null;
-    ctx.session.draftToken = null;
-    await stripButtons(ctx, builderId);
-    await stripButtons(ctx, viewId);
-  }
-
-  function onBuilder(ctx: BotContext): boolean {
-    const id = ctx.callbackQuery?.message?.message_id;
-    return id !== undefined && id === ctx.session.builderId;
-  }
-
-  async function showStep(ctx: BotContext, step: BuilderStep, options: ShowStepOptions): Promise<void> {
-    ctx.session.step = step;
-    const { text, keyboard } = screen(step, ctx.session.draft, ctx.session.draftToken, options.intro);
-    if (options.edit && ctx.callbackQuery?.message) {
-      try {
-        await ctx.editMessageText(text, { reply_markup: keyboard });
-        ctx.session.builderId = ctx.callbackQuery.message.message_id;
-        return;
-      } catch (error) {
-        if (error instanceof Error && /not modified/i.test(error.message)) return;
-      }
-    }
-    const old = ctx.session.builderId;
-    ctx.session.builderId = null;
-    await stripButtons(ctx, old);
-    const sent = await ctx.reply(text, { reply_markup: keyboard });
-    ctx.session.builderId = sent.message_id;
-  }
-
-  async function sendMenu(ctx: BotContext, text: string): Promise<void> {
-    await ctx.reply(text, { reply_markup: menuKeyboard() });
-  }
-
-  async function startNewCase(ctx: BotContext, intro = false): Promise<void> {
-    await reset(ctx);
-    if (!ctx.from || rateLimiter.remaining(ctx.from.id) === 0) {
-      await sendMenu(ctx, member.rateLimited);
-      return;
-    }
-    ctx.session.draft = {};
-    ctx.session.draftToken = newDraftToken();
-    await showStep(ctx, 'choose_type', { edit: false, intro });
-  }
-
-  async function submit(ctx: BotContext): Promise<void> {
-    const draft = ctx.session.draft;
-    if (!isDraftComplete(draft) || !ctx.from) {
-      await reset(ctx);
-      await sendMenu(ctx, member.menuPrompt);
-      return;
-    }
-    const builderId = ctx.session.builderId;
-    ctx.session.builderId = null;
-    await stripButtons(ctx, builderId);
-    const memberId = ctx.from.id;
-    if (!rateLimiter.tryConsume(memberId)) {
-      await reset(ctx);
-      await sendMenu(ctx, member.rateLimited);
-      return;
-    }
-    // The identity is read only for a named case. For an anonymous case
-    // nothing from the update reaches the case service.
-    const submitter = draft.anonymous ? null : namedIdentity(ctx);
-    if (!draft.anonymous && !submitter) {
-      rateLimiter.refund(memberId);
-      await reset(ctx);
-      await sendMenu(ctx, member.sendFailed);
-      return;
-    }
-    const input = {
-      type: draft.type,
-      department: draft.department ?? null,
-      region: draft.region ?? null,
-      sentiment: draft.type === 'FEEDBACK' ? (draft.sentiment ?? null) : null,
-      body: draft.body,
-      solution: draft.type === 'IDEA' ? (draft.solution ?? null) : null,
-      routeKey: draft.routeKey,
-    };
-    await reset(ctx);
-    let created: Awaited<ReturnType<CaseService['createCase']>>;
-    try {
-      created = await cases.createCase(input, submitter);
-    } catch (error) {
-      rateLimiter.refund(memberId);
-      logError(logger, error, 'case_create_failed');
-      await sendMenu(ctx, member.sendFailed);
-      return;
-    }
-    const { record, accessKey } = created;
-    const confirmation = record.anonymous
-      ? member.sentAnonymous(record.reference, accessKey)
-      : member.sentNamed(record.reference, accessKey);
-    // The key exists only in this message, so a failed send is retried. A message holds either inline
-    // buttons or a reply keyboard, so the menu under the chat follows in a second, silent message.
-    const copyKey = new InlineKeyboard().copyText(buttons.copyKey, accessKey);
-    try {
-      await withRetry(() => ctx.reply(confirmation, { reply_markup: copyKey }), {
-        delaysMs: CONFIRMATION_RETRY_DELAYS_MS,
-        sleep,
-        onFailure: (error) => logError(logger, error, 'confirmation_send_failed'),
-      });
-    } catch {
-      // Logged above by name and code; the case stays valid.
-    }
-    try {
-      await ctx.reply(member.menuAfterSent, { reply_markup: menuKeyboard(), disable_notification: true });
-    } catch (error) {
-      logError(logger, error, 'menu_send_failed');
-    }
-    await delivery.deliverCase(record);
-  }
-
-  function eventLine(event: CaseEventRecord, year: number): string | null {
-    const date = shortDate(event.occurredOn, year);
-    const h = member.history;
-    switch (event.kind) {
-      case 'STATUS_CHANGE':
-        return event.toStatus ? h.statusChanged(date, event.toStatus, event.text) : null;
-      case 'PUBLIC_REPLY':
-        return null;
-      case 'SUBMITTER_ADDITION':
-        return h.addition(date, event.text ?? '');
-      case 'WITHDRAWN':
-        return h.withdrawn(date);
-      case 'INTERNAL_NOTE':
-        return null; // Never shown to the submitter.
-    }
-  }
-
-  async function renderStatus(record: CaseRecord): Promise<string[]> {
-    const events = await cases.listEvents(record.id);
-    const year = currentYear();
-    const blocks = [
-      [
-        member.statusHeader(record.reference),
-        '',
-        field(labels.type, esc(caseKindLabel(record.type, record.sentiment, memberTypeLabel))),
-        field(labels.to, esc(memberRoute(record))),
-        field(labels.sent, `${readableDate(record.submittedOn)}${record.anonymous ? ` ${labels.anonymousSuffix}` : ''}`),
-        field(labels.status, bold(statusText(record.status))),
-      ].join('\n'),
-      `\n${esc(record.body)}`,
-    ];
-    if (record.solution) blocks.push(`\n${bold(`${labels.proposedSolution}:`)}\n${esc(record.solution)}`);
-    const history = events.map((e) => eventLine(e, year)).filter((l): l is string => l !== null);
-    if (history.length > 0) blocks.push(`\n${bold(`${labels.history}:`)}`, ...history);
-    const replies = events.filter((e) => e.kind === 'PUBLIC_REPLY' && e.text);
-    if (replies.length > 0) {
-      blocks.push(`\n${member.repliesTitle}`, ...replies.map((e) => member.replyEntry(shortDate(e.occurredOn, year), e.text!)));
-    }
-    return packBlocks(blocks);
-  }
-
-  async function sendStatusView(ctx: BotContext, record: CaseRecord): Promise<void> {
-    const parts = await renderStatus(record);
-    const keyboard = new InlineKeyboard();
-    if (isOpen(record.status)) keyboard.text(buttons.addDetail, 'm:detail').text(buttons.withdraw, 'm:withdraw').row();
-    keyboard.text(buttons.checkAnother, 'm:check').text(buttons.mainMenu, 'm:menu');
-    let lastId: number | null = null;
-    for (let i = 0; i < parts.length; i += 1) {
-      const last = i === parts.length - 1;
-      const sent = await ctx.reply(parts[i]!, last ? { reply_markup: keyboard } : {});
-      lastId = sent.message_id;
-    }
-    ctx.session.status = { caseId: record.id, expiresAt: now() + STATUS_CONTEXT_TTL_MS, messageId: lastId };
-  }
-
-  async function lookUp(ctx: BotContext, key: string): Promise<void> {
-    await reset(ctx);
-    const record = await cases.findByAccessKey(key);
-    if (!record) {
-      ctx.session.step = 'awaiting_key';
-      await sendMenu(ctx, member.keyNotFound);
-      return;
-    }
-    await sendStatusView(ctx, record);
-  }
-
-  /** Named cases only: an anonymous case has no stored Telegram id, so it can never appear. */
-  async function myCasesScreen(ctx: BotContext, page: number): Promise<Screen> {
-    const keyOnly = () => new InlineKeyboard().text(buttons.useKey, 'm:key');
-    const userId = ctx.from?.id;
-    if (userId === undefined) return { text: member.myCasesEmpty, keyboard: keyOnly() };
-    let { total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE);
-    const pages = Math.max(1, Math.ceil(total / MY_CASES_PAGE));
-    if (total > 0 && records.length === 0) {
-      page = pages - 1;
-      ({ total, records } = await cases.store.listNamedCasesOf(userId, page * MY_CASES_PAGE, MY_CASES_PAGE));
-    }
-    if (total === 0) return { text: member.myCasesEmpty, keyboard: keyOnly() };
-    const keyboard = new InlineKeyboard();
-    records.forEach((record, index) => {
-      if (index > 0) keyboard.row();
-      const kind = caseKindLabel(record.type, record.sentiment, memberTypeLabel);
-      keyboard.text(buttons.myCase(record.status, record.reference, kind), `m:mine:c:${record.id}`);
-    });
-    if (pages > 1) keyboard.row();
-    if (page > 0) keyboard.text(buttons.previous, `m:mine:p:${page - 1}`);
-    if (page < pages - 1) keyboard.text(buttons.next, `m:mine:p:${page + 1}`);
-    keyboard.row().text(buttons.useKey, 'm:key');
-    return { text: member.myCasesTitle(total, page + 1, pages), keyboard };
-  }
-
-  async function showMyCases(ctx: BotContext): Promise<void> {
-    await reset(ctx);
-    const { text, keyboard } = await myCasesScreen(ctx, 0);
-    await ctx.reply(text, { reply_markup: keyboard });
-  }
-
-  async function ownCase(ctx: BotContext, caseId: string): Promise<CaseRecord | null> {
-    const record = await cases.findById(caseId);
-    if (!record || record.anonymous || !record.submitter || !ctx.from) return null;
-    return record.submitter.telegramUserId === ctx.from.id ? record : null;
-  }
-
-  async function askKey(ctx: BotContext): Promise<void> {
-    await reset(ctx);
-    ctx.session.step = 'awaiting_key';
-    await sendMenu(ctx, member.askKey);
-  }
-
-  function statusCaseId(ctx: BotContext): string | null {
-    scrubSession(ctx.session, now());
-    return ctx.session.status?.caseId ?? null;
-  }
-
-  async function stale(ctx: BotContext): Promise<void> {
-    await ctx.answerCallbackQuery({ text: toast.staleStep });
-    const tapped = ctx.callbackQuery?.message?.message_id;
-    const step = ctx.session.step;
-    if (tapped === ctx.session.builderId && isBuilderStep(step)) return;
-    await stripButtons(ctx, tapped);
-    if (ctx.session.builderId && isBuilderStep(step)) {
-      await showStep(ctx, step, { edit: false });
-      return;
-    }
-    await reset(ctx);
-    await sendMenu(ctx, member.menuPrompt);
-  }
+  const {
+    stripButtons,
+    reset,
+    onBuilder,
+    showStep,
+    sendMenu,
+    startNewCase,
+    submit,
+    sendStatusView,
+    lookUp,
+    myCasesScreen,
+    showMyCases,
+    ownCase,
+    askKey,
+    statusCaseId,
+    stale,
+  } = memberActions(deps);
 
   // Anything but the member's own named case opens the key prompt, with no hint whether the case exists.
   priv.command('start', async (ctx) => {
     const link = /^case_(\S*)$/.exec(ctx.match.trim());
     if (!link) return startNewCase(ctx, true);
     const reference = normalizeReference(link[1]!);
-    const found = reference ? await cases.findByReference(reference) : null;
+    const found = reference ? await store.findCaseByReference(reference) : null;
     const record = found ? await ownCase(ctx, found.id) : null;
     if (!record) return askKey(ctx);
     await reset(ctx);
@@ -575,7 +123,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
       try {
         await ctx.editMessageText(text, { reply_markup: keyboard });
       } catch (error) {
-        if (!(error instanceof Error && /not modified/i.test(error.message))) logError(logger, error, 'my_cases_edit_failed');
+        if (!isNotModified(error)) logError(logger, error, 'my_cases_edit_failed');
       }
       return;
     }
@@ -630,7 +178,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     if (!current && !['m:detail', 'm:withdraw'].includes(data)) return stale(ctx);
 
     if (data === 'm:back' && isBuilderStep(step)) {
-      const previous = backTo(step, draft);
+      const previous = backTo(routing, step, draft);
       if (!previous) return stale(ctx);
       await ctx.answerCallbackQuery();
       return showStep(ctx, previous, { edit: true });
@@ -732,7 +280,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await ctx.editMessageText(result.ok ? member.withdrawn : member.caseClosed);
         if (result.ok) await delivery.deliverSubmitterEvent(result.record, result.event);
       }
-      const record = await cases.findById(caseId);
+      const record = await store.findCaseById(caseId);
       await reset(ctx);
       if (record) await sendStatusView(ctx, record);
       return;
@@ -778,7 +326,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await ctx.reply(member.additionSaved);
         await delivery.deliverSubmitterEvent(result.record, result.event);
       }
-      const record = await cases.findById(caseId);
+      const record = await store.findCaseById(caseId);
       if (record) await sendStatusView(ctx, record);
       return;
     }

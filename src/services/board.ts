@@ -1,6 +1,5 @@
-import { GrammyError, type Api } from 'grammy';
+import type { Api } from 'grammy';
 import { findDepartment, TEAM_ROUTE } from '../config';
-import { caseKindLabel, team } from '../copy';
 import { addDays, berlinDate, daysBetween, readableDateTime, systemClock } from '../domain/dates';
 import type { CaseRecord, Clock } from '../domain/domain.types';
 import { KeyedLock } from '../keyedLock';
@@ -8,25 +7,16 @@ import { logError } from '../logger';
 import type { CaseStore } from '../store/store.types';
 import { TELEGRAM_MAX_TEXT, visibleLength } from '../text';
 import type { Settings } from './settings';
+import { isMessageGone, isNotModified } from './telegramErrors';
 import type { BoardOutcome, BoardUpdateOptions } from './board.types';
 import type { RoutingConfig } from '../config.types';
 import type { Logger } from '../logger.types';
+import { caseKindLabel } from '../copy/common';
+import { team } from '../copy/team';
 
 const BOARD_MAX_LINES = 30;
 const BOARD_MAX_CLOSED_LINES = 10;
 const BOARD_CLOSED_DAYS = 30;
-
-function isNotModified(error: unknown): boolean {
-  return error instanceof GrammyError && /not modified/i.test(error.description);
-}
-
-function isGone(error: unknown): boolean {
-  return (
-    error instanceof GrammyError &&
-    error.error_code === 400 &&
-    /message to edit not found|message can't be edited/i.test(error.description)
-  );
-}
 
 // Lists team-route cases only: a confidential case never appears on the board.
 export class Board {
@@ -167,7 +157,7 @@ export class Board {
       return true;
     } catch (error) {
       if (isNotModified(error)) return true;
-      if (isGone(error)) return false;
+      if (isMessageGone(error)) return false;
       throw error;
     }
   }

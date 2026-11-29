@@ -1,5 +1,5 @@
 import type { User } from 'grammy/types';
-import { reviewer } from '../copy';
+import { reviewer } from '../copy/reviewer';
 
 export function reviewerName(user: User | undefined): string {
   if (!user) return reviewer.fallbackName;

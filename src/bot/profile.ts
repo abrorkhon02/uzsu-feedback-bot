@@ -1,9 +1,16 @@
 import type { Api } from 'grammy';
-import { groupAdminCommands, groupCommands, managerCommands, memberCommands, profile, reviewerCommands } from '../copy';
 import { logError } from '../logger';
 import type { ProfileSyncResult, CommandScope, Command, PrivateMenu } from './profile.types';
 import type { RoutingConfig } from '../config.types';
 import type { Logger } from '../logger.types';
+import {
+  groupAdminCommands,
+  groupCommands,
+  managerCommands,
+  memberCommands,
+  profile,
+  reviewerCommands,
+} from '../copy/commands';
 
 export function privateMenus(routing: RoutingConfig): PrivateMenu[] {
   const reviewers = [...new Set([...routing.sensitiveReviewers, ...routing.globalReviewers])].filter(

@@ -1,4 +1,5 @@
 import type { RetryOptions, Sleep } from './text.types';
+import type { MessagePlace } from './domain/domain.types';
 export const MESSAGE_CHUNK = 4000;
 
 /** Telegram counts this limit after HTML parsing. */
@@ -116,4 +117,10 @@ export async function withRetry<T>(
       await options.sleep(delay);
     }
   }
+}
+
+/** A link to a message in a supergroup, inside its forum topic when it has one. */
+export function topicMessageLink(place: MessagePlace): string {
+  const internal = String(place.chatId).replace(/^-100/, '');
+  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
 }

@@ -1,3 +1,4 @@
+import type { SubmitterPushes } from './services/pushes';
 import type { Bot, Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { Settings } from './services/settings';
@@ -35,9 +36,7 @@ export interface App {
   cases: CaseService;
   delivery: Delivery;
   sessions: PurgingMemoryStorage<SessionData>;
-  runBatch: () => ReturnType<Delivery['runBatch']>;
-  dispatchDuePushes: () => ReturnType<Delivery['dispatchDuePushes']>;
-  reportPendingDms: () => Promise<void>;
+  pushes: SubmitterPushes;
   runRetention: () => Promise<number>;
   purgeSessions: () => Promise<number>;
   syncProfile: () => Promise<ProfileSyncResult>;

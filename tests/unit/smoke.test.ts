@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { Api } from 'grammy';
 import { describe, expect, it } from 'vitest';
 import { syncProfile } from '../../src/bot/profile';
-import { memberCommands } from '../../src/copy';
 import { createLogger } from '../../src/logger';
 import {
   checkBotMember,
@@ -23,6 +22,7 @@ import {
 import { ROUTING } from '../helpers/harness';
 import { TEST_TOKEN, TelegramStub, scopeKey } from '../helpers/telegram';
 import type { AppliedMigration, SmokeApi, SmokeDeps } from '../../src/smoke.types';
+import { memberCommands } from '../../src/copy/commands';
 
 const TOKEN = '123456:SECRET-TOKEN-ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
 const DB_URL = 'postgresql://botuser:s3cretpass@db.internal:5432/feedback';

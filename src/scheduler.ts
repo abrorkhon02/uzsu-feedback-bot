@@ -1,5 +1,5 @@
 import { logError } from './logger';
-import type { Stop } from './scheduler.types';
+import type { Schedule, Stop } from './scheduler.types';
 import type { Logger } from './logger.types';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -44,3 +44,8 @@ export function scheduleDaily(logger: Logger, name: string, job: () => Promise<u
     clearInterval(interval);
   };
 }
+
+/** Runs `job` once after `ms` without keeping the process alive. */
+export const realSchedule: Schedule = (job, ms) => {
+  setTimeout(job, ms).unref();
+};

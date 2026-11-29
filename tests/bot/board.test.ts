@@ -113,11 +113,11 @@ describe('the pinned board', () => {
     // Day 29 after the first close: still listed, nothing to edit.
     advance(28 * DAY);
     const editsBefore = live('editMessageText').length;
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(section(await boardLines(), 'Closed in the last 30 days')).toHaveLength(2);
     // Day 30: the first close leaves the window on the next batch.
     advance(DAY);
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     const edits = live('editMessageText').slice(editsBefore);
     expect(edits.length).toBeGreaterThan(0);
     expect(edits.every((c) => c.payload.chat_id === CHATS.team && c.payload.message_id === stored.messageId)).toBe(true);
@@ -130,13 +130,13 @@ describe('the pinned board', () => {
 
     // A batch with nothing changed edits nothing.
     const editsAfter = live('editMessageText').length;
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(live('editMessageText')).toHaveLength(editsAfter);
   });
 
   it('never posts or pins a board from the hourly batch, and leaves a napping team chat alone', async () => {
     // No board stored: the batch posts nothing.
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(boardCalls(h)).toEqual([]);
 
     await teamCase();
@@ -147,7 +147,7 @@ describe('the pinned board', () => {
     expect(await h.app.settings.isPaused(CHATS.team)).toBe(true);
     const callsBefore = boardCalls(h).length;
     advance(31 * DAY);
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(boardCalls(h)).toHaveLength(callsBefore);
     expect(h.app.board.isPending).toBe(false);
   });
@@ -157,7 +157,7 @@ describe('the pinned board', () => {
     const sendsBefore = live('sendMessage').length;
     advance(DAY); // The age moves on, so the batch edits.
     h.tg.failNext('editMessageText', 400, 'Bad Request: message to edit not found', CHATS.team, '📋 Open cases');
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(live('sendMessage')).toHaveLength(sendsBefore);
     expect(live('pinChatMessage')).toHaveLength(1);
     // Nothing is owed: the next change to a team case handles the gone board as before.

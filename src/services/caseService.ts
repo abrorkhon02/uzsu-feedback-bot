@@ -5,11 +5,11 @@ import {
   hashAccessKey,
   newId,
 } from '../domain/keys';
+import { DAILY_ADDITION_LIMIT } from '../domain/limits';
 import { canWithdraw, checkReviewerTransition, isOpen } from '../domain/status';
 import type {
   CaseDraftInput,
   CaseEventKind,
-  CaseEventRecord,
   CaseRecord,
   Clock,
   ReviewerTargetStatus,
@@ -36,21 +36,13 @@ export class ReferenceExhaustedError extends Error {
 
 const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
 
-/**
- * Details a submitter may add to one case per Berlin calendar day. Every
- * detail is posted to the reviewers at once, so without a cap the daily case
- * limit could be bypassed by flooding an open case. Counted from the stored
- * event dates, so no identity is involved.
- */
-export const DAILY_ADDITION_LIMIT = 10;
-
 export class CaseService {
   private readonly clock: Clock;
   private readonly makeReference: () => string;
   private readonly makeAccessKey: () => string;
 
   public constructor(
-    public readonly store: CaseStore,
+    private readonly store: CaseStore,
     options: CaseServiceOptions = {},
   ) {
     this.clock = options.clock ?? systemClock;
@@ -94,18 +86,6 @@ export class CaseService {
   public async findByAccessKey(key: string): Promise<CaseRecord | null> {
     const hash = hashAccessKey(key);
     return hash ? this.store.findCaseByAccessKeyHash(hash) : null;
-  }
-
-  public findById(id: string): Promise<CaseRecord | null> {
-    return this.store.findCaseById(id);
-  }
-
-  public findByReference(reference: string): Promise<CaseRecord | null> {
-    return this.store.findCaseByReference(reference);
-  }
-
-  public listEvents(caseId: string): Promise<CaseEventRecord[]> {
-    return this.store.listEvents(caseId);
   }
 
   public async addDetail(

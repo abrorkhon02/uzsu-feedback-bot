@@ -4,7 +4,7 @@ import { BotError } from 'grammy';
 import type { Update, User } from 'grammy/types';
 import { expect } from 'vitest';
 import { createApp } from '../../src/app';
-import { PUSH_DELAY_MS } from '../../src/services/delivery';
+import { PUSH_DELAY_MS } from '../../src/services/pushes';
 import { parseRouting } from '../../src/config';
 import { createLogger } from '../../src/logger';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
@@ -179,7 +179,7 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
 export async function elapse(h: Harness, ms: number = PUSH_DELAY_MS): Promise<void> {
   h.now.value = new Date(h.now.value.getTime() + ms);
   for (const { job } of h.pushTimers.splice(0)) job();
-  await h.app.delivery.pushesSettled();
+  await h.app.pushes.settled();
 }
 
 export interface CaseSpec {

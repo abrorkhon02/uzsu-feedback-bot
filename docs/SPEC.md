@@ -71,7 +71,7 @@ department is reviewed by its executive; names stay out of the repo.
 | `GENERAL` | Office and leadership | Leadership and general | Secretary-General | none |
 
 Members see each department by its member name with an emoji and a one-line
-description of what belongs there (`memberDepartments` in `src/copy.ts`,
+description of what belongs there (`memberDepartments` in `src/copy/common.ts`,
 keyed by the department key), in the department step, the preview and
 `/status`. Reviewer cards show the config label. A department without a
 member entry is shown to members by its config label.
@@ -197,7 +197,7 @@ Wherever the bot shows a status (pushes, the member's status view and
 history, the card's Status and Last action lines, the board, `/whatsup` and
 toasts), an emoji precedes its label: 📥 Received, 👀 Seen, 🛠 In progress,
 ✅ Implemented, ❌ Declined, ↩️ Withdrawn. The emojis are defined once, next
-to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
+to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
 
 - Reviewers may move a case forward and may skip steps (for example
   `RECEIVED` -> `DECLINED`), but never move it back. Closed statuses are
@@ -340,8 +340,9 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
     the live card in the topic
     (`https://t.me/c/<chat id without -100>/<topic id>/<message id>`), or,
     when the card has no live message yet (held by a nap or waiting for a
-    delivery retry), a note saying so. Nothing is sent to the team chat
-    and no copy is recorded. A repeated `/case` for the same case deletes
+    delivery retry), a note saying so. The card is shortened the same way
+    as at Telegram's limit, so the card and the line after it fit in one
+    message. Nothing is sent to the team chat and no copy is recorded. A repeated `/case` for the same case deletes
     the previous view while the bot still remembers it (memory only);
   - in a sensitive or global reviewer's private chat, for a case of their
     route: their copy is posted again there with its buttons and the

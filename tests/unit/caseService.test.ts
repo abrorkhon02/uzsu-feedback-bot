@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../../src/logger';
-import { CaseService, DAILY_ADDITION_LIMIT, ReferenceExhaustedError } from '../../src/services/caseService';
+import { CaseService, ReferenceExhaustedError } from '../../src/services/caseService';
+import { DAILY_ADDITION_LIMIT } from '../../src/domain/limits';
 import { runRetention } from '../../src/services/retention';
 import type { CaseDraftInput } from '../../src/domain/domain.types';
 import { MemoryCaseStore } from '../helpers/memoryStore';

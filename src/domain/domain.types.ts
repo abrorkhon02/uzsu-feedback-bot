@@ -105,3 +105,12 @@ export type TransitionCheck =
   | { ok: false; reason: 'closed' | 'not_forward' | 'text_required' };
 
 export type Clock = () => Date;
+
+export interface CardPlace {
+  chatId: number;
+  threadId: number | null;
+}
+
+export interface MessagePlace extends CardPlace {
+  messageId: number;
+}

@@ -1,13 +1,3 @@
-import type { CaseEventRecord } from '../domain/domain.types';
-import type { REVIEWER_ACTIONS } from './delivery';
-import type { Schedule } from '../scheduler.types';
-export interface PushTiming {
-  delayMs: number;
-  schedule: Schedule;
-}
-
-export type ReviewerAction = keyof typeof REVIEWER_ACTIONS;
-
 export interface BatchResult {
   cards: number;
   copies: number;
@@ -25,31 +15,12 @@ export interface RefreshResult {
 
 export type CardRefreshedListener = (caseId: string, chatId: number) => void;
 
-export interface CardPlace {
-  chatId: number;
-  threadId: number | null;
-}
-
-export interface MessagePlace extends CardPlace {
-  messageId: number;
-}
-
-export interface TeamCardView {
-  text: string;
-  live: MessagePlace | null;
-}
-
 export interface PostEventOptions {
   excludeChatId?: number;
 }
 
 export interface SyncOptions {
   chatId?: number;
-}
-
-export interface PostingOrderOptions {
-  chatId?: number;
-  onlyChat?: boolean;
 }
 
 export interface PostedCounts {
@@ -73,14 +44,4 @@ export interface DrainResult {
 export interface EditResult {
   failedChatIds: number[];
   edited: number;
-}
-
-export interface PushDispatchResult {
-  pushes: number;
-  failures: number;
-}
-
-export interface PushMessage {
-  text: string;
-  events: CaseEventRecord[];
 }
