@@ -3,7 +3,8 @@ import type { BoardMessage } from './settings.types';
 
 const LEGACY_TEAM_PAUSED = 'team_paused';
 const LEGACY_TEAM_QUIET = 'team_quiet';
-const BOARD = 'team_board';
+/** The team chat's board; the board of any other group is kept as `board:<chat id>`. */
+const TEAM_BOARD = 'team_board';
 
 const pausedKey = (chatId: number) => `paused:${chatId}`;
 const quietKey = (chatId: number) => `quiet:${chatId}`;
@@ -34,13 +35,18 @@ export class Settings {
     return this.write(quietKey(chatId), String(quiet));
   }
 
-  public async board(): Promise<BoardMessage | null> {
-    const match = /^(-?\d+):(\d+)$/.exec((await this.read(BOARD)) ?? '');
+  /** The board message of a group (the team chat when omitted), or null when none was posted. */
+  public async board(chatId: number = this.teamChatId): Promise<BoardMessage | null> {
+    const match = /^(-?\d+):(\d+)$/.exec((await this.read(this.boardKey(chatId))) ?? '');
     return match ? { chatId: Number(match[1]), messageId: Number(match[2]) } : null;
   }
 
   public setBoard(board: BoardMessage): Promise<void> {
-    return this.write(BOARD, `${board.chatId}:${board.messageId}`);
+    return this.write(this.boardKey(board.chatId), `${board.chatId}:${board.messageId}`);
+  }
+
+  private boardKey(chatId: number): string {
+    return chatId === this.teamChatId ? TEAM_BOARD : `board:${chatId}`;
   }
 
   private async read(key: string): Promise<string | null> {

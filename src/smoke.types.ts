@@ -13,6 +13,7 @@ export interface SmokeApi {
     chatId: number,
     userId: number,
   ): Promise<{ status: string; can_pin_messages?: boolean; can_delete_messages?: boolean }>;
+  getChatMemberCount(chatId: number): Promise<number>;
   getMyCommands(other: { scope: CommandScope }): Promise<Command[]>;
 }
 

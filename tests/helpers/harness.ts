@@ -36,10 +36,20 @@ import type { Logger } from '../../src/logger.types';
 export const CHATS = {
   /** The leadership group holding the "Internal Feedback" topic. */
   team: -1001000000001,
+  /** The confidential group of the sensitive reviewers (routing.sensitive), when a harness configures it. */
+  confidential: -1001000000077,
   /** Some other group the bot is in. */
   other: -1001000000099,
 };
 export const TEAM_TOPIC = 7;
+export const CONFIDENTIAL_TOPIC = 11;
+
+/** The topic of a group chat the bot works in. */
+export function topicOf(chatId: number): number | undefined {
+  if (chatId === CHATS.team) return TEAM_TOPIC;
+  if (chatId === CHATS.confidential) return CONFIDENTIAL_TOPIC;
+  return undefined;
+}
 
 export const PEOPLE = {
   manager: user(6660001, 'Rita', 'rita_manager'),
@@ -115,7 +125,18 @@ export interface Harness {
  * A bot on the offline Telegram stub. With `store`, the bot reuses that
  * store as it is (a restart); otherwise it gets a fresh, empty one.
  */
-export async function createHarness(options: { caseOptions?: CaseServiceOptions; store?: CaseStore } = {}): Promise<Harness> {
+export async function createHarness(
+  options: {
+    caseOptions?: CaseServiceOptions;
+    store?: CaseStore;
+    /**
+     * Configures the confidential group (routing.sensitive) at
+     * CHATS.confidential, holding exactly the sensitive reviewers and the
+     * bot, so it passes the membership check.
+     */
+    confidentialGroup?: boolean;
+  } = {},
+): Promise<Harness> {
   const logs: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer | string, _encoding, callback) {
@@ -128,6 +149,10 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
   const tg = new TelegramStub();
+  if (options.confidentialGroup) {
+    routing.sensitive = { chatId: CHATS.confidential, topicId: CONFIDENTIAL_TOPIC };
+    setConfidentialMembers(tg, routing.sensitiveReviewers);
+  }
   tg.background = isBoardCall;
   tg.clock = () => now.value.getTime();
   const sleeps: number[] = [];
@@ -169,6 +194,16 @@ export async function createHarness(options: { caseOptions?: CaseServiceOptions;
     expect(tg.markupErrors).toEqual([]);
   };
   return { app, tg, store, logs, logger, routing, now, sleeps, pushTimers, send };
+}
+
+/**
+ * The confidential group's members as Telegram reports them: `reviewers`
+ * as members, plus the bot and `extra` other people in the count.
+ */
+export function setConfidentialMembers(tg: TelegramStub, reviewers: readonly number[], extra = 0): void {
+  const status: Record<number, string> = { [BOT_INFO.id]: 'administrator' };
+  for (const id of reviewers) status[id] = 'member';
+  tg.groups.set(CHATS.confidential, { count: reviewers.length + 1 + extra, status });
 }
 
 /**
@@ -257,13 +292,21 @@ export async function submitCase(
   return { reference, key, caseId: record.id };
 }
 
-/** A reviewer action button pressed on the card message recorded for the presser's copy. */
+/**
+ * A reviewer action button pressed on the card message recorded for the
+ * presser's copy: the team card, the presser's own private copy, or else
+ * the card in the confidential group.
+ */
 export async function press(h: Harness, who: User, action: string, caseId: string): Promise<void> {
   const record = await h.store.findCaseById(caseId);
+  const cards = await h.store.listCards(caseId);
+  const groupCard = cards.find((c) => c.kind === 'SENSITIVE_CARD');
   if (record?.routeKey === 'team') {
     // The button is on the card's own message, so a prompt can reply to it.
-    const card = (await h.store.listCards(caseId)).find((c) => c.chatId === CHATS.team);
+    const card = cards.find((c) => c.chatId === CHATS.team);
     await h.send(groupCallback(who, CHATS.team, `r:${action}:${caseId}`, TEAM_TOPIC, card?.messageId ?? undefined));
+  } else if (groupCard && !cards.some((c) => c.chatId === who.id)) {
+    await pressInGroup(h, who, action, caseId);
   } else {
     // The button is on the presser's own card message (a made-up id when they have none).
     const card = (await h.store.listCards(caseId)).find((c) => c.chatId === who.id);
@@ -271,10 +314,16 @@ export async function press(h: Harness, who: User, action: string, caseId: strin
   }
 }
 
+/** A reviewer action button pressed on the card in the confidential group. */
+export async function pressInGroup(h: Harness, who: User, action: string, caseId: string): Promise<void> {
+  const card = (await h.store.listCards(caseId)).find((c) => c.kind === 'SENSITIVE_CARD');
+  await h.send(groupCallback(who, CHATS.confidential, `r:${action}:${caseId}`, CONFIDENTIAL_TOPIC, card?.messageId ?? undefined));
+}
+
 /**
  * The newest forced-reply prompt the bot sent to `who`: in their private
- * chat (sensitive and global cases), or in the team topic with a text
- * mention of them (team cases).
+ * chat (sensitive and global cases), or in a group topic (the team topic,
+ * or the confidential group) with a text mention of them.
  */
 export function lastPromptFor(h: Harness, who: User): ApiCall {
   const marker = 'reply to this message with';
@@ -285,7 +334,7 @@ export function lastPromptFor(h: Harness, who: User): ApiCall {
       const text = String(c.payload.text);
       if (!text.toLowerCase().includes(marker)) return false;
       if (c.payload.chat_id === who.id) return true;
-      return c.payload.chat_id === CHATS.team && text.includes(mention);
+      return topicOf(c.payload.chat_id as number) !== undefined && text.includes(mention);
     })
     .at(-1);
   if (!prompt) throw new Error('no prompt was sent to this reviewer');
@@ -298,10 +347,9 @@ export function lastPromptFor(h: Harness, who: User): ApiCall {
  */
 export async function answerPrompt(h: Harness, who: User, text: string | null, prompt = lastPromptFor(h, who)): Promise<number> {
   const replyTo = repliedTo(prompt);
-  const inTopic = prompt.payload.chat_id === CHATS.team;
-  const update = inTopic
-    ? groupText(who, CHATS.team, text, { replyTo, threadId: TEAM_TOPIC })
-    : privateReply(who, text, replyTo);
+  const chatId = prompt.payload.chat_id as number;
+  const topic = topicOf(chatId);
+  const update = topic !== undefined ? groupText(who, chatId, text, { replyTo, threadId: topic }) : privateReply(who, text, replyTo);
   await h.send(update);
   return update.message!.message_id;
 }
@@ -346,4 +394,20 @@ export function cardsTo(h: Harness, chatId: number) {
     const markup = c.payload.reply_markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined;
     return markup?.inline_keyboard?.flat().some((b) => b.callback_data?.startsWith('r:')) ?? false;
   });
+}
+
+/**
+ * A case reference as rendered in the team chat: a link to the case's live
+ * team card message (https://t.me/c/<chat id without -100>/<topic>/<message>).
+ */
+export async function teamCardLinkHtml(h: Harness, caseId: string, reference: string): Promise<string> {
+  return groupCardLinkHtml(h, caseId, reference, CHATS.team);
+}
+
+/** A case reference as rendered in a group: a link to the case's live card message in that group. */
+export async function groupCardLinkHtml(h: Harness, caseId: string, reference: string, chatId: number): Promise<string> {
+  const card = (await h.store.listCards(caseId)).find((c) => c.kind !== 'DM_CARD' && c.chatId === chatId);
+  if (!card?.messageId) throw new Error('no live group card');
+  const internal = String(chatId).replace(/^-100/, '');
+  return `<a href="https://t.me/c/${internal}/${card.threadId}/${card.messageId}">${reference}</a>`;
 }

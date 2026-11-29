@@ -1,27 +1,31 @@
 import type { CaseStatus } from '../domain/domain.types';
 import { bold, caseLink, code, escapeHtml as esc, quote } from '../text';
 import { DAILY_CASE_LIMIT, MAX_MEMBER_TEXT } from '../domain/limits';
-import { audience, closingLabel, SIGNATURE, statusText } from './common';
+import { audience, closingLabel, groupFallback, SIGNATURE, statusText } from './common';
 
 export const member = {
   intro:
     'Send ideas, feedback and concerns to UzSU Germany, with your name or anonymously.\n' +
     'Each case gets a private key, so you can follow it and read the team’s replies.',
   step: (n: number, total: number) => `<i>Step ${n} of ${total}</i>`,
-  chooseType:
+  chooseType: (group: boolean) =>
     'What would you like to send?\n\n' +
     `💡 ${bold('Idea')}: a problem you noticed and how you would fix it.\n\n` +
     `💬 ${bold('Feedback')}: what went well or badly, for example an event, a process or a team.\n\n` +
     `🤝 ${bold('Working with someone')}: a conflict or concern involving a specific person. Confidential.\n\n` +
     `🛡 ${bold('Compliance concern')}: money, data protection, safety, unfair advantages, rules or elections. Confidential.\n\n` +
-    `Ideas and feedback are read by ${audience.team}. Working with someone and Compliance concerns are confidential: they go only to ${audience.sensitive}.`,
+    `Ideas and feedback are read by ${audience.team}. Working with someone and Compliance concerns are confidential: ` +
+    (group ? `they go only to ${audience.sensitiveGroup} (${groupFallback}).` : `they go only to ${audience.sensitive}.`),
   chooseDepartment: 'Which part of UzSU Germany is it about?',
   teamHint: esc('Seen by the UzSU Executives & Leadership Team. About a specific person? Go Back and choose Working with someone.'),
   chooseRegion: 'Which region? Choose Other if it is about all of Germany or online.',
-  chooseRoute:
+  chooseRoute: (group: boolean) =>
     'Who should receive it?\n\n' +
-    `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n\n` +
-    `🌐 ${bold('UzSU Global only')}: only ${audience.global}. Choose this if it involves the Secretary-General or the Deputy Secretary-General.`,
+    (group
+      ? `🔒 ${bold('Confidential team')}: ${audience.sensitiveGroup} (${groupFallback}).\n\n` +
+        `🌐 ${bold('UzSU Global only')}: only ${audience.global}, by private message. `
+      : `🔒 ${bold('Confidential team')}: ${audience.sensitive}.\n\n` + `🌐 ${bold('UzSU Global only')}: only ${audience.global}. `) +
+    'Choose this if it involves the Secretary-General or the Deputy Secretary-General.',
   myId: (id: number) =>
     `Your Telegram id is ${code(String(id))}.\nIf you are to review cases, send it to the bot administrator. The bot does not store it.`,
   chooseIdentity:
@@ -61,7 +65,8 @@ export const member = {
   askKey: `Send your private access key, for example ${code('K7QF-2M9X-H4TR-8WPD')}.`,
   keyNotFound: 'No case matches this key. Check it and send it again.',
   repliesTitle: bold(`💬 Replies from the ${SIGNATURE}`),
-  replyEntry: (date: string, text: string) => `<i>${esc(date)}</i>\n${quote(text)}`,
+  /** One reply: a blockquote holding the text and, on its last line, the date in italics. */
+  replyEntry: (date: string, text: string) => `<blockquote>${esc(text)}\n<i>${esc(date)}</i></blockquote>`,
   statusHeader: (reference: string) => `${bold('Case')} ${caseLink(reference)}`,
   promptAddition: 'Write the detail you want to add.',
   additionSaved: 'Your detail was added to the case.',
@@ -70,7 +75,7 @@ export const member = {
     statusChanged: (date: string, status: CaseStatus, text: string | null) => {
       const head = `${date}: ${statusText(status)}`;
       if (!text) return head;
-      return `${head}\n${closingLabel(status)}:\n${quote(text)}`;
+      return `${head}\n\n${closingLabel(status)}:\n${quote(text)}`;
     },
     addition: (date: string, text: string) => `${date}: You added: ${esc(oneLine(text))}`,
     withdrawn: (date: string) => `${date}: You withdrew the case`,
@@ -88,13 +93,16 @@ export const member = {
   myCasesEmpty:
     'You have no cases sent with your name. Anonymous cases are never listed here: check them with their access key.',
   menuAfterSent: 'Use the menu below for a new case or to check one.',
-  privacy: (contact: string) =>
+  privacy: (contact: string, group = false) =>
     `${bold('Privacy notice')}\n\n` +
     `${bold('Named cases:')} the bot stores your Telegram id, chat id, username and display name with the time you sent the case, so the team can see who wrote and the bot can send you updates.\n\n` +
     `${bold('Anonymous cases:')} the bot stores only the case itself and the date. No Telegram id, chat id, username, name or time of day is stored or logged for an anonymous case or anything you add to it. The team receives an anonymous case, and anything you add to it, as soon as you send it. Your writing style, small details, a very small department or the moment a message arrives can still identify you.\n\n` +
-    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}.\n\n` +
+    `${bold('Who reads what:')} ideas and feedback go to ${audience.team}, in its team chat. ` +
+    (group
+      ? `Cases about working with someone and compliance concerns go only to ${audience.sensitiveGroup}, or to each of them by private message if that group is not available; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}, by private message.\n\n`
+      : `Cases about working with someone and compliance concerns go only to ${audience.sensitive}, each by private message; nothing of them appears in the team chat. If you choose "UzSU Global only", the case goes only to ${audience.global}.\n\n`) +
     'Your access key is stored only as a one-way hash. Daily limits are counted in memory and never saved.\n\n' +
-    `${bold('Retention:')} closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards and notices in the team chat and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n` +
+    `${bold('Retention:')} closed cases (implemented, declined or withdrawn) are deleted 12 months after closing, with their history. Messages in Telegram, such as the case cards and notices in the team chat${group ? ', in the confidential group' : ''} and in the reviewers’ private chats, are generally not removed by the bot; the team chat admins and the reviewers clear them.\n\n` +
     `${bold('Deletion requests and questions:')} ${esc(contact)}`,
 };
 
@@ -120,6 +128,6 @@ export const push = {
   updates: (reference: string, blocks: string[]) =>
     [`Updates on your case ${caseLink(reference)}:`, ...blocks, SIGNATURE].join('\n\n'),
   statusBlock: (status: CaseStatus, text: string | null) =>
-    `• Status: ${statusText(status)}` + (text ? `\n${closingLabel(status)}:\n${quote(text)}` : ''),
+    `• Status: ${statusText(status)}` + (text ? `\n\n${closingLabel(status)}:\n${quote(text)}` : ''),
   replyBlock: (text: string) => `• Reply:\n${quote(text)}`,
 };

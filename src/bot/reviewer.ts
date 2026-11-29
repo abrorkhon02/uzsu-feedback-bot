@@ -1,17 +1,18 @@
 import { Composer } from 'grammy';
 import type { Message } from 'grammy/types';
-import { isStaff, TEAM_ROUTE } from '../config';
+import { isStaff, SENSITIVE_ROUTE, TEAM_ROUTE, workGroupFor, workGroupOf } from '../config';
+import type { WorkGroup } from '../config.types';
 import { normalizeReference, UUID_SOURCE } from '../domain/keys';
 import { checkReviewerTransition } from '../domain/status';
 import type { CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
 import { logError } from '../logger';
 import { REVIEWER_ACTIONS } from '../services/card';
 import type { ReviewerAction } from '../services/card.types';
-import { topicMessageLink } from '../text';
+import { IN_PRIVATE, topicMessageLink } from '../text';
 import { deleteQuietly, sendSelfDeleting } from '../services/chatMessages';
 import type { BotContext } from './context.types';
 import { reviewerName } from './names';
-import { cardChatOf, isAuthorized, isManagerInTopic, mayAnswer, visible } from './reviewerAccess';
+import { cardChatOf, isActorInTopic, isAuthorized, mayAnswer, visible } from './reviewerAccess';
 import { CASE_PROMPT_MATCHERS, failureText, PROMPT_TEXT, PromptBook } from './reviewerPrompts';
 import type {
   DeferredCleanup,
@@ -30,9 +31,11 @@ import { team } from '../copy/team';
 const HINT_TTL_MS = 30 * 1000;
 const CONFIRM_TTL_MS = 10 * 1000;
 const CALLBACK = new RegExp(`^r:(seen|prog|impl|decl|reply|note):(${UUID_SOURCE})$`);
+/** Reviewer-facing messages never notify; only a new case card does. */
+const SILENT = { disable_notification: true } as const;
 
 export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
-  const { routing, cases, store, delivery, pushes, logger, api, now, schedule } = deps;
+  const { routing, cases, store, delivery, pushes, logger, api, now, schedule, guard } = deps;
   const composer = new Composer<BotContext>();
   const quietDelete = (chatId: number, messageId: number) => deleteQuietly(api, chatId, messageId);
   const prompts = new PromptBook(now, quietDelete);
@@ -70,9 +73,9 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     });
   }
 
-  async function confirm(ctx: BotContext, text: string, topic: boolean): Promise<void> {
+  async function confirm(ctx: BotContext, text: string, group: WorkGroup | undefined): Promise<void> {
     try {
-      await selfDeleting(ctx.chat!.id, text, CONFIRM_TTL_MS, topic ? routing.team.topicId : undefined);
+      await selfDeleting(ctx.chat!.id, text, CONFIRM_TTL_MS, group?.topicId);
     } catch (error) {
       logError(logger, error, 'answer_confirm_failed');
     }
@@ -84,7 +87,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
 
   /** Brings every copy up to date after a reviewer event. Returns whether the actor's own copy shows it. */
   async function publish(ctx: BotContext, record: CaseRecord, eventId: string, pushToSubmitter: boolean): Promise<boolean> {
-    const cardChat = cardChatOf(routing, record, ctx.from!.id);
+    const cardChat = cardChatOf(ctx);
     const refresh = await delivery.refreshCards(record.id);
     // An edit does not notify, so other reviewers' copies also get a notice.
     await delivery.postEvent(record.id, eventId, { excludeChatId: cardChat });
@@ -105,7 +108,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
 
   async function isCurrentCard(ctx: BotContext, record: CaseRecord): Promise<boolean> {
     const pressed = ctx.callbackQuery?.message?.message_id;
-    const cardChat = cardChatOf(routing, record, ctx.from!.id);
+    const cardChat = cardChatOf(ctx);
     const copy = (await store.listCards(record.id)).find((c) => c.chatId === cardChat);
     return pressed !== undefined && copy?.messageId === pressed;
   }
@@ -114,7 +117,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const action = ctx.match[1] as ReviewerAction;
     const caseId = ctx.match[2]!;
     const record = await store.findCaseById(caseId);
-    if (!visible(record) || !isAuthorized(routing, ctx, record)) {
+    if (!visible(record) || !(await isAuthorized(routing, delivery, ctx, record))) {
       await ctx.answerCallbackQuery({ text: reviewer.notAuthorized });
       return;
     }
@@ -143,19 +146,29 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       }
     }
 
-    const promptText = PROMPT_TEXT[action](record.reference);
-    const inTopic = record.routeKey === TEAM_ROUTE;
+    const group = workGroupOf(routing, ctx.chat?.id);
+    const inTopic = group !== undefined;
+    if (group?.routeKey === SENSITIVE_ROUTE && !(await guard.allows())) {
+      // Nothing is posted in the confidential group while it fails its
+      // membership check: the case goes to the reviewers privately instead.
+      await delivery.sendPrivately(caseId);
+      await ctx.answerCallbackQuery({ text: reviewer.groupUnsafe, show_alert: true });
+      return;
+    }
+    // In the topic the reference links to the card; in a private chat, to the bot.
+    const target = group ? await delivery.groupTarget(record.id, group.chatId) : IN_PRIVATE;
+    const promptText = PROMPT_TEXT[action](record.reference, target);
     let sent;
     try {
-      sent = inTopic
+      sent = group
         ? // The text mention and the selective force reply give the reply box to the presser alone.
-          await api.sendMessage(routing.team.chatId, reviewer.topicPrompt(ctx.from.id, reviewerName(ctx.from), promptText), {
-            message_thread_id: routing.team.topicId,
+          await api.sendMessage(group.chatId, reviewer.topicPrompt(ctx.from.id, reviewerName(ctx.from), promptText), {
+            message_thread_id: group.topicId,
             ...(ctx.msg ? { reply_parameters: { message_id: ctx.msg.message_id, allow_sending_without_reply: true } } : {}),
             reply_markup: { force_reply: true, selective: true },
             disable_notification: true,
           })
-        : // A confidential card: the prompt goes to the presser's private chat, never to the team chat.
+        : // A private card: the prompt goes to the presser's private chat, never to a group.
           await api.sendMessage(ctx.from.id, reviewer.capitalized(promptText), {
             reply_markup: { force_reply: true },
             disable_notification: true,
@@ -196,32 +209,55 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const from = ctx.from!.id;
     const chatId = ctx.chat!.id;
     const reference = normalizeReference(args);
-    if (!reference) return void (await ctx.reply(reviewer.caseUsage));
+    if (!reference) return void (await ctx.reply(reviewer.caseUsage, SILENT));
     const record = await store.findCaseByReference(reference);
     if (visible(record) && record.routeKey === TEAM_ROUTE && routing.managers.includes(from)) {
-      const view = await delivery.teamCardView(record.id, (live) =>
-        live ? team.caseLiveLink(topicMessageLink(live)) : team.caseNotLive,
-      );
-      if (view) {
-        const sent = await ctx.reply(view, { link_preview_options: { is_disabled: true } });
-        const key = `${chatId}:${record.id}`;
-        const previous = caseViews.get(key);
-        caseViews.set(key, sent.message_id);
-        if (previous !== undefined) await quietDelete(chatId, previous);
+      if (await showGroupCard(ctx, record, team.caseLiveLink, team.caseNotLive())) return;
+    } else if (visible(record) && (await isAuthorized(routing, delivery, ctx, record))) {
+      if (await delivery.repostCard(record.id, { chatId, threadId: null })) return;
+      // No private copy of their own: a case in the confidential group is shown read-only.
+      if (
+        record.routeKey === SENSITIVE_ROUTE &&
+        workGroupFor(routing, SENSITIVE_ROUTE) &&
+        (await showGroupCard(
+          ctx,
+          record,
+          (url) => team.caseLiveLink(url, team.confidentialGroup),
+          team.caseNotLive(team.confidentialGroup),
+        ))
+      ) {
         return;
       }
-    } else if (visible(record) && isAuthorized(routing, ctx, record)) {
-      if (await delivery.repostCard(record.id, { chatId, threadId: null })) return;
     }
-    await ctx.reply(reviewer.caseNotHere);
+    await ctx.reply(reviewer.caseNotHere, SILENT);
+  }
+
+  /** Read-only, with a link to the live card or a note that it is not posted yet; a repeated view replaces the previous one. */
+  async function showGroupCard(
+    ctx: BotContext,
+    record: CaseRecord,
+    liveLink: (url: string) => string,
+    notLive: string,
+  ): Promise<boolean> {
+    const chatId = ctx.chat!.id;
+    const view = await delivery.groupCardView(record.id, (live) => (live ? liveLink(topicMessageLink(live)) : notLive));
+    if (!view) return false;
+    const sent = await ctx.reply(view, { link_preview_options: { is_disabled: true }, disable_notification: true });
+    const key = `${chatId}:${record.id}`;
+    const previous = caseViews.get(key);
+    caseViews.set(key, sent.message_id);
+    if (previous !== undefined) await quietDelete(chatId, previous);
+    return true;
   }
 
   async function askCaseReference(ctx: BotContext): Promise<void> {
     const from = ctx.from!;
+    const group = workGroupOf(routing, ctx.chat?.id);
+    if (!group) return;
     let sent;
     try {
-      sent = await api.sendMessage(routing.team.chatId, reviewer.topicPrompt(from.id, reviewerName(from), reviewer.casePromptTopic), {
-        message_thread_id: routing.team.topicId,
+      sent = await api.sendMessage(group.chatId, reviewer.topicPrompt(from.id, reviewerName(from), reviewer.casePromptTopic), {
+        message_thread_id: group.topicId,
         reply_markup: { force_reply: true, selective: true },
         disable_notification: true,
       });
@@ -233,22 +269,22 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
   }
 
   /** Runs /case with the answer, so a confidential reference gets the same generic reply as a typed one. */
-  async function answerCasePrompt(ctx: BotContext, key: string, prompt: PendingPrompt, topic: boolean): Promise<void> {
+  async function answerCasePrompt(ctx: BotContext, key: string, prompt: PendingPrompt, group: WorkGroup | undefined): Promise<void> {
     const msg = ctx.message!;
     const text = msg.text?.trim() ?? '';
     if (!normalizeReference(text)) {
-      if (topic) {
+      if (group) {
         await quietDelete(ctx.chat!.id, msg.message_id);
-        await deps.topicCase(text);
+        await deps.topicCase(group, text);
       } else {
-        await ctx.reply(reviewer.caseUsage);
+        await ctx.reply(reviewer.caseUsage, SILENT);
       }
       return;
     }
     prompts.close(key, prompt);
     await quietDelete(prompt.chatId, prompt.messageId);
     await quietDelete(ctx.chat!.id, msg.message_id);
-    if (topic) await deps.topicCase(text);
+    if (group) await deps.topicCase(group, text);
     else await caseInPrivate(ctx, text);
   }
 
@@ -257,8 +293,9 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     key: string,
     prompt: TextPrompt,
     record: CaseRecord,
-    topic: boolean,
+    group: WorkGroup | undefined,
   ): Promise<void> {
+    const topic = group !== undefined;
     const msg = ctx.message!;
     const say = (text: string) => (topic ? managerHint(ctx, text) : hint(ctx, text));
     const text = msg.text?.trim();
@@ -268,7 +305,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       return;
     }
 
-    const cardChat = cardChatOf(routing, record, ctx.from!.id);
+    const cardChat = cardChatOf(ctx);
     let failure: string | null = null;
     let cardCurrent = true;
     if (prompt.action === 'impl' || prompt.action === 'decl') {
@@ -282,7 +319,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         prompts.close(key, prompt);
         await quietDelete(prompt.chatId, prompt.messageId);
         await quietDelete(ctx.chat!.id, msg.message_id);
-        await confirm(ctx, reviewer.alreadySaved, topic);
+        await confirm(ctx, reviewer.alreadySaved, group);
         return;
       }
       if (!result.ok) failure = reviewer.caseMissing;
@@ -307,29 +344,31 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     }
     await quietDelete(prompt.chatId, prompt.messageId);
     await quietDelete(ctx.chat!.id, msg.message_id);
-    await confirm(ctx, reviewer.answerSaved(prompt.action, record.reference), topic);
+    const target = group ? await delivery.groupTarget(record.id, group.chatId) : IN_PRIVATE;
+    await confirm(ctx, reviewer.answerSaved(prompt.action, record.reference, target), group);
   }
 
   composer.on('message', async (ctx, next) => {
-    if (ctx.chat.id !== routing.team.chatId) return next();
+    const group = workGroupOf(routing, ctx.chat.id);
+    if (!group) return next();
     const replyTo = ctx.message.reply_to_message;
     if (!replyTo || replyTo.from?.id !== ctx.me.id) return;
-    const inTopic = ctx.message.message_thread_id === routing.team.topicId;
+    const inTopic = ctx.message.message_thread_id === group.topicId;
     const key = PromptBook.key(ctx.chat.id, replyTo.message_id);
     await prompts.purge();
     const prompt = prompts.get(key) ?? (inTopic ? await recoverPrompt(ctx, replyTo, 'topic') : null);
     if (prompt?.action === 'case') {
-      if (!(isManagerInTopic(routing, ctx) && ctx.from.id === prompt.actorId)) {
+      if (!(isActorInTopic(ctx, group) && ctx.from.id === prompt.actorId)) {
         await quietDelete(ctx.chat.id, ctx.message.message_id);
         return;
       }
-      await answerCasePrompt(ctx, key, prompt, true);
+      await answerCasePrompt(ctx, key, prompt, group);
       return;
     }
     if (prompt) {
       const record = await store.findCaseById(prompt.caseId);
       if (!visible(record)) {
-        // Only the manager who pressed the button learns of it.
+        // Only the one who pressed the button learns of it.
         const owner = ctx.from.id === prompt.actorId && inTopic;
         prompts.close(key, prompt);
         await quietDelete(prompt.chatId, prompt.messageId);
@@ -337,22 +376,22 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
         if (owner) await managerHint(ctx, reviewer.caseMissing);
         return;
       }
-      if (!mayAnswer(routing, ctx, record, prompt)) {
+      if (!(await mayAnswer(routing, delivery, ctx, record, prompt))) {
         await quietDelete(ctx.chat.id, ctx.message.message_id);
         return;
       }
-      await completeAnswer(ctx, key, prompt, record, true);
+      await completeAnswer(ctx, key, prompt, record, group);
       return;
     }
     const expiredCase = Boolean(replyTo.text && CASE_PROMPT_MATCHERS.topic.test(replyTo.text));
     if (expiredCase || replyTo.text?.toLowerCase().includes(PROMPT_MARKER)) {
       if (!inTopic) return;
-      const manager = isManagerInTopic(routing, ctx);
+      const acting = isActorInTopic(ctx, group);
       await quietDelete(ctx.chat.id, ctx.message.message_id);
-      if (manager) await managerHint(ctx, expiredCase ? reviewer.casePromptExpired : reviewer.promptExpired);
+      if (acting) await managerHint(ctx, expiredCase ? reviewer.casePromptExpired : reviewer.promptExpired);
       return;
     }
-    if (!isManagerInTopic(routing, ctx)) return;
+    if (!isActorInTopic(ctx, group)) return;
     const copy = await store.findCardByMessage(ctx.chat.id, replyTo.message_id);
     if (copy) await managerHint(ctx, reviewer.useButtons);
   });
@@ -365,7 +404,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
     const prompt = prompts.get(key) ?? (await recoverPrompt(ctx, replyTo, 'dm'));
     if (prompt?.action === 'case') {
       if (ctx.from.id !== prompt.actorId || !isStaff(routing, ctx.from.id)) return next();
-      await answerCasePrompt(ctx, key, prompt, false);
+      await answerCasePrompt(ctx, key, prompt, undefined);
       return;
     }
     if (!prompt) {
@@ -380,7 +419,7 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       const copy = await store.findCardByMessage(ctx.chat.id, replyTo.message_id);
       if (!copy) return next();
       const record = await store.findCaseById(copy.caseId);
-      if (visible(record) && isAuthorized(routing, ctx, record)) await hint(ctx, reviewer.useButtons);
+      if (visible(record) && (await isAuthorized(routing, delivery, ctx, record))) await hint(ctx, reviewer.useButtons);
       return;
     }
     const record = await store.findCaseById(prompt.caseId);
@@ -390,11 +429,11 @@ export function reviewerFlow(deps: ReviewerDeps): ReviewerFlow {
       await hint(ctx, reviewer.caseMissing);
       return;
     }
-    if (!mayAnswer(routing, ctx, record, prompt)) {
+    if (!(await mayAnswer(routing, delivery, ctx, record, prompt))) {
       await hint(ctx, reviewer.notAuthorized);
       return;
     }
-    await completeAnswer(ctx, key, prompt, record, false);
+    await completeAnswer(ctx, key, prompt, record, undefined);
   });
 
   return { composer, purgePrompts: () => prompts.purge(), askCaseReference };

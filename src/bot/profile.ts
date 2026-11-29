@@ -48,6 +48,8 @@ export async function syncProfile(api: Api, logger: Logger, routing: RoutingConf
     commands: false,
     groupCommands: false,
     adminCommands: false,
+    confidentialGroupCommands: false,
+    confidentialAdminCommands: false,
     managerMenus: 0,
     reviewerMenus: 0,
     shortDescription: false,
@@ -71,6 +73,23 @@ export async function syncProfile(api: Api, logger: Logger, routing: RoutingConf
     result.adminCommands = await syncCommands(api, groupAdminCommands, { type: 'chat_administrators', chat_id: teamChat });
   } catch (error) {
     logError(logger, error, 'admin_commands_sync_failed');
+  }
+
+  const confidential = routing.sensitive?.chatId;
+  if (confidential !== undefined) {
+    try {
+      result.confidentialGroupCommands = await syncCommands(api, groupCommands, { type: 'chat', chat_id: confidential });
+    } catch (error) {
+      logError(logger, error, 'confidential_group_commands_sync_failed');
+    }
+    try {
+      result.confidentialAdminCommands = await syncCommands(api, groupAdminCommands, {
+        type: 'chat_administrators',
+        chat_id: confidential,
+      });
+    } catch (error) {
+      logError(logger, error, 'confidential_admin_commands_sync_failed');
+    }
   }
 
   for (const menu of privateMenus(routing)) {

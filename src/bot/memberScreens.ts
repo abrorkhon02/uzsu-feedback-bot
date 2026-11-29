@@ -142,7 +142,7 @@ function navRow(routing: RoutingConfig, keyboard: InlineKeyboard, step: BuilderS
 }
 
 function memberRoute(routing: RoutingConfig, target: Pick<CaseRecord, 'routeKey' | 'department' | 'region'>): string {
-  if (target.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitive;
+  if (target.routeKey === SENSITIVE_ROUTE) return routeLabel.sensitiveMember;
   if (target.routeKey === GLOBAL_ROUTE) return routeLabel.global;
   if (target.routeKey !== TEAM_ROUTE) return target.routeKey;
   const name = target.department
@@ -157,7 +157,8 @@ function previewText(routing: RoutingConfig, draft: Draft): string {
   lines.push(field(labels.type, esc(caseKindLabel(d.type, d.sentiment, memberTypeLabel))));
   lines.push(field(labels.to, esc(memberRoute(routing, { routeKey: d.routeKey, department: d.department ?? null, region: d.region ?? null }))));
   lines.push(field(labels.sentAs, d.anonymous ? labels.anonymous : labels.withYourName));
-  const who = d.routeKey === SENSITIVE_ROUTE ? seenBy.sensitive : d.routeKey === GLOBAL_ROUTE ? seenBy.global : seenBy.team;
+  const seen = seenBy(routing.sensitive !== undefined);
+  const who = d.routeKey === SENSITIVE_ROUTE ? seen.sensitive : d.routeKey === GLOBAL_ROUTE ? seen.global : seen.team;
   lines.push(field(labels.seenBy, who));
   lines.push('', esc(d.body));
   if (d.solution) lines.push('', bold(`${labels.proposedSolution}:`), esc(d.solution));
@@ -185,7 +186,7 @@ export function screen(
         .text(buttons.typePerson, cb('m:type:PERSON'))
         .row()
         .text(buttons.typeCompliance, cb('m:type:COMPLIANCE'));
-      return { text: `${head}${member.chooseType}`, keyboard };
+      return { text: `${head}${member.chooseType(routing.sensitive !== undefined)}`, keyboard };
     case 'choose_department': {
       const lines = routing.departments.map((dept) => {
         const shown = memberDepartment(dept.key, dept.label);
@@ -204,7 +205,7 @@ export function screen(
     }
     case 'choose_route':
       keyboard.text(buttons.routeSensitive, cb('m:route:sensitive')).row().text(buttons.routeGlobal, cb('m:route:global'));
-      return { text: `${head}${member.chooseRoute}`, keyboard: nav() };
+      return { text: `${head}${member.chooseRoute(routing.sensitive !== undefined)}`, keyboard: nav() };
     case 'choose_identity':
       keyboard.text(buttons.named, cb('m:id:named')).text(buttons.anonymous, cb('m:id:anon'));
       return { text: `${head}${member.chooseIdentity}`, keyboard: nav() };
@@ -258,7 +259,8 @@ export function statusView(routing: RoutingConfig, record: CaseRecord, events: C
   if (history.length > 0) blocks.push(`\n${bold(`${labels.history}:`)}`, ...history);
   const replies = events.filter((e) => e.kind === 'PUBLIC_REPLY' && e.text);
   if (replies.length > 0) {
-    blocks.push(`\n${member.repliesTitle}`, ...replies.map((e) => member.replyEntry(shortDate(e.occurredOn, year), e.text!)));
+    const entries = replies.map((e, i) => `${i > 0 ? '\n' : ''}${member.replyEntry(shortDate(e.occurredOn, year), e.text!)}`);
+    blocks.push(`\n${member.repliesTitle}`, ...entries);
   }
   return packBlocks(blocks);
 }

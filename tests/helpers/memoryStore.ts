@@ -1,5 +1,6 @@
 import type {
   CardCopy,
+  CardKind,
   CardNotice,
   NewCardCopy,
   NewCardNotice,
@@ -134,6 +135,12 @@ export class MemoryCaseStore implements CaseStore {
       return Promise.reject(error instanceof Error ? error : new Error('release failed'));
     }
     return Promise.resolve(true);
+  }
+
+  public listGroupCards(kind: CardKind, caseIds: string[]): Promise<CardCopy[]> {
+    return Promise.resolve(
+      [...this.cards.values()].filter((c) => c.kind === kind && caseIds.includes(c.caseId)).map((c) => ({ ...c })),
+    );
   }
 
   public listCards(caseId: string): Promise<CardCopy[]> {
@@ -364,6 +371,7 @@ export class MemoryCaseStore implements CaseStore {
     if (row.deliveryPending) throw new Error('a case gets copies only once released to reviewers');
     const allowed =
       (copy.kind === 'TEAM_CARD' && row.routeKey === 'team' && copy.chatId < 0) ||
+      (copy.kind === 'SENSITIVE_CARD' && row.routeKey === 'sensitive' && copy.chatId < 0) ||
       (copy.kind === 'DM_CARD' && ['sensitive', 'global'].includes(row.routeKey) && copy.chatId > 0 && copy.threadId === null);
     if (!allowed) throw new Error('card copy kind not allowed for this route');
   }

@@ -15,8 +15,8 @@ later.
 |---|---|---|
 | `IDEA` | The problem noticed, then how to fix it (two prompts) | Team topic, with the chosen department on the card |
 | `FEEDBACK` | Mostly positive or negative, then what happened | Team topic, with the chosen department (and region) on the card |
-| `PERSON` ("Working with someone") | A conflict or concern involving a specific person, described as facts about the situation | Sensitive reviewers, each by private message |
-| `COMPLIANCE` | Money, data protection, safety, unfair advantages, rules or elections | Sensitive reviewers, each by private message |
+| `PERSON` ("Working with someone") | A conflict or concern involving a specific person, described as facts about the situation | Sensitive reviewers, in the confidential group's topic (or each by private message) |
+| `COMPLIANCE` | Money, data protection, safety, unfair advantages, rules or elections | Sensitive reviewers, in the confidential group's topic (or each by private message) |
 
 The type step describes each type in one line and states who reads ideas and
 feedback and who reads confidential cases.
@@ -32,7 +32,7 @@ Three routes, stored on each case as its route key:
 | Route key | Types | Where the card goes | Who may act |
 |---|---|---|---|
 | `team` | `IDEA`, `FEEDBACK` | One card in the leadership team chat, in its "Internal Feedback" forum topic | `managers` |
-| `sensitive` | `PERSON`, `COMPLIANCE` | One card in the private chat of each `sensitiveReviewers` member | `sensitiveReviewers` |
+| `sensitive` | `PERSON`, `COMPLIANCE` | One card in the confidential group's forum topic (`routing.sensitive`); without that group, or while it fails its membership check, one card in the private chat of each `sensitiveReviewers` member (see "The confidential group") | `sensitiveReviewers` |
 | `global` | `PERSON`, `COMPLIANCE` ("UzSU Global only") | One card in the private chat of each `globalReviewers` member | `globalReviewers` |
 
 Membership, as set by the routing redesign:
@@ -44,18 +44,86 @@ Membership, as set by the routing redesign:
   feedback.
 
 Nothing of a `sensitive` or `global` case reaches the team chat: no card, no
-notice, no reference. The database enforces this: a case's copies must match
-its route, a case's type and route can never change after it is created,
-and a `PERSON` or `COMPLIANCE` case can never hold a team-chat copy. The
-department and region of an idea or feedback case are case fields
-shown on its card; they do not select a chat.
+notice, no reference. Nothing of a `team` or `global` case reaches the
+confidential group. The database enforces the copies: a case's copies must
+match its route (`TEAM_CARD` for a team case; `SENSITIVE_CARD`, the card in
+the confidential group, and `DM_CARD` for a sensitive case; `DM_CARD` only
+for a global case), a case's type and route can never change after it is
+created, and a `PERSON` or `COMPLIANCE` case can never hold a team-chat
+copy. The department and region of an idea or feedback case are case
+fields shown on its card; they do not select a chat.
 
-What the member is told, in the preview and in `/privacy`:
+What the member is told, in the type step, the reviewer choice, the preview
+("Seen by") and `/privacy`:
 
 - ideas and feedback: seen by the UzSU Executives & Leadership Team;
-- `PERSON` and `COMPLIANCE`: seen only by the Secretary-General, the Deputy
-  Secretary-General and the UzSU Global Chairperson;
-- "UzSU Global only": seen only by the UzSU Global Chairperson.
+- `PERSON` and `COMPLIANCE`, with a confidential group configured: seen only
+  by "a private group of the Secretary-General, the Deputy Secretary-General
+  and the UzSU Global Chairperson", by private message if that group is not
+  available; without one: seen only by the Secretary-General, the Deputy
+  Secretary-General and the UzSU Global Chairperson, each by private message;
+- "UzSU Global only": seen only by the UzSU Global Chairperson (with a
+  confidential group configured the copy adds "by private message").
+
+## The confidential group
+
+`routing.sensitive` (`{ chatId, topicId }`, the same shape as `team`) names a
+forum topic of a private group that holds the sensitive reviewers and the
+bot only. It is optional: without it, confidential cases go by private
+message as described under "Reviewer flow". It must not be the team chat
+and must not be listed in `standbyChats`; the config validation refuses
+both.
+
+With it, a `sensitive` case gets one card in that topic instead of one card
+per reviewer. The card, its buttons, the text-action prompts (Implemented,
+Declined, Reply, Note: a prompt under the card addressed to the presser,
+answered by the presser only, cleaned up after the answer, with the short
+confirmation, and recovered after a restart), `/case` (repost with deletion
+of the old card, the bare `/case` prompt, the uniform "no case" reply), the
+switches (`/takeanap`, `/wakeup`, `/shutup`, `/speak`, `/vibecheck`, kept for
+this chat) and a pinned board work there exactly as in the team topic, with
+`sensitiveReviewers` in place of `managers`. The team chat never sees
+anything of a confidential case, and the confidential group never sees a
+team or global case: a reference to a team case there, or to a confidential
+case in the team topic, gets the uniform "no case" reply. "UzSU Global only"
+cases always go by private message to `globalReviewers`.
+
+Membership guard. Before the bot posts or edits anything about a
+confidential case in the group (a card, a repost, a notice, a card edit, a
+prompt, the board), it checks that the group holds exactly the configured
+`sensitiveReviewers` plus the bot: `getChatMemberCount` must equal the number
+of sensitive reviewers plus one, and `getChatMember` must find each reviewer
+as member, administrator or creator. Since the bot is a member itself, an
+equal count with every reviewer present leaves room for nobody else. A
+result is reused for at most 60 seconds, so each delivery re-checks within a
+minute. When the check fails, or Telegram refuses one of the reads:
+
+- nothing is posted or edited in the group (the copy there keeps what it
+  owes as pending, and every other call that would post there is refused
+  before it reaches Telegram, logged as `SensitiveGroupBlockedError`);
+- the case is delivered by private message to each sensitive reviewer, on
+  the private-message path with its pending and retry rules: a private copy
+  is added for every sensitive reviewer, and from then on the case keeps its
+  private copies besides the group copy, and every action updates both;
+- each sensitive reviewer is warned once per failure episode by private
+  message: "The confidential group has members other than the three
+  reviewers; confidential cases go by private message until this is
+  fixed."; the episode ends with the next check that passes
+  (`sensitive_group_guard_recovered` in the log), and a later failure warns
+  again. The episode is kept in memory: after a restart the first failure
+  warns again;
+- the failure is logged as `sensitive_group_guard_failed` with counts only
+  (`members`, `expected`, `missingReviewers`), or by error name and code,
+  never with ids or names;
+- a text action pressed on the group card answers with an alert ("The
+  confidential group has other members right now. The case was sent to
+  your private chat with the bot.") and the case goes to each reviewer
+  privately; `/case` in the group sends it privately too, and posts nothing.
+
+Once the group passes again, the hourly batch posts the group cards,
+notices and edits that waited, and the board. A case that never reached the
+group (its card waited while the check failed) is posted there then, and
+also keeps its private copies.
 
 ## Departments
 
@@ -77,7 +145,8 @@ keyed by the department key), in the department step, the preview and
 member entry is shown to members by its config label.
 
 Departments and regions, the team chat id and its forum topic id (both
-required: managers act only from that topic), and the three reviewer lists (Telegram user ids) live in `config/routing.json`, validated
+required: managers act only from that topic), the optional confidential
+group (`sensitive`: chat id and topic id), and the three reviewer lists (Telegram user ids) live in `config/routing.json`, validated
 at boot. Each list must be non-empty; one person may sit on several lists
 (the Chairperson is on both `sensitiveReviewers` and `globalReviewers`).
 Changing any of it is a config edit and a restart.
@@ -117,10 +186,12 @@ Changing any of it is a config edit and a restart.
 6. `/status <key>`, "Check a case", or a key pasted while no step expects
    text, shows the case: its status, its details, and its history with one
    entry per status change, added detail and the withdrawal ("5 Oct: 🛠 In
-   progress"; a result or reason follows the status line as "Result:" or
-   "Reason:" on its own line and the text in a blockquote). Public replies
-   follow in their own section, "💬 Replies from the UzSU Germany team" in
-   bold, each reply as its date in italics and the text in a blockquote.
+   progress"; a result or reason follows the status line after a blank
+   line, as "Result:" or "Reason:" on its own line and the text in a
+   blockquote). Public replies follow in their own section, "💬 Replies
+   from the UzSU Germany team" in bold, each reply as one blockquote holding
+   the text and, on its last line, the date in italics, with a blank line
+   between replies.
    Reviewer text is always escaped. A view longer than one message is split
    between entries only, so a quoted text is never cut across two messages.
    After a wrong key the bot keeps waiting for a key. An open case offers
@@ -164,15 +235,33 @@ translation later is a copy change.
 
 ## Case links
 
-Every case reference the bot writes (the confirmation, pushes, the status
-view header, reviewer cards, prompts, relays, notices, the pinned board and
-`/whatsup`) is a link to `https://t.me/<bot username>?start=case_<REF>`,
-with the bot's own username from its getMe answer (read at startup before
-anything is sent). Telegram cannot combine code and a link, so the
-reference is plain link text; the access key stays in code with its copy
-button. Link previews are off for every message and edit unless a call
-sets them. Length limits count the visible text, so the links do not
-shorten the cards, the board or the views.
+Every case reference the bot writes is a link, chosen by where the message
+goes (`caseRef` in `src/text.ts`, the one place this is decided):
+
+- in a private chat (the confirmation, pushes, the status view, `/whatsup`
+  in a manager's private chat, reviewers' private-chat prompts, relays and
+  notices, and the read-only view a manager or a sensitive reviewer gets
+  from `/case`): a link
+  to `https://t.me/<bot username>?start=case_<REF>`, with the bot's own
+  username from its getMe answer (read at startup before anything is
+  sent);
+- in a group the bot works in, the team chat or the confidential group (the
+  pinned board and its fallback list, prompts and saved notes in the topic,
+  and notices under a card there): a link to the case's live card message
+  in that same group,
+  `https://t.me/c/<chat id without -100>/<topic id>/<message id>`, so a tap
+  stays in the group. A link is made only to a card in the chat the message
+  goes to, never into another group. A case without a live card message
+  there (held by a nap or pending delivery) is plain text; a confidential
+  case is never named in the team chat at all, and a team case never in the
+  confidential group. The board looks the card messages up in one query;
+- on a card itself: plain text.
+
+Telegram cannot combine code and a link, so the reference is plain link
+text; the access key stays in code with its copy button. Link previews are
+off for every message and edit unless a call sets them. Length limits count
+the visible text, so the links do not shorten the cards, the board or the
+views.
 
 `/start case_<REF>` in a private chat:
 
@@ -219,10 +308,11 @@ to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
   status is now 👀 Seen." or "Reply on your case UZ-XXXX:" with the reply
   in a blockquote). Two or more read "Updates on your case UZ-XXXX:", then
   one block per update ("• Status: 🛠 In progress"; "• Status: ✅
-  Implemented", then "Result:" on its own line and the text in a
-  blockquote; "• Reply:" with the text in a blockquote), separated by blank
-  lines, and the signature. A single closing push puts "Result:" or
-  "Reason:" on its own line and the text in a blockquote as well.
+  Implemented", a blank line, then "Result:" on its own line and the text
+  in a blockquote; "• Reply:" with the text in a blockquote), separated by
+  blank lines, and the signature. A single closing push puts "Result:" or
+  "Reason:" after a blank line, on its own line, and the text in a
+  blockquote as well.
   A combined message longer than Telegram allows is split into several, in
   order, without leaving an update out. A pending status is left out only
   when a later status or the withdrawal already overtook it outside this
@@ -240,8 +330,11 @@ to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
 ## Reviewer flow
 
 - A card is posted per case. A `team` case has one card in the team topic.
-  A `sensitive` or `global` case has its own copy of the card in each
-  reviewer's private chat with the bot.
+  A `sensitive` case has one card in the confidential group's topic when
+  one is configured (see "The confidential group"). A `global` case, and a
+  `sensitive` case without a confidential group or while the group fails
+  its membership check, has its own copy of the card in each reviewer's
+  private chat with the bot.
 - The card shows the reference and type, the department and region (or who
   a confidential case was sent to), the status, the submitter (or
   "Anonymous" with the date), the text, the closing result or reason, every
@@ -267,9 +360,12 @@ to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
     replying to the prompt is deleted and ignored, without a message about
     it. Buttons on a card reposted with `/case` behave the same way. The
     manager does not need to have started the bot;
-  - a `sensitive` or `global` card: the prompt goes to the reviewer's
-    private chat with the bot, and nothing is posted in the team chat. A
-    reviewer who never started the bot gets an alert on the button.
+  - a card in the confidential group: the same as a team card, in that
+    group's topic, for the sensitive reviewer who pressed the button;
+  - a card in a reviewer's private chat (`sensitive` or `global`): the
+    prompt goes to the reviewer's private chat with the bot, and nothing is
+    posted in a group. A reviewer who never started the bot gets an alert
+    on the button.
   Once the answer is saved and the card shows it, the bot deletes its prompt
   and the reviewer's answer and sends one short silent note in the same
   chat (the topic thread for a team prompt), deleted after 10 seconds:
@@ -307,11 +403,13 @@ to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
   a private-chat card, the other reviewers' copies are edited too and each of
   them also receives a short reply under their copy naming who did what (a
   status change, a public reply with its text, or an internal note with its
-  text), since an edit alone does not notify them.
+  text), since an edit alone does not show them the change. The reply is silent.
 - Authorization is by allowlist and by place, never by group membership:
   - a `team` card only from the team topic, by a user in `managers`;
-  - a `sensitive` card only from the reviewer's own private chat with the
-    bot, by a user in `sensitiveReviewers`;
+  - a `sensitive` card in the confidential group only from its topic, by a
+    user in `sensitiveReviewers`;
+  - a `sensitive` card in a private chat only from the reviewer's own
+    private chat with the bot, by a user in `sensitiveReviewers`;
   - a `global` card only from the reviewer's own private chat, by a user in
     `globalReviewers`.
   A press from anyone else, or from anywhere else, gets a short "not
@@ -344,9 +442,16 @@ to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
     as at Telegram's limit, so the card and the line after it fit in one
     message. Nothing is sent to the team chat and no copy is recorded. A repeated `/case` for the same case deletes
     the previous view while the bot still remembers it (memory only);
+  - in the confidential group's topic, by a sensitive reviewer, for a
+    confidential case: as in the team topic (the card posted again, the old
+    card message deleted; any other reference gets the uniform reply);
   - in a sensitive or global reviewer's private chat, for a case of their
-    route: their copy is posted again there with its buttons and the
-    details, and the previous card message of that copy is deleted;
+    route with a private copy for them: their copy is posted again there
+    with its buttons and the details, and the previous card message of that
+    copy is deleted; a confidential case that lives only in the confidential
+    group is shown read-only, as a manager sees a team card, with a link to
+    the live card in the group ("Open the live card in the confidential
+    group");
   - any other request from a reviewer in a private chat gets one uniform
     answer that reveals nothing about the case; someone who reviews
     nothing gets the member flow's usual answer;
@@ -455,12 +560,13 @@ submission. Reviewers see name, username and timestamp on the card.
 - Cases in `IMPLEMENTED`, `DECLINED` or `WITHDRAWN` are deleted 12 months after
   closing, with their events. A daily job enforces it.
 - Before deleting a case, the job makes a best-effort attempt to delete every
-  current copy of its card, in the team topic and in reviewers' private
-  chats. Telegram lets a bot delete a message only within 48 hours of sending
+  current copy of its card, in the team topic, in the confidential group and
+  in reviewers' private chats. Telegram lets a bot delete a message only within 48 hours of sending
   it, so for a year-old card the attempt normally fails.
-- Cards, notices and the reviewers' other messages in the team chat and in
-  reviewers' private chats are cleared by the team chat admins and by the
-  reviewers, by hand or with Telegram's auto-delete timer. `/privacy` says
+- Cards, notices and the reviewers' other messages in the team chat, in the
+  confidential group and in reviewers' private chats are cleared by the
+  group admins and by the reviewers, by hand or with Telegram's auto-delete
+  timer. `/privacy` says
   so. Forced-reply prompts, the answers to them and short hints are deleted
   by the bot where it may (see Reviewer flow).
 - `/privacy` shows the privacy notice: what is stored for named and anonymous
@@ -470,8 +576,15 @@ submission. Reviewers see name, username and timestamp on the card.
 
 The team chat holds the leadership and executives only. The switches
 (`/takeanap`, `/wakeup`, `/shutup`, `/speak`, `/vibecheck`) are kept per
-chat and act on the chat they are sent in: the team topic is one chat, and
-each reviewer's private chat with the bot is its own. `/case` is
+chat and act on the chat they are sent in: the team topic is one chat, the
+confidential group another, and each reviewer's private chat with the bot
+is its own. Everything below about the team topic holds for the
+confidential group's topic too, for confidential cases and with
+`sensitiveReviewers` in place of `managers` (see "The confidential group"):
+there `/takeanap` answers "Taking a nap. New cases in this topic wait until
+/wakeup. Private-chat cases are not affected.", `/shutup` answers for "this
+chat", `/vibecheck` counts the open confidential cases, and `/help` names
+the reviewers. `/case` is
 answered where it is sent too. The open cases list and every other answer
 meant for one manager live in that manager's private chat with the bot, so
 each manager opens the bot and presses Start once. The team topic keeps the
@@ -494,9 +607,12 @@ In the team topic (anywhere else in the team chat commands are ignored):
 
 - `/whatsup`, from anyone in the topic: the command is deleted (with the
   "Delete messages" right), the board is brought up to date and pinned
-  again. Nothing new is posted. When the board cannot be pinned (no "Pin
-  messages" right), the list is posted once and deletes itself after 2
-  minutes.
+  again; no new board is posted. A short silent message, "📋 The pinned
+  board is updated. Tap here to see it.", follows as a reply to the board
+  message, so tapping its quote jumps to the board, and deletes itself
+  after 30 seconds. When the board cannot be pinned (no "Pin messages"
+  right), the list is posted once and deletes itself after 2 minutes, and
+  no pointer is sent.
 - `/takeanap`, `/wakeup`, `/shutup`, `/speak` and `/vibecheck`, from
   managers only: the command is deleted, the switch applies to the whole
   team chat, and the answer is posted silently in the topic and deletes
@@ -547,12 +663,28 @@ these commands in a private chat gets the member flow's usual answer.
   memory only; after a restart during a nap the held items post by
   submission date. Cards already posted may still be acted on, and `/case`
   still posts a card on request.
-- `/shutup` in the team topic: every bot message to the team chat is sent
+- Notifications. Every message the bot sends to reviewers is silent
+  (`disable_notification`), in the team chat, the confidential group and
+  reviewers' private chats alike: notices about added details and
+  withdrawals, relays, `/case` re-posts, the board and its pointer,
+  `/help`, `/vibecheck`, the switch confirmations, welcomes, group-guard
+  warnings, prompts and hints. The one exception is the message that
+  delivers a new case: the team card, the confidential group card and each
+  reviewer DM card notify. A card released by `/wakeup` is such a delivery
+  and notifies; notices released by `/wakeup` stay silent. Messages to
+  members (confirmations, status updates, replies) notify, also when the
+  member is a reviewer.
+  The rule is applied where the message is sent. The delivery code marks
+  only a new case's first card as announcing; the API layer makes a message
+  to the team chat or the confidential group silent unless the call
+  announces, and each reviewer-facing call to a private chat is marked
+  silent at its call site, because a reviewer's private chat also receives
+  member messages.
+- `/shutup` in the team topic: an announcing card to the team chat is sent
   without a notification. In a reviewer's or manager's private chat: every
-  bot message to that chat (cards, notices, relays, hints, member answers)
-  is sent without a notification. Other chats are not affected. With
-  `/speak` (the default) new cards and notices notify. Edits never notify,
-  and prompts, hints, confirmations and the board are always silent.
+  bot message to that chat that would notify (announcing cards and member
+  messages) is sent without a notification. Other chats are not affected.
+  With `/speak` (the default) new case cards notify. Edits never notify.
 - `/whatsup` lists the open team cases (received, seen, in progress), one
   line each: reference, type, department, status and age in days. It never
   shows a submitter or a confidential case. At most 30 lines, then
@@ -566,12 +698,17 @@ these commands in a private chat gets the member flow's usual answer.
 
 The open-cases board:
 
-- One bot message in the team topic, posted and pinned silently. It reads
+- One bot message in the team topic, posted and pinned silently, and one
+  in the confidential group's topic for confidential cases (the same
+  format, without the department column, since confidential cases have
+  none; its totals count the closed confidential cases). It reads
   "📋 Open cases (N)", then one line per open team case whose card is in
   the topic (reference, type, department, status, age in days, author), at
   most 30 lines and then "and N more". The author is the submitter's
   display name (cut to 32 characters) for a named case, as on the team
-  card, and "anonymous" otherwise; usernames and ids never appear.
+  card, and "anonymous" otherwise; usernames and ids never appear. Each
+  reference links to that case's card message in the topic (see "Case
+  links").
 - Then "Closed in the last 30 days": team cases (Implemented, Declined,
   Withdrawn) whose card is in the topic and whose close date (`closed_on`,
   a Berlin calendar date) is today or one of the 29 days before, newest
@@ -614,7 +751,9 @@ Command menus, set at startup and written only when they differ:
   (one menu per id, once for an id in both lists): /takeanap, /wakeup,
   /shutup, /speak, /vibecheck, /case, then the member commands;
 - the team chat: /whatsup and /help for everyone, and /whatsup, /takeanap,
-  /wakeup, /shutup, /speak, /vibecheck, /case and /help for its admins.
+  /wakeup, /shutup, /speak, /vibecheck, /case and /help for its admins;
+- the confidential group, when configured: the same two menus as the team
+  chat.
 
 A menu only shows commands; who may use them is decided by the routing
 lists. The hidden aliases keep working but appear in no menu. A failing menu
@@ -622,9 +761,10 @@ is logged by name and code, never with an id.
 
 Other rules for managers:
 
-- The per-chat switches and the board are stored in the `bot_settings`
+- The per-chat switches and the boards are stored in the `bot_settings`
   table and survive a restart: `paused:<chat id>` and `quiet:<chat id>`
-  per chat, and `team_board`. Before the switches were kept per chat, the
+  per chat, `team_board` for the team topic's board and
+  `board:<chat id>` for the confidential group's. Before the switches were kept per chat, the
   team chat's were stored as `team_paused` and `team_quiet`; those rows
   still apply to the team chat until its per-chat key is first written.
 - Text actions on a team card (Implemented, Declined, Reply, Note) are
@@ -640,10 +780,11 @@ Other rules for managers:
   buttons under the case to reply or add a note" in their private chat (in
   the topic for 30 seconds if the private chat is not open).
 - On any update from a group or channel other than the configured team chat
-  (being added, a command, a button press on an old card, a message), the
-  bot leaves it at once without posting or handling the update, and logs
-  only that it did, never the chat id. This covers an old team chat after
-  a move.
+  and confidential group (being added, a command, a button press on an old
+  card, a message), the bot leaves it at once without posting or handling
+  the update, and logs only that it did, never the chat id. This covers an
+  old team chat after a move. A group in `standbyChats` is ignored without
+  leaving.
 
 ## Runtime
 
@@ -654,15 +795,16 @@ Other rules for managers:
   A one-minute timer drops expired sessions and deletes expired reviewer
   prompts.
 - At startup the bot sets its command menus (private chats, each manager's
-  and each reviewer's private chat, the team chat and its admins), its
+  and each reviewer's private chat, the team chat and its admins, the
+  confidential group and its admins), its
   short description and
   its description, each only when it differs from the current one.
 - Updates received: messages, button presses, and the bot's own membership
   changes (to leave unknown groups).
 - The `bot_settings` table holds the per-chat pause and silent mode flags
-  (the team chat, and the private chats of managers and reviewers; never a
-  member's chat) and the board's chat and message id only: no member
-  identities, no case data. While a chat naps, the hourly job leaves the
+  (the team chat, the confidential group, and the private chats of managers
+  and reviewers; never a member's chat) and each board's chat and message
+  id only: no member identities, no case data. While a chat naps, the hourly job leaves the
   items held for it alone; `/wakeup` there posts them.
 - Host: the UzSU Hetzner server, under its own Linux user, its own PM2 process
   and its own database and role. It shares nothing with the Verify app.

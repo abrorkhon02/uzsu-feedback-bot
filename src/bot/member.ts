@@ -64,7 +64,7 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     await ctx.reply(member.myId(ctx.from.id), { reply_markup: menuKeyboard() });
   });
 
-  const showPrivacy = (ctx: BotContext) => sendMenu(ctx, member.privacy(routing.privacyContact));
+  const showPrivacy = (ctx: BotContext) => sendMenu(ctx, member.privacy(routing.privacyContact, routing.sensitive !== undefined));
   priv.command('privacy', showPrivacy);
   priv.hears(menu.privacy, showPrivacy);
 

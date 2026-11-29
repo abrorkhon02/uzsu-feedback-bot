@@ -1,4 +1,4 @@
-import { dmRecipients, TEAM_ROUTE } from '../config';
+import { dmRecipients, workGroupOf } from '../config';
 import type { RoutingConfig } from '../config.types';
 import type { CaseStore } from '../store/store.types';
 import type { PostingOrderOptions } from './heldOrder.types';
@@ -26,6 +26,7 @@ export class HeldOrder {
     options: PostingOrderOptions = {},
   ): Promise<string[]> {
     const chatId = options.chatId ?? this.routing.team.chatId;
+    const group = workGroupOf(this.routing, chatId);
     const order = this.held.get(chatId) ?? [];
     const rank = (id: string) => {
       const index = order.indexOf(id);
@@ -35,9 +36,7 @@ export class HeldOrder {
       caseIds.map(async (id) => ({ id, record: await this.store.findCaseById(id) })),
     );
     const inChat = (routeKey: string | undefined) =>
-      chatId === this.routing.team.chatId
-        ? routeKey === TEAM_ROUTE
-        : routeKey !== undefined && dmRecipients(this.routing, routeKey).includes(chatId);
+      routeKey !== undefined && (group ? routeKey === group.routeKey : dmRecipients(this.routing, routeKey).includes(chatId));
     return keyed
       .filter((k) => !options.onlyChat || inChat(k.record?.routeKey))
       .sort(

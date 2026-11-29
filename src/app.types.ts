@@ -3,6 +3,7 @@ import type { Bot, Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { Settings } from './services/settings';
 import type { Board } from './services/board';
+import type { SensitiveGroupGuard } from './services/sensitiveGuard';
 import type { PurgingMemoryStorage } from './bot/sessionStorage';
 import type { CaseService } from './services/caseService';
 import type { Delivery } from './services/delivery';
@@ -42,4 +43,7 @@ export interface App {
   syncProfile: () => Promise<ProfileSyncResult>;
   settings: Settings;
   board: Board;
+  /** Idle without routing.sensitive. */
+  sensitiveBoard: Board;
+  guard: SensitiveGroupGuard;
 }

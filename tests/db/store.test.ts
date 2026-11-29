@@ -109,7 +109,7 @@ describe('routing and card copy constraints', () => {
 
   const insertCard = (
     caseId: string,
-    kind: 'TEAM_CARD' | 'DM_CARD',
+    kind: 'TEAM_CARD' | 'DM_CARD' | 'SENSITIVE_CARD',
     chatId: number,
     fields: { threadId?: number | null; messageId?: number | null; pending?: boolean } = {},
   ) =>
@@ -144,6 +144,39 @@ describe('routing and card copy constraints', () => {
         sensitive.id,
       ),
     ).rejects.toThrow(/card copy kind not allowed for this route/);
+  });
+
+  it('allows the confidential group copy for a sensitive case only, beside its private copies', async () => {
+    const team = await released(draft);
+    const sensitive = await released(sensitiveDraft);
+    const global = await released(globalDraft);
+    await expect(insertCard(sensitive.id, 'SENSITIVE_CARD', -1002, { threadId: 11 })).resolves.toBe(1);
+    await expect(insertCard(sensitive.id, 'DM_CARD', 7770001)).resolves.toBe(1);
+    for (const record of [team, global]) {
+      await expect(insertCard(record.id, 'SENSITIVE_CARD', -1002, { threadId: 11 })).rejects.toThrow(
+        /card copy kind not allowed for this route/,
+      );
+    }
+    // A group copy goes to a group, never to a private chat.
+    await expect(insertCard(sensitive.id, 'SENSITIVE_CARD', 7770002)).rejects.toThrow(/case_cards_chat_matches_kind/);
+    // A team copy can never become a confidential group copy, nor the reverse.
+    await expect(insertCard(team.id, 'TEAM_CARD', -1001, { threadId: 7 })).resolves.toBe(1);
+    await expect(
+      prisma.$executeRawUnsafe(`UPDATE case_cards SET kind = 'SENSITIVE_CARD' WHERE case_id = $1::uuid`, team.id),
+    ).rejects.toThrow(/card copy kind not allowed for this route/);
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE case_cards SET kind = 'TEAM_CARD' WHERE case_id = $1::uuid AND kind = 'SENSITIVE_CARD'`,
+        sensitive.id,
+      ),
+    ).rejects.toThrow(/card copy kind not allowed for this route/);
+    // The store lists group copies by kind.
+    expect((await store.listGroupCards('SENSITIVE_CARD', [sensitive.id, team.id])).map((c) => [c.caseId, c.chatId])).toEqual([
+      [sensitive.id, -1002],
+    ]);
+    expect((await store.listGroupCards('TEAM_CARD', [sensitive.id, team.id])).map((c) => c.caseId)).toEqual([team.id]);
+    // Only private copies count as pending DMs.
+    expect(await store.countPendingDms()).toEqual({ cards: 1, notices: 0, reviewers: 1 });
   });
 
   it('gives an anonymous case no copies before its release', async () => {

@@ -5,7 +5,7 @@ import type { Delivery } from '../services/delivery';
 import type { Settings } from '../services/settings';
 import type { BotContext } from './context.types';
 import type { Schedule } from '../scheduler.types';
-import type { RoutingConfig } from '../config.types';
+import type { RoutingConfig, WorkGroup } from '../config.types';
 import type { Logger } from '../logger.types';
 
 export interface TeamDeps {
@@ -13,14 +13,17 @@ export interface TeamDeps {
   store: CaseStore;
   delivery: Delivery;
   settings: Settings;
-  board: Board;
+  /** The open-cases board of each group topic (the team topic, the confidential group). */
+  boards: Board[];
   logger: Logger;
   api: Api;
   now: () => number;
   schedule: Schedule;
-  topicCase: (args: string) => Promise<void>;
+  topicCase: TopicCase;
   askCaseReference: (ctx: BotContext) => Promise<void>;
 }
+
+export type TopicCase = (group: WorkGroup, args: string) => Promise<void>;
 
 export interface TopicCaseDeps {
   routing: RoutingConfig;

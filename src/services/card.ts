@@ -3,7 +3,8 @@ import { InlineKeyboard } from 'grammy';
 import { readableDate, readableDateTime, shortDate } from '../domain/dates';
 import type { CaseEventRecord, CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
 import { availableReviewerTargets } from '../domain/status';
-import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import { bold, escapeHtml as esc, ON_CARD, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import type { RefTarget } from '../text.types';
 import type { RoutingConfig } from '../config.types';
 import type { ReviewerAction } from './card.types';
 import { buttons, caseKindLabel, field, routeLabel, statusText } from '../copy/common';
@@ -14,6 +15,8 @@ export function renderCard(
   events: CaseEventRecord[],
   routing: RoutingConfig,
   currentYear: number,
+  // The reference is plain on the card itself; a read-only copy in a private chat links it.
+  target: RefTarget = ON_CARD,
   maxLength = TELEGRAM_MAX_TEXT,
 ): string {
   const c = reviewer.card;
@@ -23,7 +26,7 @@ export function renderCard(
 
   const build = (skipNotes: number, skipReplies: number, textMax: number): string => {
     const clip = (text: string) => (text.length > textMax ? `${text.slice(0, textMax)}…` : text);
-    const lines: string[] = [c.header(record.reference, caseKindLabel(record.type, record.sentiment))];
+    const lines: string[] = [c.header(record.reference, caseKindLabel(record.type, record.sentiment), target)];
     if (record.routeKey === TEAM_ROUTE) {
       const dept = record.department ? findDepartment(routing, record.department) : undefined;
       lines.push(field(c.department, esc(dept?.label ?? record.department ?? '')));
@@ -133,28 +136,30 @@ export function cardKeyboard(record: CaseRecord): InlineKeyboard {
   return keyboard;
 }
 
-function additionText(record: CaseRecord, event: CaseEventRecord): string {
+function additionText(record: CaseRecord, event: CaseEventRecord, target: RefTarget): string {
   return record.anonymous
-    ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '')
+    ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '', target)
     : reviewer.additionNamed(
         record.reference,
         event.occurredAt ? readableDateTime(event.occurredAt) : readableDate(event.occurredOn),
         event.text ?? '',
+        target,
       );
 }
 
-export function noticeText(record: CaseRecord, event: CaseEventRecord): string | null {
+/** The text of a notice about `event`, sent as a reply to a card copy where `target` says. */
+export function noticeText(record: CaseRecord, event: CaseEventRecord, target: RefTarget): string | null {
   const name = event.actorName ?? reviewer.fallbackName;
   switch (event.kind) {
     case 'SUBMITTER_ADDITION':
-      return event.text ? additionText(record, event) : null;
+      return event.text ? additionText(record, event, target) : null;
     case 'WITHDRAWN':
-      return reviewer.withdrawnNotice(record.reference);
+      return reviewer.withdrawnNotice(record.reference, target);
     case 'STATUS_CHANGE':
-      return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus) : null;
+      return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus, target) : null;
     case 'PUBLIC_REPLY':
-      return reviewer.relayReply(name, record.reference, event.text ?? '');
+      return reviewer.relayReply(name, record.reference, event.text ?? '', target);
     case 'INTERNAL_NOTE':
-      return reviewer.relayNote(name, record.reference, event.text ?? '');
+      return reviewer.relayNote(name, record.reference, event.text ?? '', target);
   }
 }

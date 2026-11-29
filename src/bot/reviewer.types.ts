@@ -3,6 +3,8 @@ import type { Composer, Api } from 'grammy';
 import type { CaseService } from '../services/caseService';
 import type { CaseStore } from '../store/store.types';
 import type { Delivery } from '../services/delivery';
+import type { SensitiveGroupGuard } from '../services/sensitiveGuard';
+import type { TopicCase } from './team.types';
 import type { SubmitterPushes } from '../services/pushes';
 import type { BotContext } from './context.types';
 import type { RoutingConfig } from '../config.types';
@@ -40,7 +42,9 @@ export interface ReviewerDeps {
   api: Api;
   now: () => number;
   schedule: Schedule;
-  topicCase: (args: string) => Promise<void>;
+  topicCase: TopicCase;
+  /** No prompt is posted in the confidential group while it fails its membership check. */
+  guard: SensitiveGroupGuard;
 }
 
 export interface ReviewerFlow {

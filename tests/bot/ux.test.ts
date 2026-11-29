@@ -195,6 +195,8 @@ describe('round 7: the menu and the hint', () => {
       commands: true,
       groupCommands: true,
       adminCommands: true,
+      confidentialGroupCommands: false,
+      confidentialAdminCommands: false,
       managerMenus: 2,
       reviewerMenus: 3,
       shortDescription: true,
@@ -204,7 +206,7 @@ describe('round 7: the menu and the hint', () => {
     expect(commands!.payload).toEqual({ commands: memberCommands, scope: { type: 'all_private_chats' } });
     expect(memberCommands.map((c) => c.command)).toEqual(['new', 'status', 'mycases', 'privacy', 'myid', 'cancel']);
     expect(h.tg.callsOf('setMyShortDescription')[0]!.payload).toEqual({
-      short_description: 'Send ideas, feedback and concerns to UzSU Germany, named or anonymous.',
+      short_description: 'Ideas, praise, complaints, hot takes: this toaster takes them all 🍞 Named or anonymous.',
     });
     expect(h.tg.callsOf('setMyDescription')[0]!.payload).toEqual({ description: profile.description });
     expect(profile.description.split('\n')).toHaveLength(3);
@@ -214,6 +216,8 @@ describe('round 7: the menu and the hint', () => {
       commands: false,
       groupCommands: false,
       adminCommands: false,
+      confidentialGroupCommands: false,
+      confidentialAdminCommands: false,
       managerMenus: 0,
       reviewerMenus: 0,
       shortDescription: false,
@@ -239,6 +243,8 @@ describe('round 7: the menu and the hint', () => {
       commands: false,
       groupCommands: false,
       adminCommands: false,
+      confidentialGroupCommands: false,
+      confidentialAdminCommands: false,
       managerMenus: 0,
       reviewerMenus: 0,
       shortDescription: false,

@@ -76,17 +76,29 @@ export const labels = {
 export const audience = {
   team: esc('the UzSU Executives & Leadership Team'),
   sensitive: 'the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
+  /** With a confidential group configured (routing.sensitive). */
+  sensitiveGroup: 'a private group of the Secretary-General, the Deputy Secretary-General and the UzSU Global Chairperson',
   global: 'the UzSU Global Chairperson',
 };
 
-export const seenBy = {
+/** How a confidential case reaches its readers when the group cannot be used. */
+export const groupFallback = 'by private message if that group is not available';
+
+/**
+ * "Seen by" in the preview. With `group` (a confidential group is
+ * configured), confidential cases go to that group, and "UzSU Global
+ * only" is said to go by private message.
+ */
+export const seenBy = (group: boolean) => ({
   team: audience.team,
-  sensitive: `only ${audience.sensitive}`,
-  global: `only ${audience.global}`,
-};
+  sensitive: group ? `only ${audience.sensitiveGroup} (${groupFallback})` : `only ${audience.sensitive}`,
+  global: group ? `only ${audience.global}, by private message` : `only ${audience.global}`,
+});
 
 export const routeLabel = {
-  sensitive: 'Secretary-General, Deputy Secretary-General and UzSU Global Chairperson',
+  sensitive: 'UzSU Germany’s Leadership Team + UzSU Global Chairperson',
+  /** The sensitive route as members see it; the "Seen by" line names the people. */
+  sensitiveMember: 'Confidential team',
   global: 'UzSU Global Chairperson',
 };
 

@@ -6,6 +6,8 @@ import { syncProfile } from '../../src/bot/profile';
 import { createLogger } from '../../src/logger';
 import {
   checkBotMember,
+  checkConfidentialMembers,
+  checkConfidentialTopic,
   checkMenus,
   checkMigrations,
   checkTopic,
@@ -214,6 +216,7 @@ describe('runSmoke', () => {
       api: {
         getMe: () => Promise.resolve({ id: botId, username: 'feedback_test_bot' }),
         getChatMember: () => Promise.resolve({ status: 'administrator', can_pin_messages: true, can_delete_messages: true }),
+        getChatMemberCount: () => Promise.resolve(4),
         getMyCommands: ({ scope }) => Promise.resolve(menus.get(scopeKey(scope)) ?? []),
         ...api,
       },
@@ -314,6 +317,76 @@ describe('runSmoke', () => {
     expect(results.at(-1)!.detail).toBe('pending: 20261005120000_card_refresh_pending, 20261005200000_bot_settings');
   });
 
+  describe('with a confidential group', () => {
+    const GROUP = -1001000000077;
+    const routing = { ...ROUTING, sensitive: { chatId: GROUP, topicId: 11 } };
+    const reviewers = new Set(ROUTING.sensitiveReviewers);
+    /** The group as Telegram reports it: the reviewers and the bot, plus `extra` others; `absent` reviewers have left. */
+    function groupApi(extra = 0, absent: number[] = []): Partial<SmokeApi> {
+      return {
+        getChatMember: (chatId, userId) => {
+          if (chatId === GROUP && reviewers.has(userId)) return Promise.resolve({ status: absent.includes(userId) ? 'left' : 'member' });
+          return Promise.resolve({ status: 'administrator', can_pin_messages: true, can_delete_messages: true });
+        },
+        getChatMemberCount: (chatId) => Promise.resolve(chatId === GROUP ? ROUTING.sensitiveReviewers.length + 1 + extra : 30),
+      };
+    }
+
+    it('checks the bot rights, the topic id, the members and both menus of the group', async () => {
+      const menus = new Map(expectedMenus(routing).map((m) => [scopeKey(m.scope), m.commands]));
+      const results = await runSmoke(
+        deps({ routing }, { ...groupApi(), getMyCommands: ({ scope }) => Promise.resolve(menus.get(scopeKey(scope)) ?? []) }),
+      );
+      expect(results.every((r) => r.ok)).toBe(true);
+      const lines = results.map(formatResult);
+      expect(lines.slice(0, 6)).toEqual([
+        'PASS getMe: @feedback_test_bot',
+        'PASS bot rights in the team chat: administrator, may pin and delete messages',
+        'PASS team topic id: set',
+        'PASS bot rights in the confidential group: administrator, may pin and delete messages',
+        'PASS confidential group topic id: set',
+        'PASS confidential group members: the 3 sensitive reviewers and the bot, nobody else',
+      ]);
+      expect(lines).toContain('PASS command menu: confidential group: 2 commands');
+      expect(lines).toContain('PASS command menu: confidential group administrators: 8 commands');
+      for (const id of [GROUP, ...ROUTING.sensitiveReviewers]) expect(lines.join('\n')).not.toContain(String(id));
+    });
+
+    it('fails for an extra member, a missing reviewer, an unreadable group and missing rights', async () => {
+      const name = (results: { name: string; ok: boolean }[]) => results.filter((r) => !r.ok).map((r) => r.name);
+      const extra = await runSmoke(deps({ routing }, groupApi(1)));
+      expect(extra.find((r) => r.name === 'confidential group members')!.detail).toBe(
+        '5 members, expected 4 (the sensitive reviewers and the bot)',
+      );
+      const missing = await checkConfidentialMembers({ ...deps().api, ...groupApi(0, [ROUTING.sensitiveReviewers[1]!]) }, routing);
+      expect(missing).toEqual({ name: 'confidential group members', ok: false, detail: '1 of the sensitive reviewers not in the group' });
+      const unreadable = await runSmoke(
+        deps({ routing }, { ...groupApi(), getChatMemberCount: () => Promise.reject(new Error('Bad Request: chat not found')) }),
+      );
+      expect(unreadable.find((r) => r.name === 'confidential group members')).toMatchObject({ ok: false, detail: 'Error: Bad Request: chat not found' });
+      const noRights = await runSmoke(
+        deps(
+          { routing },
+          {
+            ...groupApi(),
+            getChatMember: (chatId, userId) =>
+              chatId === GROUP && !reviewers.has(userId)
+                ? Promise.resolve({ status: 'member' })
+                : groupApi().getChatMember!(chatId, userId),
+          },
+        ),
+      );
+      expect(name(noRights)).toContain('bot rights in the confidential group');
+      expect(checkConfidentialTopic({ ...routing, sensitive: { chatId: GROUP, topicId: 0 } }).ok).toBe(false);
+      expect(checkConfidentialTopic(routing)).toEqual({ name: 'confidential group topic id', ok: true, detail: 'set' });
+    });
+
+    it('adds no confidential checks without a confidential group', async () => {
+      const results = await runSmoke(deps());
+      expect(results.some((r) => r.name.includes('confidential'))).toBe(false);
+    });
+  });
+
   it('only reads: the source names no Telegram call that sends, edits, pins, deletes or sets anything', () => {
     const source = readFileSync(resolve(__dirname, '../../src/smoke.ts'), 'utf8');
     for (const method of [
@@ -331,6 +404,12 @@ describe('runSmoke', () => {
     ]) {
       expect(source, method).not.toContain(method);
     }
+    // The membership check it shares with the bot is reads only too.
+    const members = readFileSync(resolve(__dirname, '../../src/services/groupMembers.ts'), 'utf8');
+    for (const method of ['sendMessage', 'editMessage', 'pinChatMessage', 'deleteMessage', 'leaveChat']) {
+      expect(members, method).not.toContain(method);
+    }
+    expect(source).not.toContain('sensitiveGuard');
     // The only SQL is a SELECT.
     const sql = source.match(/\$queryRaw<[^`]*`([^`]*)`/);
     expect(sql?.[1]).toMatch(/^SELECT /);

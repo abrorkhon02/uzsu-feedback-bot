@@ -230,8 +230,8 @@ describe('journey: a named idea from submission to closing', () => {
     await h.send(privateText(alice, `/status ${result.key}`));
     const view = h.tg.lastTextTo(alice.id);
     expect(view).toContain('Status: ✅ Implemented');
-    expect(view).toContain('3 Oct: ✅ Implemented\nResult:\nThe calendar is linked from /start.');
-    expect(view).toContain('💬 Replies from the UzSU Germany team\n3 Oct\nWe will link it from the menu.');
+    expect(view).toContain('3 Oct: ✅ Implemented\n\nResult:\nThe calendar is linked from /start.');
+    expect(view).toContain('💬 Replies from the UzSU Germany team\nWe will link it from the menu.\n3 Oct');
     // Each saved answer was confirmed by a short note in the topic, deleted after 10 seconds.
     expect(h.tg.scheduled.filter((j) => j.ms === 10_000).length).toBeGreaterThan(0);
     h.tg.runScheduled();
@@ -299,8 +299,8 @@ describe('journey: an anonymous idea', () => {
     await h.send(privateText(anon, `/status ${result.key}`));
     const view = h.tg.lastTextTo(anon.id);
     expect(view).toContain('Status: ✅ Implemented');
-    expect(view).toContain('3 Oct: ✅ Implemented\nResult:\nAll links fixed.');
-    expect(view).toContain('💬 Replies from the UzSU Germany team\n3 Oct\nThanks, we are fixing the links.');
+    expect(view).toContain('3 Oct: ✅ Implemented\n\nResult:\nAll links fixed.');
+    expect(view).toContain('💬 Replies from the UzSU Germany team\nThanks, we are fixing the links.\n3 Oct');
     expect(view).toContain('Sent: 3 Oct 2026');
   });
 });
@@ -424,7 +424,7 @@ describe('journey: nap and wake up', () => {
 describe('journey: silent mode', () => {
   it('sends the next team card silently after /shutup, and notifies again after /speak', async () => {
     await submitCase(h, alice, idea('Default is loud.'));
-    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(false);
 
     await inTopic(manager, '/shutup');
     expect(h.tg.textsTo(CHATS.team).at(-1)).toBe('Silent mode on: no notification sounds in the team chat.');
@@ -438,15 +438,15 @@ describe('journey: silent mode', () => {
 
     // A confidential case reaches the reviewers' private chats with sound: the topic's switch is the topic's alone.
     await submitCase(h, alice, { type: 'COMPLIANCE', route: 'sensitive', anonymous: true, body: 'Loud in private.' });
-    for (const r of SENSITIVE) expect(cardsTo(h, r.id).at(-1)!.payload.disable_notification).toBeUndefined();
+    for (const r of SENSITIVE) expect(cardsTo(h, r.id).at(-1)!.payload.disable_notification).toBe(false);
 
     await inTopic(manager2, '/speak');
     expect(h.tg.textsTo(CHATS.team).at(-1)).toBe(
-      'Speaking again: new cases and updates notify. Edits, prompts and hints stay silent.',
+      'Speaking again: new cases notify. Everything else stays silent.',
     );
     await submitCase(h, alice, idea('Loud again.'));
     expect(cardsTo(h, CHATS.team)).toHaveLength(3);
-    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(false);
     // Every card was delivered to the topic, and the setting is stored.
     expect(cardsTo(h, CHATS.team).every((c) => c.payload.message_thread_id === TEAM_TOPIC)).toBe(true);
     expect(await h.app.settings.isQuiet(CHATS.team)).toBe(false);
@@ -457,15 +457,15 @@ describe('journey: silent mode', () => {
     expect(h.tg.lastTextTo(deputy.id)).toBe('Silent mode on: no notification sounds in this chat.');
     const result = await submitCase(h, alice, { type: 'PERSON', route: 'sensitive', anonymous: false, body: 'Quiet for one.' });
     expect(cardsTo(h, deputy.id)[0]!.payload.disable_notification).toBe(true);
-    for (const r of [secGen, chair]) expect(cardsTo(h, r.id)[0]!.payload.disable_notification).toBeUndefined();
+    for (const r of [secGen, chair]) expect(cardsTo(h, r.id)[0]!.payload.disable_notification).toBe(false);
     // Relays to the quiet chat are silent too; the acting reviewer's prompt was always silent.
     await act(h, secGen, 'note', result.caseId, 'A quiet relay.');
     const relay = h.tg.messagesTo(deputy.id).at(-1)!;
     expect(plainText(String(relay.payload.text))).toContain('A quiet relay.');
     expect(relay.payload.disable_notification).toBe(true);
-    expect(h.tg.messagesTo(chair.id).at(-1)!.payload.disable_notification).toBeUndefined();
+    expect(h.tg.messagesTo(chair.id).at(-1)!.payload.disable_notification).toBe(true);
     await submitCase(h, alice, idea('A loud team card.'));
-    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBeUndefined();
+    expect(cardsTo(h, CHATS.team).at(-1)!.payload.disable_notification).toBe(false);
   });
 });
 

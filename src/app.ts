@@ -1,5 +1,5 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
-import { isStaff } from './config';
+import { isStaff, SENSITIVE_ROUTE, TEAM_ROUTE, workGroupOf } from './config';
 import { systemClock } from './domain/dates';
 import { DailyRateLimiter } from './domain/rateLimiter';
 import { logError } from './logger';
@@ -9,6 +9,7 @@ import { syncProfile } from './bot/profile';
 import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
 import { Board } from './services/board';
+import { SensitiveGroupBlockedError, SensitiveGroupGuard } from './services/sensitiveGuard';
 import { scrubSession, SESSION_TTL_MS } from './bot/context';
 import { PurgingMemoryStorage } from './bot/sessionStorage';
 import { realSleep, setBotUsername } from './text';
@@ -44,7 +45,42 @@ const htmlParseMode: Transformer = (prev, method, payload, signal) => {
 };
 
 function mayBeQuiet(routing: RoutingConfig, chatId: number): boolean {
-  return chatId === routing.team.chatId || isStaff(routing, chatId);
+  return workGroupOf(routing, chatId) !== undefined || isStaff(routing, chatId);
+}
+
+const POSTING_METHODS = new Set([
+  'sendMessage',
+  'editMessageText',
+  'editMessageReplyMarkup',
+  'pinChatMessage',
+  'copyMessage',
+  'copyMessages',
+  'forwardMessage',
+  'forwardMessages',
+  'sendPhoto',
+  'sendDocument',
+]);
+
+/**
+ * The last line of the confidential group's membership guard: any call that
+ * would post or edit in the confidential group while it fails its check is
+ * refused before it reaches Telegram. Delivery checks the guard itself and
+ * sends the case privately instead; this keeps every other path from
+ * reaching the group.
+ */
+function guardTransformer(routing: RoutingConfig, guard: SensitiveGroupGuard): Transformer {
+  return async (prev, method, payload, signal) => {
+    const chatId = payload ? (payload as { chat_id?: unknown }).chat_id : undefined;
+    if (
+      routing.sensitive &&
+      chatId === routing.sensitive.chatId &&
+      POSTING_METHODS.has(method) &&
+      !(await guard.allows())
+    ) {
+      throw new SensitiveGroupBlockedError('the confidential group failed its membership check');
+    }
+    return prev(method, payload, signal);
+  };
 }
 
 export function createApp(options: AppOptions): App {
@@ -63,27 +99,52 @@ export function createApp(options: AppOptions): App {
     }),
   );
   bot.api.config.use(htmlParseMode);
+  // Every message to a reviewer destination is silent except the card that
+  // delivers a new case, which the call site marks with
+  // `disable_notification: false`. In the team chat and the confidential
+  // group a call that does not choose is silent. In a private chat the call
+  // site decides, because a reviewer may also be a member, and member
+  // messages notify. /shutup is kept per chat: an announcing card to a quiet
+  // chat (a work group, or a reviewer's private chat) is silenced here.
   bot.api.config.use(async (prev, method, payload, signal) => {
     const chatId = payload ? (payload as { chat_id?: unknown }).chat_id : undefined;
-    if (
-      method === 'sendMessage' &&
-      payload &&
-      typeof chatId === 'number' &&
-      !('disable_notification' in payload) &&
-      mayBeQuiet(options.routing, chatId) &&
-      (await settings.isQuiet(chatId))
-    ) {
-      return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+    if (method === 'sendMessage' && payload && typeof chatId === 'number') {
+      const chosen = (payload as { disable_notification?: unknown }).disable_notification;
+      if (chosen === undefined && workGroupOf(options.routing, chatId) !== undefined) {
+        return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+      }
+      if (
+        (chosen === undefined || chosen === false) &&
+        mayBeQuiet(options.routing, chatId) &&
+        (await settings.isQuiet(chatId))
+      ) {
+        return prev(method, { ...payload, disable_notification: true } as typeof payload, signal);
+      }
     }
     return prev(method, payload, signal);
   });
-  const board = new Board(bot.api, options.routing, options.store, settings, options.logger, clock);
+  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock);
+  bot.api.config.use(guardTransformer(options.routing, guard));
+  const board = new Board(bot.api, TEAM_ROUTE, options.routing, options.store, settings, options.logger, clock);
+  const sensitiveBoard = new Board(bot.api, SENSITIVE_ROUTE, options.routing, options.store, settings, options.logger, clock, () =>
+    guard.allows(),
+  );
   const schedule = options.schedule ?? realSchedule;
   const pushes = new SubmitterPushes(bot.api, options.store, options.logger, clock, {
     delayMs: PUSH_DELAY_MS,
     schedule: options.pushSchedule ?? schedule,
   });
-  const delivery = new Delivery(bot.api, options.routing, options.store, options.logger, clock, settings, board, pushes);
+  const delivery = new Delivery(
+    bot.api,
+    options.routing,
+    options.store,
+    options.logger,
+    clock,
+    settings,
+    [board, sensitiveBoard],
+    pushes,
+    guard,
+  );
   const rateLimiter = new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
@@ -112,6 +173,7 @@ export function createApp(options: AppOptions): App {
     now,
     schedule,
     topicCase,
+    guard,
   });
   bot.use(
     teamComposer({
@@ -119,7 +181,7 @@ export function createApp(options: AppOptions): App {
       store: options.store,
       delivery,
       settings,
-      board,
+      boards: [board, sensitiveBoard],
       logger: options.logger,
       api: bot.api,
       now,
@@ -157,5 +219,7 @@ export function createApp(options: AppOptions): App {
     syncProfile: () => syncProfile(bot.api, options.logger, options.routing),
     settings,
     board,
+    sensitiveBoard,
+    guard,
   };
 }

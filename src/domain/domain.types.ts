@@ -21,7 +21,15 @@ export interface SubmitterIdentity {
   displayName: string;
 }
 
-export type CardKind = 'TEAM_CARD' | 'DM_CARD';
+/**
+ * TEAM_CARD: the card in the team topic. SENSITIVE_CARD: the card of a
+ * confidential case in the confidential group's topic. DM_CARD: one
+ * reviewer's copy in their private chat.
+ */
+export type CardKind = 'TEAM_CARD' | 'SENSITIVE_CARD' | 'DM_CARD';
+
+/** A copy in a group topic (the team topic or the confidential group), not a private chat. */
+export const isGroupCard = (kind: CardKind): boolean => kind === 'TEAM_CARD' || kind === 'SENSITIVE_CARD';
 
 export interface CardCopy {
   id: string;

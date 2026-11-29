@@ -10,10 +10,11 @@ import type {
   TextAction,
 } from './reviewer.types';
 import { reviewer } from '../copy/reviewer';
+import type { RefTarget } from '../text.types';
 
 const PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 
-export const PROMPT_TEXT: Record<TextAction, (reference: string) => string> = {
+export const PROMPT_TEXT: Record<TextAction, (reference: string, target?: RefTarget) => string> = {
   impl: reviewer.promptResult,
   decl: reviewer.promptReason,
   reply: reviewer.promptReply,

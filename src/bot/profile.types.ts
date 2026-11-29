@@ -3,6 +3,8 @@ export interface ProfileSyncResult {
   commands: boolean;
   groupCommands: boolean;
   adminCommands: boolean;
+  confidentialGroupCommands: boolean;
+  confidentialAdminCommands: boolean;
   managerMenus: number;
   reviewerMenus: number;
   shortDescription: boolean;

@@ -1,4 +1,4 @@
-import type { RetryOptions, Sleep } from './text.types';
+import type { RefTarget, RetryOptions, Sleep } from './text.types';
 import type { MessagePlace } from './domain/domain.types';
 export const MESSAGE_CHUNK = 4000;
 
@@ -38,6 +38,25 @@ function caseDeepLink(reference: string): string | null {
 export function caseLink(reference: string): string {
   const url = caseDeepLink(reference);
   return url ? `<a href="${escapeHtml(url)}">${escapeHtml(reference)}</a>` : escapeHtml(reference);
+}
+
+export const IN_PRIVATE: RefTarget = { kind: 'private' };
+export const ON_CARD: RefTarget = { kind: 'card' };
+export const inGroup = (chatId: number, card: MessagePlace | null): RefTarget => ({ kind: 'group', chatId, card });
+
+/** A case reference as HTML for the given destination. The one place the link is chosen. */
+export function caseRef(reference: string, target: RefTarget = IN_PRIVATE): string {
+  switch (target.kind) {
+    case 'private':
+      return caseLink(reference);
+    case 'group':
+      // A link only to a card in the same chat: a message never points into another group.
+      return target.card && target.card.chatId === target.chatId
+        ? `<a href="${escapeHtml(topicMessageLink(target.card))}">${escapeHtml(reference)}</a>`
+        : escapeHtml(reference);
+    case 'card':
+      return escapeHtml(reference);
+  }
 }
 
 export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\n'): string[] {

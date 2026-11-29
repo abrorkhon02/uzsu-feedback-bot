@@ -1,5 +1,6 @@
 import type {
   CardCopy,
+  CardKind,
   CardNotice,
   NewCardCopy,
   NewCardNotice,
@@ -61,6 +62,8 @@ export interface CaseStore {
 
   releaseCase(caseId: string, copies: NewCardCopy[]): Promise<boolean>;
   listCards(caseId: string): Promise<CardCopy[]>;
+  /** The copies of one kind (a group card kind) of several cases, in one query. */
+  listGroupCards(kind: CardKind, caseIds: string[]): Promise<CardCopy[]>;
   addCards(caseId: string, copies: NewCardCopy[]): Promise<void>;
   removeCard(copyId: string): Promise<void>;
   markCardDelivered(copyId: string, messageId: number, notices?: NewCardNotice[]): Promise<boolean>;

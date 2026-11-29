@@ -73,7 +73,8 @@ update payloads, which contain identities.
 ### Routing config
 
 `config/routing.json` is not in the repository. Create it on the server from
-`config/routing.example.json` with the real team chat id, topic id and
+`config/routing.example.json` with the real team chat id and topic id, the
+confidential group's chat id and topic id (`sensitive`, optional), and the
 reviewer ids (section 5), then
 `chmod 600 config/routing.json`. The bot validates it at boot and refuses to
 start on any error.
@@ -130,7 +131,11 @@ paused and not silent). The settings are kept per chat (`paused:<chat id>`,
 `quiet:<chat id>`) without a schema change; the team chat's older
 `team_paused` and `team_quiet` rows still apply to the team chat until a
 switch is first used there, so a live nap or silent mode carries over. `migrate deploy` applies both before the
-restart.
+restart. `20261011120000_sensitive_group_card` adds the card kind
+`SENSITIVE_CARD` (the card of a confidential case in the confidential
+group) and lets the routing checks accept it for the `sensitive` route
+only; existing copies keep their kind, so it needs no backfill and applies
+to an existing database as is.
 
 ## 3. Start and update with PM2
 
@@ -190,7 +195,10 @@ messages included.
 | `getMe` | Telegram accepts the token |
 | `bot rights in the team chat` | the bot is an administrator (or the owner) of the team chat with the right to pin and delete messages |
 | `team topic id` | `team.topicId` is set in `config/routing.json` |
-| `command menu: ...` | each menu on Telegram equals the one in `src/copy/commands.ts`: private chats, the team chat, the team chat administrators, and each manager's private chat (labelled "manager 1 of N", never by id) |
+| `bot rights in the confidential group` | with `sensitive` configured: the bot is an administrator (or the owner) of the confidential group with the right to pin and delete messages |
+| `confidential group topic id` | with `sensitive` configured: `sensitive.topicId` is set |
+| `confidential group members` | with `sensitive` configured: the group holds exactly the sensitive reviewers and the bot (the bot's membership guard passes); the detail gives counts only |
+| `command menu: ...` | each menu on Telegram equals the one in `src/copy/commands.ts`: private chats, the team chat, the team chat administrators, the confidential group and its administrators (when configured), and each manager's and reviewer's private chat (labelled "manager 1 of N", never by id) |
 | `database reachable` | `SELECT 1` answers |
 | `database migrations` | every directory of `prisma/migrations` is finished in `_prisma_migrations`; a pending, half-applied or unknown migration fails |
 
@@ -339,9 +347,64 @@ Hidden aliases keep working without appearing in any menu: `/pause`,
 - Log events: `board_update_failed` (retried by the hourly batch),
   `board_pin_failed`, `manager_dm_failed`, `team_message_failed`.
 
-`PERSON` and `COMPLIANCE` cases never reach this chat. They go by private
-message to the reviewers in `sensitiveReviewers` (or, for "Send to UzSU
-Global instead", in `globalReviewers`).
+`PERSON` and `COMPLIANCE` cases never reach this chat. They go to the
+confidential group (below), or by private message to the reviewers in
+`sensitiveReviewers` without one; "UzSU Global only" cases go by private
+message to the reviewers in `globalReviewers`.
+
+### Confidential group and topic
+
+Confidential cases (`PERSON` and `COMPLIANCE`, "Confidential team") go to one
+card in a forum topic of a private group that holds only the sensitive
+reviewers and the bot. Without this group (`sensitive` left out of
+`config/routing.json`) they go by private message to each sensitive
+reviewer, as before.
+
+1. Create a private group with only the Secretary-General, the Deputy
+   Secretary-General and the UzSU Global Chairperson (the ids in
+   `sensitiveReviewers`). Enable Topics and create a topic, for example
+   "Confidential cases". Revoke invite links and keep "Add members" with the
+   admins, so nobody else joins.
+2. Put the group's chat id into `sensitive.chatId` and the topic id into
+   `sensitive.topicId` (see "Finding chat and topic ids") and restart the
+   bot before adding it, as for the team chat: a running bot leaves any
+   group that is not configured. The group must not be the team chat and
+   must not be in `standbyChats`; the bot refuses to start otherwise.
+3. Add the bot and promote it to admin with the "Pin messages" and "Delete
+   messages" rights (the board, and cleaning up prompts and commands).
+4. Run `npm run smoke`: `confidential group members` must pass.
+
+The group works like the team topic for confidential cases, with
+`sensitiveReviewers` in place of `managers`: cards and their buttons,
+text-action prompts under the card, `/case`, the switches (kept for this
+chat), `/whatsup` and its own pinned board, and `/help`. Nothing of a
+confidential case is ever posted in the team chat, and nothing of a team or
+global case in the confidential group.
+
+Membership guard. Before the bot posts or edits anything about a
+confidential case in the group, it checks that the group holds exactly the
+configured sensitive reviewers plus the bot (`getChatMemberCount` equals the
+number of sensitive reviewers plus one, and each reviewer is a member,
+administrator or creator). A result is reused for at most 60 seconds. When
+the check fails or Telegram refuses it:
+
+- the bot posts nothing in the group and edits nothing there;
+- each confidential case that needs delivery goes by private message to
+  every sensitive reviewer instead, with the usual pending and retry rules
+  (each reviewer must have started the bot);
+- each sensitive reviewer gets one private warning per failure episode:
+  "The confidential group has members other than the three reviewers;
+  confidential cases go by private message until this is fixed.";
+- the log shows `sensitive_group_guard_failed` with `members`, `expected`
+  and `missingReviewers` counts (or an error name and code), never ids.
+
+To fix it, remove the extra member (or add the missing reviewer) in
+Telegram. Within a minute the next delivery, or the hourly batch, finds the
+group in order (`sensitive_group_guard_recovered`), posts the cards,
+notices, edits and board that waited, and the warning is sent again only if
+the group fails again. Cases sent privately meanwhile keep their private
+copies as well. When `sensitiveReviewers` changes, change the group's
+members in the same step, or the guard fails until they match.
 
 ### Commands and profile texts
 
@@ -357,7 +420,9 @@ command menus and writes each one only when it differs from `src/copy/commands.t
   then the member commands;
 - the team chat, for everyone: /whatsup, /help;
 - the team chat, for its admins: /whatsup, /takeanap, /wakeup, /shutup,
-  /speak, /vibecheck, /case, /help.
+  /speak, /vibecheck, /case, /help;
+- the confidential group, when configured: the same two menus as the team
+  chat.
 
 The same holds for its short description and description. A menu only
 shows commands; only ids in the routing lists get an answer. Telegram may
@@ -365,7 +430,8 @@ refuse a manager's or reviewer's menu until that person has pressed Start;
 a restart after they do sets it. A menu of an id removed from the routing
 lists stays until it is cleared by hand (its commands no longer answer). A failure is logged by name and
 code, never with an id (`commands_sync_failed`, `group_commands_sync_failed`,
-`admin_commands_sync_failed`, `manager_commands_sync_failed`,
+`admin_commands_sync_failed`, `confidential_group_commands_sync_failed`,
+`confidential_admin_commands_sync_failed`, `manager_commands_sync_failed`,
 `reviewer_commands_sync_failed`,
 `short_description_sync_failed`, `description_sync_failed`), and the bot
 starts anyway.
@@ -494,6 +560,9 @@ Managers and reviewers:
   card followed by every detail added so far). They
   must `/start` the bot first.
 - Every list must stay non-empty; the config validation enforces it.
+- With a confidential group, the group's members must match
+  `sensitiveReviewers` exactly; change both together (see "Confidential
+  group and topic").
 
 Team chat or topic:
 
@@ -554,8 +623,10 @@ and wake up in the topic, silent mode in the topic and in a private chat, a
 reviewer napping in their private chat, and (database run only) a restart
 on the same database, with and without a private-chat nap. Each journey feeds updates into the real app on the stubbed
 Telegram API and asserts every message, button, card edit and board edit
-along the way. `tests/unit/smoke.test.ts` covers the checks behind
-`npm run smoke`.
+along the way. `tests/bot/confidential-group.test.ts` covers the
+confidential group: routing, actions, prompts, `/case`, switches, the board,
+the membership guard and the member copy. `tests/unit/smoke.test.ts` covers
+the checks behind `npm run smoke`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
 request: `npm ci`, lint, typecheck, build, `npm test`, then `npm run test:db`
