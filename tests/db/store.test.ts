@@ -5,7 +5,7 @@ import { CaseService, ReferenceExhaustedError } from '../../src/services/caseSer
 import { runRetention } from '../../src/services/retention';
 import { createLogger } from '../../src/logger';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
-import type { CaseDraftInput } from '../../src/domain/types';
+import type { CaseDraftInput } from '../../src/domain/domain.types';
 import { testPrisma, truncateAll } from '../helpers/harness';
 
 const draft: CaseDraftInput = {

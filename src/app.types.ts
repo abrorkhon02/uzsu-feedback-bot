@@ -1,0 +1,45 @@
+import type { SubmitterPushes } from './services/pushes';
+import type { Bot, Transformer } from 'grammy';
+import type { UserFromGetMe } from 'grammy/types';
+import type { Settings } from './services/settings';
+import type { Board } from './services/board';
+import type { PurgingMemoryStorage } from './bot/sessionStorage';
+import type { CaseService } from './services/caseService';
+import type { Delivery } from './services/delivery';
+import type { CaseStore } from './store/store.types';
+import type { Clock } from './domain/domain.types';
+import type { Schedule } from './scheduler.types';
+import type { ProfileSyncResult } from './bot/profile.types';
+import type { BotContext, SessionData } from './bot/context.types';
+import type { Sleep } from './text.types';
+import type { CaseServiceOptions } from './services/caseService.types';
+import type { RoutingConfig } from './config.types';
+import type { Logger } from './logger.types';
+
+export interface AppOptions {
+  token: string;
+  routing: RoutingConfig;
+  store: CaseStore;
+  logger: Logger;
+  clock?: Clock;
+  botInfo?: UserFromGetMe;
+  caseOptions?: CaseServiceOptions;
+  sleep?: Sleep;
+  schedule?: Schedule;
+  pushSchedule?: Schedule;
+  /** Installed before the HTML parse mode so it sees the final payload. */
+  transport?: Transformer;
+}
+
+export interface App {
+  bot: Bot<BotContext>;
+  cases: CaseService;
+  delivery: Delivery;
+  sessions: PurgingMemoryStorage<SessionData>;
+  pushes: SubmitterPushes;
+  runRetention: () => Promise<number>;
+  purgeSessions: () => Promise<number>;
+  syncProfile: () => Promise<ProfileSyncResult>;
+  settings: Settings;
+  board: Board;
+}

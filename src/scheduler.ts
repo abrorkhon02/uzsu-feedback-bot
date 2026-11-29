@@ -1,9 +1,9 @@
-import { logError, type Logger } from './logger';
+import { logError } from './logger';
+import type { Schedule, Stop } from './scheduler.types';
+import type { Logger } from './logger.types';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-
-export type Stop = () => void;
 
 function guarded(logger: Logger, name: string, job: () => Promise<unknown>): () => void {
   let running = false;
@@ -18,12 +18,10 @@ function guarded(logger: Logger, name: string, job: () => Promise<unknown>): () 
   };
 }
 
-/** Milliseconds until the next full hour. */
 export function msUntilNextHour(now: number): number {
   return HOUR_MS - (now % HOUR_MS);
 }
 
-/** Runs a job at the start of every hour, first at the next full hour. */
 export function scheduleHourly(logger: Logger, name: string, job: () => Promise<unknown>): Stop {
   const run = guarded(logger, name, job);
   let interval: NodeJS.Timeout | undefined;
@@ -37,7 +35,6 @@ export function scheduleHourly(logger: Logger, name: string, job: () => Promise<
   };
 }
 
-/** Runs a job once shortly after startup and then every 24 hours. */
 export function scheduleDaily(logger: Logger, name: string, job: () => Promise<unknown>): Stop {
   const run = guarded(logger, name, job);
   const first = setTimeout(run, 60 * 1000);
@@ -47,3 +44,8 @@ export function scheduleDaily(logger: Logger, name: string, job: () => Promise<u
     clearInterval(interval);
   };
 }
+
+/** Runs `job` once after `ms` without keeping the process alive. */
+export const realSchedule: Schedule = (job, ms) => {
+  setTimeout(job, ms).unref();
+};

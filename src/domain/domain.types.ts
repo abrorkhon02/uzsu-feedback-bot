@@ -1,19 +1,7 @@
-// Domain types shared by the store, the services and the bot. They mirror
-// prisma/schema.prisma but stay independent of the generated client so the
-// bot can be tested against an in-memory store.
 
-export const CASE_TYPES = ['IDEA', 'FEEDBACK', 'PERSON', 'COMPLIANCE'] as const;
-export type CaseType = (typeof CASE_TYPES)[number];
+export type CaseType = 'IDEA' | 'FEEDBACK' | 'PERSON' | 'COMPLIANCE';
 
-export const CASE_STATUSES = [
-  'RECEIVED',
-  'SEEN',
-  'IN_PROGRESS',
-  'IMPLEMENTED',
-  'DECLINED',
-  'WITHDRAWN',
-] as const;
-export type CaseStatus = (typeof CASE_STATUSES)[number];
+export type CaseStatus = 'RECEIVED' | 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED' | 'WITHDRAWN';
 
 export type Sentiment = 'POSITIVE' | 'NEGATIVE';
 
@@ -24,7 +12,6 @@ export type CaseEventKind =
   | 'SUBMITTER_ADDITION'
   | 'WITHDRAWN';
 
-/** Calendar date in Europe/Berlin, formatted YYYY-MM-DD. */
 export type IsoDate = string;
 
 export interface SubmitterIdentity {
@@ -34,21 +21,16 @@ export interface SubmitterIdentity {
   displayName: string;
 }
 
-/** TEAM_CARD: the card in the team topic. DM_CARD: one reviewer's copy. */
 export type CardKind = 'TEAM_CARD' | 'DM_CARD';
 
-/** One Telegram copy of a case card. */
 export interface CardCopy {
   id: string;
   caseId: string;
   kind: CardKind;
-  /** Team chat id, or for DM_CARD the reviewer's private chat id. */
   chatId: number;
   threadId: number | null;
-  /** Null while delivery is pending. */
   messageId: number | null;
   deliveryPending: boolean;
-  /** The delivered card does not show the current state yet; the batch retries the edit. */
   refreshPending: boolean;
 }
 
@@ -59,10 +41,6 @@ export interface NewCardCopy {
   threadId: number | null;
 }
 
-/**
- * A notice owed to one card copy about one released event: a detail the
- * submitter added, the withdrawal, or another reviewer's action.
- */
 export interface CardNotice {
   id: string;
   cardId: string;
@@ -85,10 +63,9 @@ export interface CaseRecord {
   solution: string | null;
   routeKey: string;
   submittedOn: IsoDate;
-  /** Full submission time. Always null for anonymous cases. */
+  /** Always null for anonymous cases. */
   submittedAt: Date | null;
   closedOn: IsoDate | null;
-  /** Not yet released to reviewers (an anonymous case until its batch). */
   deliveryPending: boolean;
   /** Always null for anonymous cases. */
   submitter: SubmitterIdentity | null;
@@ -97,24 +74,20 @@ export interface CaseRecord {
 export interface CaseEventRecord {
   id: string;
   caseId: string;
-  /** Position in the case history, assigned at insert. */
   seq: number;
   kind: CaseEventKind;
   text: string | null;
   fromStatus: CaseStatus | null;
   toStatus: CaseStatus | null;
   actorReviewerId: number | null;
-  /** Display name of the acting reviewer; null for submitter events. */
   actorName: string | null;
   occurredOn: IsoDate;
   /** Null for submitter actions on anonymous cases. */
   occurredAt: Date | null;
   deliveryPending: boolean;
-  /** A status change or public reply not yet pushed to a named submitter. */
   pushPending: boolean;
 }
 
-/** Data the member flow collects before a case is created. */
 export interface CaseDraftInput {
   type: CaseType;
   department: string | null;
@@ -123,4 +96,21 @@ export interface CaseDraftInput {
   body: string;
   solution: string | null;
   routeKey: string;
+}
+
+export type ReviewerTargetStatus = 'SEEN' | 'IN_PROGRESS' | 'IMPLEMENTED' | 'DECLINED';
+
+export type TransitionCheck =
+  | { ok: true }
+  | { ok: false; reason: 'closed' | 'not_forward' | 'text_required' };
+
+export type Clock = () => Date;
+
+export interface CardPlace {
+  chatId: number;
+  threadId: number | null;
+}
+
+export interface MessagePlace extends CardPlace {
+  messageId: number;
 }

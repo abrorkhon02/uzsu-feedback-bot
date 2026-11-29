@@ -4,21 +4,19 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 // 5 bits. I, L, O and U are left out to avoid misreading.
 export const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-export const REFERENCE_PATTERN = /^UZ-[0-9A-HJKMNP-TV-Z]{4}$/;
-export const ACCESS_KEY_LENGTH = 16; // 16 x 5 bits = 80 bits of entropy.
-export const ACCESS_KEY_ENTROPY_BITS = ACCESS_KEY_LENGTH * 5;
+/** Source of a UUID v4 as stored, for use inside callback data patterns. */
+export const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
-/** Random public case reference, for example UZ-7KQ2. Not secret. */
+export const REFERENCE_PATTERN = /^UZ-[0-9A-HJKMNP-TV-Z]{4}$/;
+const ACCESS_KEY_LENGTH = 16; // 16 x 5 bits = 80 bits of entropy.
+
+// Public, not secret.
 export function generateReference(): string {
   let out = '';
   for (let i = 0; i < 4; i += 1) out += ALPHABET[randomInt(ALPHABET.length)];
   return `UZ-${out}`;
 }
 
-/**
- * Private access key, for example K7QF-2M9X-H4TR-8WPD. Built from 10 random
- * bytes (80 bits), read 5 bits at a time.
- */
 export function generateAccessKey(): string {
   const bytes = randomBytes(10);
   let bits = 0;
@@ -40,11 +38,6 @@ function formatAccessKey(raw: string): string {
   return raw.match(/.{1,4}/g)!.join('-');
 }
 
-/**
- * Canonical form of a key typed by a member: upper case, separators
- * removed, and the Crockford look-alikes O, I and L folded to 0 and 1.
- * Returns null when the input cannot be a key.
- */
 export function normalizeAccessKey(input: string): string | null {
   const compact = input
     .toUpperCase()
@@ -56,19 +49,17 @@ export function normalizeAccessKey(input: string): string | null {
   return compact;
 }
 
-/** SHA-256 hex digest of the normalized key. Only this digest is stored. */
+// Only this digest is stored.
 export function hashAccessKey(key: string): string | null {
   const normalized = normalizeAccessKey(key);
   if (!normalized) return null;
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
-/** UUID v4 primary key. */
 export function newId(): string {
   return randomUUID();
 }
 
-/** Upper-cases a reference typed by a reviewer; null when malformed. */
 export function normalizeReference(input: string): string | null {
   const ref = input.trim().toUpperCase();
   return REFERENCE_PATTERN.test(ref) ? ref : null;

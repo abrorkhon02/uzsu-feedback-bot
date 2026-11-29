@@ -1,44 +1,17 @@
 import type { Api } from 'grammy';
-import type { RoutingConfig } from '../config';
-import { groupAdminCommands, groupCommands, managerCommands, memberCommands, profile, reviewerCommands } from '../copy';
-import { logError, type Logger } from '../logger';
+import { logError } from '../logger';
+import type { ProfileSyncResult, CommandScope, Command, PrivateMenu } from './profile.types';
+import type { RoutingConfig } from '../config.types';
+import type { Logger } from '../logger.types';
+import {
+  groupAdminCommands,
+  groupCommands,
+  managerCommands,
+  memberCommands,
+  profile,
+  reviewerCommands,
+} from '../copy/commands';
 
-export interface ProfileSyncResult {
-  /** Member commands, in every private chat. */
-  commands: boolean;
-  /** The team chat's menu for everyone in it. */
-  groupCommands: boolean;
-  /** The team chat's menu for its admins. */
-  adminCommands: boolean;
-  /** How many managers' private-chat menus were written. */
-  managerMenus: number;
-  /** How many private-chat menus of reviewers who are not managers were written. */
-  reviewerMenus: number;
-  shortDescription: boolean;
-  description: boolean;
-}
-
-type CommandScope =
-  | { type: 'all_private_chats' }
-  | { type: 'chat'; chat_id: number }
-  | { type: 'chat_administrators'; chat_id: number };
-
-type Command = { command: string; description: string };
-
-/** A menu of one person's private chat with the bot. */
-export interface PrivateMenu {
-  role: 'manager' | 'reviewer';
-  /** A private chat id is its user's id. */
-  chatId: number;
-  commands: Command[];
-}
-
-/**
- * The per-person private-chat menus: each manager gets the manager commands,
- * and each sensitive or global reviewer who is not a manager gets the
- * switches, both followed by the member commands. A reviewer in both
- * reviewer lists gets one menu.
- */
 export function privateMenus(routing: RoutingConfig): PrivateMenu[] {
   const reviewers = [...new Set([...routing.sensitiveReviewers, ...routing.globalReviewers])].filter(
     (id) => !routing.managers.includes(id),
@@ -57,7 +30,6 @@ export function privateMenus(routing: RoutingConfig): PrivateMenu[] {
   ];
 }
 
-/** Sets one command menu when it differs. Returns true when it was written. */
 async function syncCommands(api: Api, commands: readonly Command[], scope: CommandScope): Promise<boolean> {
   const current = await api.getMyCommands({ scope });
   const same =
@@ -68,20 +40,9 @@ async function syncCommands(api: Api, commands: readonly Command[], scope: Comma
   return true;
 }
 
-/**
- * Brings the bot's command menus and profile texts in line with copy.ts:
- * - every private chat: the member commands;
- * - each manager's private chat: the manager commands, then the member
- *   commands;
- * - each sensitive or global reviewer's private chat (not a manager): the
- *   switches, then the member commands;
- * - the team chat: /whatsup and /help for everyone, plus the switches for
- *   its admins.
- * A menu only shows commands; who may use them is still decided by the
- * routing lists. Each value is read first and written only when it
- * differs, so a restart does not repeat the writes. A failure is logged by
- * name and code (never an id) and does not stop the bot.
- */
+// A menu only shows commands; who may use them is still decided by the
+// routing lists. A failure is logged by name and code (never an id) and does
+// not stop the bot.
 export async function syncProfile(api: Api, logger: Logger, routing: RoutingConfig): Promise<ProfileSyncResult> {
   const result: ProfileSyncResult = {
     commands: false,

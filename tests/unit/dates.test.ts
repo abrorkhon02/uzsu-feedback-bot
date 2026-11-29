@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   berlinDate,
-  berlinDateTime,
   dbToIsoDate,
   isoDateToDb,
   readableDate,
@@ -17,7 +16,6 @@ describe('dates', () => {
   it('uses the Berlin calendar day', () => {
     expect(berlinDate(new Date('2026-10-03T21:59:00Z'))).toBe('2026-10-03');
     expect(berlinDate(new Date('2026-10-03T22:00:00Z'))).toBe('2026-10-04');
-    expect(berlinDateTime(new Date('2026-10-03T12:34:56Z'))).toBe('2026-10-03 14:34');
   });
 
   it('writes dates for people', () => {

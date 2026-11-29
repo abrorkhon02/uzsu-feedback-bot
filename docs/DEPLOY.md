@@ -190,7 +190,7 @@ messages included.
 | `getMe` | Telegram accepts the token |
 | `bot rights in the team chat` | the bot is an administrator (or the owner) of the team chat with the right to pin and delete messages |
 | `team topic id` | `team.topicId` is set in `config/routing.json` |
-| `command menu: ...` | each menu on Telegram equals the one in `src/copy.ts`: private chats, the team chat, the team chat administrators, and each manager's private chat (labelled "manager 1 of N", never by id) |
+| `command menu: ...` | each menu on Telegram equals the one in `src/copy/commands.ts`: private chats, the team chat, the team chat administrators, and each manager's private chat (labelled "manager 1 of N", never by id) |
 | `database reachable` | `SELECT 1` answers |
 | `database migrations` | every directory of `prisma/migrations` is finished in `_prisma_migrations`; a pending, half-applied or unknown migration fails |
 
@@ -346,7 +346,7 @@ Global instead", in `globalReviewers`).
 ### Commands and profile texts
 
 Nothing is set by hand in BotFather. At every start the bot reads these
-command menus and writes each one only when it differs from `src/copy.ts`:
+command menus and writes each one only when it differs from `src/copy/commands.ts`:
 
 - every private chat: /new, /status, /mycases, /privacy, /myid, /cancel;
 - each manager's private chat, one menu per id in `managers`: /whatsup,
@@ -517,7 +517,7 @@ Team chat or topic:
 Departments and regions are labels on the case. Adding or renaming one
 changes what members can choose; a removed department's open cases keep
 working and show the stored key on their card. Members see the names and
-descriptions from `memberDepartments` in `src/copy.ts`, keyed by the
+descriptions from `memberDepartments` in `src/copy/common.ts`, keyed by the
 department key; a new key without an entry there is shown to members by its
 config label until one is added.
 

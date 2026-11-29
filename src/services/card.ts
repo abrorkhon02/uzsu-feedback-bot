@@ -1,22 +1,20 @@
-import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE, type RoutingConfig } from '../config';
-import { caseKindLabel, field, reviewer, routeLabel, statusText } from '../copy';
+import { findDepartment, GLOBAL_ROUTE, TEAM_ROUTE } from '../config';
+import { InlineKeyboard } from 'grammy';
 import { readableDate, readableDateTime, shortDate } from '../domain/dates';
-import type { CaseEventRecord, CaseRecord } from '../domain/types';
+import type { CaseEventRecord, CaseRecord, ReviewerTargetStatus } from '../domain/domain.types';
+import { availableReviewerTargets } from '../domain/status';
 import { bold, escapeHtml as esc, TELEGRAM_MAX_TEXT, visibleLength } from '../text';
+import type { RoutingConfig } from '../config.types';
+import type { ReviewerAction } from './card.types';
+import { buttons, caseKindLabel, field, routeLabel, statusText } from '../copy/common';
+import { reviewer } from '../copy/reviewer';
 
-/**
- * The reviewer card: the record of a case in Telegram. It shows the
- * department and region (or who the confidential case was sent to), the
- * status, the submitter, the text, the closing result or reason, every
- * public reply and internal note with the reviewer's name, and the last
- * action. It stays within Telegram's limit: the oldest notes go first, then
- * the oldest replies, then the text is shortened.
- */
 export function renderCard(
   record: CaseRecord,
   events: CaseEventRecord[],
   routing: RoutingConfig,
   currentYear: number,
+  maxLength = TELEGRAM_MAX_TEXT,
 ): string {
   const c = reviewer.card;
   const day = (e: CaseEventRecord) => shortDate(e.occurredOn, currentYear);
@@ -31,7 +29,6 @@ export function renderCard(
       lines.push(field(c.department, esc(dept?.label ?? record.department ?? '')));
       if (record.region) lines.push(field(c.region, esc(record.region)));
     } else {
-      // The database allows only the sensitive and global routes here.
       lines.push(field(c.sentTo, esc(record.routeKey === GLOBAL_ROUTE ? routeLabel.global : routeLabel.sensitive)));
     }
     lines.push(field(c.status, bold(statusText(record.status))));
@@ -75,10 +72,10 @@ export function renderCard(
   let skipReplies = 0;
   let textMax = Number.POSITIVE_INFINITY;
   let html = build(skipNotes, skipReplies, textMax);
-  while (visibleLength(html) > TELEGRAM_MAX_TEXT && skipNotes < notes.length) html = build(++skipNotes, skipReplies, textMax);
-  while (visibleLength(html) > TELEGRAM_MAX_TEXT && skipReplies < replies.length) html = build(skipNotes, ++skipReplies, textMax);
+  while (visibleLength(html) > maxLength && skipNotes < notes.length) html = build(++skipNotes, skipReplies, textMax);
+  while (visibleLength(html) > maxLength && skipReplies < replies.length) html = build(skipNotes, ++skipReplies, textMax);
   textMax = 1000;
-  while (visibleLength(html) > TELEGRAM_MAX_TEXT && textMax > 50) {
+  while (visibleLength(html) > maxLength && textMax > 50) {
     html = build(skipNotes, skipReplies, textMax);
     textMax = Math.floor(textMax / 2);
   }
@@ -98,5 +95,66 @@ function actionLabel(event: CaseEventRecord): string {
       return c.actionAddition;
     case 'WITHDRAWN':
       return statusText('WITHDRAWN');
+  }
+}
+
+export const REVIEWER_ACTIONS = {
+  seen: 'SEEN',
+  prog: 'IN_PROGRESS',
+  impl: 'IMPLEMENTED',
+  decl: 'DECLINED',
+  reply: 'REPLY',
+  note: 'NOTE',
+} as const satisfies Record<ReviewerAction, string>;
+
+const ACTION_FOR_TARGET: Record<ReviewerTargetStatus, ReviewerAction> = {
+  SEEN: 'seen',
+  IN_PROGRESS: 'prog',
+  IMPLEMENTED: 'impl',
+  DECLINED: 'decl',
+};
+
+const BUTTON_FOR_TARGET: Record<ReviewerTargetStatus, string> = {
+  SEEN: buttons.seen,
+  IN_PROGRESS: buttons.inProgress,
+  IMPLEMENTED: buttons.implemented,
+  DECLINED: buttons.declined,
+};
+
+export function cardKeyboard(record: CaseRecord): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  const targets = availableReviewerTargets(record.status);
+  targets.forEach((target, index) => {
+    keyboard.text(BUTTON_FOR_TARGET[target], `r:${ACTION_FOR_TARGET[target]}:${record.id}`);
+    if (index % 2 === 1) keyboard.row();
+  });
+  if (targets.length % 2 === 1) keyboard.row();
+  keyboard.text(buttons.reply, `r:reply:${record.id}`).text(buttons.note, `r:note:${record.id}`);
+  return keyboard;
+}
+
+function additionText(record: CaseRecord, event: CaseEventRecord): string {
+  return record.anonymous
+    ? reviewer.additionAnonymous(record.reference, readableDate(event.occurredOn), event.text ?? '')
+    : reviewer.additionNamed(
+        record.reference,
+        event.occurredAt ? readableDateTime(event.occurredAt) : readableDate(event.occurredOn),
+        event.text ?? '',
+      );
+}
+
+export function noticeText(record: CaseRecord, event: CaseEventRecord): string | null {
+  const name = event.actorName ?? reviewer.fallbackName;
+  switch (event.kind) {
+    case 'SUBMITTER_ADDITION':
+      return event.text ? additionText(record, event) : null;
+    case 'WITHDRAWN':
+      return reviewer.withdrawnNotice(record.reference);
+    case 'STATUS_CHANGE':
+      return event.toStatus ? reviewer.relayStatus(name, record.reference, event.toStatus) : null;
+    case 'PUBLIC_REPLY':
+      return reviewer.relayReply(name, record.reference, event.text ?? '');
+    case 'INTERNAL_NOTE':
+      return reviewer.relayNote(name, record.reference, event.text ?? '');
   }
 }
