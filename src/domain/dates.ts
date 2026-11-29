@@ -1,4 +1,4 @@
-import type { IsoDate } from './types';
+import type { Clock, IsoDate } from './domain.types';
 
 const TIME_ZONE = 'Europe/Berlin';
 
@@ -62,5 +62,4 @@ export function subtractMonths(date: IsoDate, months: number): IsoDate {
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-export type Clock = () => Date;
 export const systemClock: Clock = () => new Date();

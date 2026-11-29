@@ -2,7 +2,7 @@
 export class KeyedLock {
   private readonly tails = new Map<string, Promise<unknown>>();
 
-  run<T>(key: string, work: () => Promise<T>): Promise<T> {
+  public run<T>(key: string, work: () => Promise<T>): Promise<T> {
     const previous = this.tails.get(key) ?? Promise.resolve();
     const result = previous.then(work, work);
     const tail = result.catch(() => undefined);
@@ -13,7 +13,7 @@ export class KeyedLock {
     return result;
   }
 
-  get size(): number {
+  public get size(): number {
     return this.tails.size;
   }
 }

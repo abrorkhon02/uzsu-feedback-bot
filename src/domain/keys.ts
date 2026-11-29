@@ -4,6 +4,9 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 // 5 bits. I, L, O and U are left out to avoid misreading.
 export const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
+/** Source of a UUID v4 as stored, for use inside callback data patterns. */
+export const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
 export const REFERENCE_PATTERN = /^UZ-[0-9A-HJKMNP-TV-Z]{4}$/;
 const ACCESS_KEY_LENGTH = 16; // 16 x 5 bits = 80 bits of entropy.
 

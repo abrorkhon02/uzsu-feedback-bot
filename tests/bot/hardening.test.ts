@@ -1,9 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { STATUS_CONTEXT_TTL_MS, SESSION_TTL_MS } from '../../src/bot/context';
 import { generateReference } from '../../src/domain/keys';
-import { MAX_REVIEWER_TEXT, member } from '../../src/copy';
-import { DAILY_ADDITION_LIMIT } from '../../src/services/caseService';
-import { PUSH_DELAY_MS } from '../../src/services/delivery';
+import { DAILY_ADDITION_LIMIT, MAX_REVIEWER_TEXT } from '../../src/domain/limits';
+import { PUSH_DELAY_MS } from '../../src/services/pushes';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import { visibleLength } from '../../src/text';
 import {
@@ -23,6 +22,7 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { groupCallback, groupText, plainText, privateText, user } from '../helpers/telegram';
+import { member } from '../../src/copy/member';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const anon = user(5550002, 'Hidden', 'hidden_member');
@@ -149,7 +149,7 @@ describe('round 6: anonymous actions are written and delivered at once', () => {
     // Reached the team topic at once, and the batch has nothing left to do.
     expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Added after the reply.'))).toBe(true);
     expect(h.tg.lastTextTo(CHATS.team)).toBe(`${result.reference} was withdrawn by the submitter.`);
-    expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0, additions: 0, withdrawals: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0, additions: 0, withdrawals: 0 });
   });
 
   it('retries an anonymous detail whose fan-out failed, through the batch', async () => {
@@ -171,10 +171,10 @@ describe('round 6: anonymous actions are written and delivered at once', () => {
     expect(pending).toMatchObject({ kind: 'SUBMITTER_ADDITION', deliveryPending: true, occurredAt: null });
     expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Detail after a failure.'))).toBe(false);
 
-    expect(await h.app.runBatch()).toMatchObject({ additions: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ additions: 1 });
     expect(h.tg.textsTo(CHATS.team).filter((t) => t.includes('Detail after a failure.'))).toHaveLength(1);
     expect((await h.store.listEvents(result.caseId))[0]!.deliveryPending).toBe(false);
-    expect(await h.app.runBatch()).toMatchObject({ additions: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ additions: 0 });
   });
 });
 
@@ -246,28 +246,28 @@ describe('item 6: durable pushes to named submitters', () => {
     const [event] = await h.store.listEvents(result.caseId);
     expect(event).toMatchObject({ kind: 'STATUS_CHANGE', pushPending: true });
 
-    const batch = await h.app.runBatch();
+    const batch = await h.app.delivery.runBatch();
     expect(batch.pushes).toBe(1);
     expect(pushTexts()).toEqual([`Update on your case ${result.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`]);
     expect((await h.store.listEvents(result.caseId))[0]!.pushPending).toBe(false);
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
   });
 
   it('retries a failed public reply push, and gives up when the bot is blocked', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Thanks.', 'PUBLIC_REPLY');
-    if (r.ok) h.app.delivery.queuePush(r.record.id);
+    if (r.ok) h.app.pushes.queue(r.record.id);
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
     await elapse(h);
     expect(await h.store.listPushPending()).toHaveLength(1);
     h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', alice.id);
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
     expect(await h.store.listPushPending()).toEqual([]);
   });
 
   it('never flags a push for an anonymous case', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Reply.', 'PUBLIC_REPLY');
     expect((await h.store.listEvents(result.caseId)).every((e) => !e.pushPending)).toBe(true);
@@ -319,13 +319,13 @@ describe('item 7: the team topic moved, reviewers changed', () => {
 
   it('delivers an anonymous addition from the batch to the new topic', async () => {
     const result = await submitCase(h, anon, { ...idea, anonymous: true });
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     moveTeamTopic();
     await h.send(privateText(anon, `/status ${result.key}`));
     await tap(h, anon, 'm:detail');
     await h.send(privateText(anon, 'Anonymous detail after the move.'));
     const oldCount = teamMessages(h).length;
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(teamMessages(h)).toHaveLength(oldCount);
     expect(h.tg.lastTextTo(NEW_TEAM_CHAT)).toContain('Anonymous detail after the move.');
   });
@@ -423,15 +423,15 @@ describe('round 4: reviewer DM delivery failures', () => {
 
     // A failing retry stays pending.
     h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user', deputy.id);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0 });
     expect(cardsTo(h, deputy.id)).toEqual([]);
 
     // The deputy starts the bot; the next batch delivers the copy.
-    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 1 });
     expect(cardsTo(h, deputy.id)).toHaveLength(1);
     expect(String(cardsTo(h, deputy.id)[0]!.payload.text)).toContain(result.reference);
     expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 0, reviewers: 0 });
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0 });
     expect(cardsTo(h, deputy.id)).toHaveLength(1);
     expect(teamMessages(h)).toEqual([]);
   });
@@ -443,7 +443,7 @@ describe('round 4: reviewer DM delivery failures', () => {
     const gate = h.tg.gateNextSend(chair.id);
     const refresh = press(h, secGen, 'seen', result.caseId);
     await gate.started;
-    const batch = h.app.runBatch();
+    const batch = h.app.delivery.runBatch();
     await new Promise((resolve) => setTimeout(resolve, 50));
     gate.release();
     await Promise.all([refresh, batch]);
@@ -460,7 +460,7 @@ describe('round 4: reviewer DM delivery failures', () => {
     expect(await h.store.countPendingDms()).toEqual({ cards: 3, notices: 0, reviewers: 2 });
 
     const before = h.logs.length;
-    await h.app.reportPendingDms();
+    await h.app.delivery.reportPendingDms();
     const line = h.logs.slice(before).join('');
     expect(line).toContain('"pendingDmCards":3');
     expect(line).toContain('"reviewersWithPendingDms":2');
@@ -483,7 +483,7 @@ describe('round 3: push order and single dispatch', () => {
     await tap(h, alice, 'm:withdraw:yes');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('WITHDRAWN');
     // The batch has nothing left to send: "Seen" was overtaken by the withdrawal.
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
     expect(pushesTo(alice.id)).toEqual([]);
     expect(await h.store.listPushPending()).toEqual([]);
   });
@@ -491,13 +491,13 @@ describe('round 3: push order and single dispatch', () => {
   it('sends a failed reply together with the later updates, in seq order', async () => {
     const result = await submitCase(h, alice, { ...idea, anonymous: false });
     const first = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'First reply.', 'PUBLIC_REPLY');
-    if (first.ok) h.app.delivery.queuePush(result.caseId);
+    if (first.ok) h.app.pushes.queue(result.caseId);
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', alice.id);
     await elapse(h);
     expect(pushesTo(alice.id)).toEqual([]);
     await h.app.cases.reviewerSetStatus(result.caseId, 'SEEN', { id: reviewer.id, name: 'Rita' }, null);
     await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, 'Second reply.', 'PUBLIC_REPLY');
-    h.app.delivery.queuePush(result.caseId);
+    h.app.pushes.queue(result.caseId);
     await elapse(h);
     expect(h.tg.textsTo(alice.id).filter((t) => t.startsWith('Updates on your case'))).toEqual([
       `Updates on your case ${result.reference}:\n\n• Reply:\nFirst reply.\n\n• Status: 👀 Seen\n\n• Reply:\nSecond reply.\n\nUzSU Germany team`,
@@ -515,7 +515,7 @@ describe('round 3: push order and single dispatch', () => {
     const timer = elapse(h);
     await gate.started;
     expect(await h.store.listPushPending(result.caseId)).toHaveLength(1);
-    const batch = h.app.runBatch();
+    const batch = h.app.delivery.runBatch();
     await new Promise((resolve) => setTimeout(resolve, 50));
     gate.release();
     await Promise.all([timer, batch]);
@@ -548,18 +548,18 @@ describe('round 5: notices to card copies are durable per copy', () => {
 
     // The batch delivers the deputy's card, but the replay of the detail fails.
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', deputy.id, 'Detail for every reviewer.');
-    expect(await h.app.runBatch()).toMatchObject({ copies: 1, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 1, notices: 0 });
     expect(cardsTo(h, deputy.id)).toHaveLength(1);
     expect(countIn(deputy.id, 'Detail for every reviewer.')).toBe(0);
     expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 1, reviewers: 1 });
     // The submitter event itself is settled; the pending item is the deputy's notice.
     expect((await h.store.listEvents(result.caseId)).every((e) => !e.deliveryPending)).toBe(true);
 
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 1 });
     expect(countIn(deputy.id, 'Detail for every reviewer.')).toBe(1);
     const reply = h.tg.messagesTo(deputy.id).at(-1)!;
     expect(reply.payload.reply_parameters).toMatchObject({ message_id: cardsTo(h, deputy.id)[0]!.messageId });
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     for (const r of [secGen, deputy, chair]) expect(countIn(r.id, 'Detail for every reviewer.')).toBe(1);
     expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 0, reviewers: 0 });
     expect(teamMessages(h)).toEqual([]);
@@ -575,9 +575,9 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(countIn(secGen.id, 'Anonymous detail.')).toBe(1);
     expect(countIn(deputy.id, 'Anonymous detail.')).toBe(1);
     expect(countIn(chair.id, 'Anonymous detail.')).toBe(0);
-    expect(await h.app.runBatch()).toMatchObject({ additions: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ additions: 0, notices: 0 });
     expect(countIn(chair.id, 'Anonymous detail.')).toBe(0);
-    expect(await h.app.runBatch()).toMatchObject({ additions: 0, notices: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ additions: 0, notices: 1 });
     expect(countIn(chair.id, 'Anonymous detail.')).toBe(1);
     expect(countIn(deputy.id, 'Anonymous detail.')).toBe(1);
   });
@@ -591,11 +591,11 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(countIn(chair.id, relay)).toBe(0);
     expect(await h.store.countPendingDms()).toEqual({ cards: 0, notices: 1, reviewers: 1 });
 
-    expect(await h.app.runBatch()).toMatchObject({ notices: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ notices: 1 });
     expect(countIn(chair.id, relay)).toBe(1);
     const chairCopy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === chair.id)!;
     expect(h.tg.messagesTo(chair.id).at(-1)!.payload.reply_parameters).toMatchObject({ message_id: chairCopy.messageId });
-    expect(await h.app.runBatch()).toMatchObject({ notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ notices: 0 });
     expect(countIn(chair.id, relay)).toBe(1);
     expect(countIn(secGen.id, relay)).toBe(0);
   });
@@ -611,7 +611,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
     await addDetail(result.key, 'Second item.');
     expect(countIn(deputy.id, 'Second item.')).toBe(1);
     expect(countIn(chair.id, 'Second item.')).toBe(0);
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     const texts = h.tg.textsTo(chair.id);
     const seenAt = texts.findIndex((t) => t === `Sara set ${result.reference} to 👀 Seen.`);
     const detailAt = texts.findIndex((t) => t.includes('Second item.'));
@@ -634,7 +634,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
     expect(texts).toHaveLength(3);
     const copy = (await h.store.listCards(result.caseId)).find((c) => c.chatId === newcomer.id)!;
     expect(copy).toMatchObject({ deliveryPending: false, messageId: cardsTo(h, newcomer.id)[0]!.messageId });
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(h.tg.textsTo(newcomer.id)).toHaveLength(3);
   });
 
@@ -647,7 +647,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
     const reposted = cardsTo(h, deputy.id).at(-1)!;
     expect(cardsTo(h, deputy.id)).toHaveLength(2);
     expect(countIn(deputy.id, 'Only detail.')).toBe(1);
-    expect(await h.app.runBatch()).toMatchObject({ notices: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ notices: 1 });
     expect(countIn(deputy.id, 'Only detail.')).toBe(2);
     expect(h.tg.messagesTo(deputy.id).at(-1)!.payload.reply_parameters).toMatchObject({ message_id: reposted.messageId });
   });
@@ -671,7 +671,7 @@ describe('round 5: notices to card copies are durable per copy', () => {
     h.tg.failNext('sendMessage', 502, 'Bad Gateway', chair.id, 'set');
     await press(h, secGen, 'seen', result.caseId);
     const before = h.logs.length;
-    await h.app.reportPendingDms();
+    await h.app.delivery.reportPendingDms();
     const line = h.logs.slice(before).join('');
     expect(line).toContain('"pendingDmCards":0');
     expect(line).toContain('"pendingDmNotices":1');
@@ -716,7 +716,7 @@ describe('round 12: one push per burst of updates', () => {
     // Reviewer text is escaped and quoted, the label on its own line.
     expect(String(pushes()[0]!.payload.text)).toContain('• Status: ✅ Implemented\nResult:\n<blockquote>Done &lt;now&gt; &amp; live.</blockquote>');
     expect(await h.store.listPushPending()).toEqual([]);
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
     expect(pushes()).toHaveLength(1);
   });
 
@@ -741,13 +741,13 @@ describe('round 12: one push per burst of updates', () => {
     await elapse(h);
     expect(pushes()).toEqual([]);
     expect(await h.store.listPushPending()).toHaveLength(2);
-    expect((await h.app.runBatch()).pushes).toBe(2);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(2);
     expect(texts()).toEqual([
       `Updates on your case ${result.reference}:\n\n• Status: 👀 Seen\n\n• Reply:\nA <reply> & more.\n\nUzSU Germany team`,
     ]);
     // Reviewer text is escaped in the combined message too.
     expect(String(pushes()[0]!.payload.text)).toContain('• Reply:\n<blockquote>A &lt;reply&gt; &amp; more.</blockquote>');
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
     expect(pushes()).toHaveLength(1);
   });
 
@@ -755,7 +755,7 @@ describe('round 12: one push per burst of updates', () => {
     const result = await named();
     await press(h, reviewer, 'seen', result.caseId);
     h.now.value = new Date(h.now.value.getTime() + 30_000);
-    expect((await h.app.runBatch()).pushes).toBe(0);
+    expect((await h.app.delivery.runBatch()).pushes).toBe(0);
     expect(pushes()).toEqual([]);
     await elapse(h, 30_000);
     expect(texts()).toHaveLength(1);
@@ -774,10 +774,10 @@ describe('round 12: one push per burst of updates', () => {
     h.now.value = at;
 
     // Startup: the due case goes out at once; the other gets a timer for its remaining time.
-    expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 1, failures: 0 });
+    expect(await h.app.pushes.dispatchDue()).toEqual({ pushes: 1, failures: 0 });
     expect(texts()).toEqual([`Update on your case ${due.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`]);
     expect(h.pushTimers.map((t) => t.ms)).toEqual([PUSH_DELAY_MS]);
-    expect(await h.app.dispatchDuePushes()).toEqual({ pushes: 0, failures: 0 });
+    expect(await h.app.pushes.dispatchDue()).toEqual({ pushes: 0, failures: 0 });
     await elapse(h);
     expect(texts()).toEqual([
       `Update on your case ${due.reference}: the status is now 👀 Seen.\n\nUzSU Germany team`,
@@ -793,7 +793,7 @@ describe('round 12: one push per burst of updates', () => {
       const r = await h.app.cases.reviewerReply(result.caseId, { id: reviewer.id, name: 'Rita' }, body, 'PUBLIC_REPLY');
       expect(r.ok).toBe(true);
     }
-    h.app.delivery.queuePush(result.caseId);
+    h.app.pushes.queue(result.caseId);
     await elapse(h);
     const sent = pushes().map((m) => String(m.payload.text));
     expect(sent.length).toBeGreaterThan(1);

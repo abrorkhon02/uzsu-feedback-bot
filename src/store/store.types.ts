@@ -10,7 +10,7 @@ import type {
   CaseDraftInput,
   IsoDate,
   SubmitterIdentity,
-} from '../domain/types';
+} from '../domain/domain.types';
 
 export interface NewCaseData extends CaseDraftInput {
   id: string;
@@ -40,10 +40,6 @@ export interface NewEventData {
 }
 
 export type ClosedCounts = Record<'IMPLEMENTED' | 'DECLINED' | 'WITHDRAWN', number>;
-
-export class ReferenceTakenError extends Error {
-  override readonly name = 'ReferenceTakenError';
-}
 
 export interface CaseStore {
   insertCase(data: NewCaseData): Promise<CaseRecord>;
@@ -76,7 +72,7 @@ export interface CaseStore {
   markRefreshPending(caseId: string): Promise<void>;
   clearRefreshPending(copyId: string): Promise<void>;
   listCaseIdsWithPendingDelivery(): Promise<string[]>;
-  countPendingDms(): Promise<{ cards: number; notices: number; reviewers: number }>;
+  countPendingDms(): Promise<PendingDmCounts>;
 
   listOpenCases(routeKey: string): Promise<CaseRecord[]>;
 
@@ -84,7 +80,7 @@ export interface CaseStore {
   countClosed(routeKey: string): Promise<ClosedCounts>;
 
   /** Anonymous cases have no submitter row, so they can never match. */
-  listNamedCasesOf(telegramUserId: number, offset: number, limit: number): Promise<{ total: number; records: CaseRecord[] }>;
+  listNamedCasesOf(telegramUserId: number, offset: number, limit: number): Promise<NamedCasesPage>;
 
   getSetting(key: string): Promise<string | null>;
   setSetting(key: string, value: string): Promise<void>;
@@ -98,4 +94,15 @@ export interface CaseStore {
 
   listClosedOnOrBefore(cutoff: IsoDate): Promise<CaseRecord[]>;
   deleteClosedOnOrBefore(cutoff: IsoDate): Promise<number>;
+}
+
+export interface PendingDmCounts {
+  cards: number;
+  notices: number;
+  reviewers: number;
+}
+
+export interface NamedCasesPage {
+  total: number;
+  records: CaseRecord[];
 }

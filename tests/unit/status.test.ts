@@ -5,7 +5,17 @@ import {
   checkReviewerTransition,
   requiresText,
 } from '../../src/domain/status';
-import { CASE_STATUSES } from '../../src/domain/types';
+import type { CaseStatus } from '../../src/domain/domain.types';
+
+const EVERY_STATUS: Record<CaseStatus, true> = {
+  RECEIVED: true,
+  SEEN: true,
+  IN_PROGRESS: true,
+  IMPLEMENTED: true,
+  DECLINED: true,
+  WITHDRAWN: true,
+};
+const CASE_STATUSES = Object.keys(EVERY_STATUS) as CaseStatus[];
 
 describe('status transitions', () => {
   it('follows RECEIVED -> SEEN -> IN_PROGRESS -> IMPLEMENTED | DECLINED', () => {

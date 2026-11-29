@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import type { Department, Env, RoutingConfig } from './config.types';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
-const envSchema = z.object({
+export const envSchema = z.object({
   BOT_TOKEN: z
     .string()
     .regex(/^\d{5,}:[A-Za-z0-9_-]{30,}$/, 'BOT_TOKEN must look like a Telegram bot token'),
@@ -12,8 +13,6 @@ const envSchema = z.object({
     .regex(/^postgres(ql)?:\/\//, 'DATABASE_URL must be a postgresql:// URL'),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
 });
-
-export type Env = z.infer<typeof envSchema>;
 
 const userIdListSchema = z
   .array(z.number().int().positive('a Telegram user id is a positive number'))
@@ -30,7 +29,7 @@ const departmentSchema = z
   .strict();
 
 // PERSON and COMPLIANCE cases go only to the reviewer lists by private message, never to the team chat.
-const routingSchema = z
+export const routingSchema = z
   .object({
     team: z
       .object({
@@ -70,11 +69,8 @@ const routingSchema = z
     });
   });
 
-export type RoutingConfig = z.infer<typeof routingSchema>;
-export type Department = RoutingConfig['departments'][number];
-
 export class ConfigError extends Error {
-  override readonly name = 'ConfigError';
+  public override readonly name = 'ConfigError';
 }
 
 /** Lists each invalid path and message, without echoing any value. */
@@ -129,7 +125,7 @@ export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly
   return [];
 }
 
-export function isSwitchUser(routing: RoutingConfig, userId: number): boolean {
+export function isStaff(routing: RoutingConfig, userId: number): boolean {
   return (
     routing.managers.includes(userId) ||
     routing.sensitiveReviewers.includes(userId) ||
