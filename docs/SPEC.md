@@ -139,7 +139,7 @@ department is reviewed by its executive; names stay out of the repo.
 | `GENERAL` | Office and leadership | Leadership and general | Secretary-General | none |
 
 Members see each department by its member name with an emoji and a one-line
-description of what belongs there (`memberDepartments` in `src/copy.ts`,
+description of what belongs there (`memberDepartments` in `src/copy/common.ts`,
 keyed by the department key), in the department step, the preview and
 `/status`. Reviewer cards show the config label. A department without a
 member entry is shown to members by its config label.
@@ -286,7 +286,7 @@ Wherever the bot shows a status (pushes, the member's status view and
 history, the card's Status and Last action lines, the board, `/whatsup` and
 toasts), an emoji precedes its label: 📥 Received, 👀 Seen, 🛠 In progress,
 ✅ Implemented, ❌ Declined, ↩️ Withdrawn. The emojis are defined once, next
-to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
+to the labels (`statusEmoji` and `statusText` in `src/copy/common.ts`).
 
 - Reviewers may move a case forward and may skip steps (for example
   `RECEIVED` -> `DECLINED`), but never move it back. Closed statuses are
@@ -438,8 +438,9 @@ to the labels (`statusEmoji` and `statusText` in `src/copy.ts`).
     the live card in the topic
     (`https://t.me/c/<chat id without -100>/<topic id>/<message id>`), or,
     when the card has no live message yet (held by a nap or waiting for a
-    delivery retry), a note saying so. Nothing is sent to the team chat
-    and no copy is recorded. A repeated `/case` for the same case deletes
+    delivery retry), a note saying so. The card is shortened the same way
+    as at Telegram's limit, so the card and the line after it fit in one
+    message. Nothing is sent to the team chat and no copy is recorded. A repeated `/case` for the same case deletes
     the previous view while the bot still remembers it (memory only);
   - in the confidential group's topic, by a sensitive reviewer, for a
     confidential case: as in the team topic (the card posted again, the old
@@ -534,6 +535,10 @@ never stored or logged with anything that identifies its sender:
 - Rate limiting (5 new cases per member per day) runs in memory, keyed by an
   HMAC of the Telegram id with a key regenerated daily and never written to
   disk.
+- A case accepts at most 10 added details per Berlin calendar day, counted
+  from the stored event dates, so no identity is involved. A detail over the
+  cap is refused with "You can add up to 10 details to a case per day. Please
+  try again tomorrow." and reaches no reviewer.
 - Logs never include update payloads, user ids, chat ids, usernames or message
   text. Errors are logged by name and code only.
 - The anonymity notice tells the member that the team receives the case at

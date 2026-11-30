@@ -5,7 +5,7 @@ import {
   managerCommands,
   memberCommands,
   teamCommandAliases,
-} from "../../src/copy";
+} from "../../src/copy/commands";
 import { PrismaCaseStore } from "../../src/store/prismaStore";
 import {
   CHATS,
@@ -123,7 +123,7 @@ describe("round 9: /takeanap and /wakeup", () => {
     await tap(h, alice, "m:detail");
     await h.send(privateText(alice, "Detail while napping."));
     expect(teamMessages(h)).toHaveLength(teamBefore);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(teamMessages(h)).toHaveLength(teamBefore);
 
     await command(manager2, "/wakeup");
@@ -140,7 +140,7 @@ describe("round 9: /takeanap and /wakeup", () => {
     expect(posted[0]).toContain("First while napping.");
     expect(posted[3]).toContain("Detail while napping.");
     expect(posted[4]).toBe("Awake. 3 held cases and 1 held update posted.");
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(teamMessages(h)).toHaveLength(teamBefore + 5);
   });
 
@@ -150,7 +150,7 @@ describe("round 9: /takeanap and /wakeup", () => {
     h.tg.failNext("sendMessage", 502, "Bad Gateway", CHATS.team);
     await command(manager, "/wakeup");
     expect(cardsTo(h, CHATS.team)).toEqual([]);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 1 });
     expect(
       plainText(String(cardsTo(h, CHATS.team)[0]!.payload.text)),
     ).toContain(held.reference);
@@ -974,7 +974,7 @@ describe("round 10: /wakeup handles team items only", () => {
     expect(
       (await h.store.listCards(result.caseId)).filter((c) => c.deliveryPending),
     ).toHaveLength(1);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 1 });
     expect(cardsTo(h, blocked.id)).toHaveLength(1);
   });
 });
@@ -1002,7 +1002,7 @@ describe("round 10: team card edits wait while napping", () => {
       true,
     );
     // The batch does not edit it either while napping.
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 0 });
     expect(teamEdits()).toEqual([]);
 
     // Private-chat cards are not affected.
@@ -1048,7 +1048,7 @@ describe("round 10: flood control", () => {
     await submitCase(h, alice, idea("Too many refusals."));
     expect(h.sleeps.filter((ms) => ms === 1000)).toHaveLength(3);
     expect(cardsTo(h, CHATS.team).filter((c) => !c.failed)).toEqual([]);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 2 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 2 });
   });
 
   it("stops /wakeup at the first failure, so a later case never overtakes an earlier one", async () => {
@@ -1072,7 +1072,7 @@ describe("round 10: flood control", () => {
         );
     expect(posted()).toEqual([first.reference]);
     expect(teamTexts().at(-1)).toBe("Awake. 1 held case posted.");
-    expect(await h.app.runBatch()).toMatchObject({ copies: 2 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 2 });
     expect(posted()).toEqual([
       first.reference,
       second.reference,
@@ -1097,7 +1097,7 @@ describe("round 10: a blocked reviewer", () => {
     expect(deputyCopy.refreshPending).toBe(false);
     expect(h.logs.join("")).toContain("card_edit_gave_up");
     const edits = h.tg.callsOf("editMessageText").length;
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 0 });
     expect(h.tg.callsOf("editMessageText")).toHaveLength(edits);
   });
 });
@@ -1142,7 +1142,7 @@ describe("round 10: held order survives a prune that overlaps a new hold", () =>
         second = await submitCase(h, alice, idea("Held during the prune."));
       return ids;
     };
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     store.listCaseIdsWithPendingDelivery = lookup;
     expect(calls).toBe(2);
     const third = await submitCase(h, alice, idea("Held after the batch."));
@@ -1280,7 +1280,7 @@ describe("round 11: the open-cases board", () => {
     await submitCase(h, alice, idea("Two."));
     expect(lastBoard()).toContain("📋 Open cases (1)");
     expect(h.logs.join("")).toContain("board_update_failed");
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(lastBoard()).toContain("📋 Open cases (2)");
     expect(live("sendMessage")).toHaveLength(1);
   });
@@ -1429,7 +1429,7 @@ describe("round 11: the open-cases board", () => {
     expect(h.tg.allCalls.slice(before).map((c) => c.method)).toEqual([
       "deleteMessage",
     ]);
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(live("editMessageText")).toHaveLength(editsBefore);
     expect(lastBoard()).not.toContain(held.reference);
     // A nap in a private chat never holds or releases the board.
@@ -1564,7 +1564,7 @@ describe("round 12: the switches are kept per chat", () => {
     await act(h, secGen, "note", first.caseId, "Note while the deputy naps.");
     expect(h.tg.lastTextTo(chair.id)).toContain("Note while the deputy naps.");
     // The batch leaves the held items alone.
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(
       h.tg
         .messagesTo(deputy.id)
@@ -1588,7 +1588,7 @@ describe("round 12: the switches are kept per chat", () => {
     expect(delivered[0]).toContain("Note while the deputy naps.");
     expect(h.tg.lastTextTo(deputy.id)).toBe("Awake. 2 held cases posted.");
     // The note is on the card as its last action; no separate relay was queued for a copy not yet sent.
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     // Nothing about these cases reached the team chat at any point.
     for (const t of teamTexts()) {
       for (const absent of [first.reference, second.reference, "deputy naps"])
@@ -1647,7 +1647,7 @@ describe("round 12: the switches are kept per chat", () => {
       .filter((c) => c.deliveryPending)
       .map((c) => c.chatId);
     expect(pending.sort()).toEqual([secGen.id, chair.id].sort());
-    expect(await h.app.runBatch()).toMatchObject({ copies: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 1 });
     expect(cardsTo(h, secGen.id)).toHaveLength(1);
     expect(cardsTo(h, chair.id)).toEqual([]);
   });
@@ -1665,7 +1665,7 @@ describe("round 12: the switches are kept per chat", () => {
     });
     expect(await h.app.settings.isPaused(deputy.id)).toBe(true);
     // The hourly batch after the restart still holds it, and never sends it anywhere else.
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(h.tg.calls.filter((c) => c.method === "sendMessage")).toEqual([]);
     await dm(deputy, "/wakeup");
     expect(plainText(String(cardsTo(h, deputy.id)[0]!.payload.text))).toContain(

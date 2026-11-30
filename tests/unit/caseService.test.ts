@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../../src/logger';
 import { CaseService, ReferenceExhaustedError } from '../../src/services/caseService';
+import { DAILY_ADDITION_LIMIT } from '../../src/domain/limits';
 import { runRetention } from '../../src/services/retention';
-import type { CaseDraftInput } from '../../src/domain/types';
+import type { CaseDraftInput } from '../../src/domain/domain.types';
 import { MemoryCaseStore } from '../helpers/memoryStore';
 
 const draft: CaseDraftInput = {
@@ -44,6 +45,17 @@ describe('CaseService', () => {
     expect(await svc.reviewerSetStatus(record.id, 'DECLINED', { id: 1, name: 'Rita' }, 'No')).toEqual({ ok: false, reason: 'closed' });
     expect(await svc.requestWithdraw(record.id)).toEqual({ ok: false, reason: 'closed' });
     expect(await svc.reviewerSetStatus('00000000-0000-4000-8000-000000000000', 'SEEN', { id: 1, name: 'Rita' }, null)).toEqual({ ok: false, reason: 'missing' });
+  });
+
+  it('caps the details added to one case per Berlin day', async () => {
+    const store = new MemoryCaseStore();
+    const now = { value: new Date('2026-10-03T10:00:00Z') };
+    const svc = new CaseService(store, { clock: () => now.value });
+    const { record } = await svc.createCase(draft, null);
+    for (let i = 0; i < DAILY_ADDITION_LIMIT; i += 1) expect((await svc.addDetail(record.id, `Detail ${i}`)).ok).toBe(true);
+    expect(await svc.addDetail(record.id, 'One too many')).toEqual({ ok: false, reason: 'limit' });
+    now.value = new Date('2026-10-04T10:00:00Z');
+    expect((await svc.addDetail(record.id, 'Next day')).ok).toBe(true);
   });
 
   it('deletes closed cases 12 months after closing', async () => {

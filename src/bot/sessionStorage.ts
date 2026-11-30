@@ -1,26 +1,18 @@
 import type { StorageAdapter } from 'grammy';
+import type { Entry } from './sessionStorage.types';
 
-interface Entry<T> {
-  value: T;
-  expiresAt: number;
-}
-
-/**
- * In-memory session storage that, unlike grammY's MemorySessionStorage,
- * also drops idle entries without waiting for the same chat to come back:
- * purge() removes expired entries and lets `scrub` clear expired parts of
- * live ones. The bot calls purge() on a timer. Nothing is written to disk.
- */
+// Unlike grammY's MemorySessionStorage, purge() drops idle entries without waiting for the
+// same chat to return, so drafts and status contexts never linger in memory. Nothing is written to disk.
 export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
   private readonly entries = new Map<string, Entry<T>>();
 
-  constructor(
+  public constructor(
     private readonly ttlMs: number,
     private readonly now: () => number,
     private readonly scrub?: (value: T, now: number) => void,
   ) {}
 
-  read(key: string): T | undefined {
+  public read(key: string): T | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     const t = this.now();
@@ -32,16 +24,15 @@ export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
     return entry.value;
   }
 
-  write(key: string, value: T): void {
+  public write(key: string, value: T): void {
     this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
   }
 
-  delete(key: string): void {
+  public delete(key: string): void {
     this.entries.delete(key);
   }
 
-  /** Removes expired entries and scrubs the rest. Returns the number removed. */
-  purge(): number {
+  public purge(): number {
     const t = this.now();
     let removed = 0;
     for (const [key, entry] of this.entries) {
@@ -55,12 +46,11 @@ export class PurgingMemoryStorage<T> implements StorageAdapter<T> {
     return removed;
   }
 
-  /** Stored values, for tests and inspection. */
-  values(): T[] {
+  public values(): T[] {
     return [...this.entries.values()].map((e) => e.value);
   }
 
-  get size(): number {
+  public get size(): number {
     return this.entries.size;
   }
 }

@@ -400,7 +400,7 @@ describe('journey: nap and wake up', () => {
     expect(live('editMessageText')).toHaveLength(boardEdits);
     expect(await shownBoard()).not.toContain(held.reference);
     expect((await h.store.listCards(held.caseId)).every((c) => c.deliveryPending)).toBe(true);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(teamMessages(h)).toHaveLength(teamCardsBefore);
 
     // /wakeup posts the held card, then catches the board up.
@@ -417,7 +417,7 @@ describe('journey: nap and wake up', () => {
       [`${first.reference} | Idea | ${IT} | 📥 Received | today | Alice`, `${held.reference} | Idea | ${IT} | 📥 Received | today | anonymous`].sort(),
     );
     expect(live('sendMessage')).toHaveLength(1);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
   });
 });
 
@@ -490,7 +490,7 @@ describe('journey: a reviewer naps in their private chat', () => {
     expect(copies.map((c) => [c.chatId, c.deliveryPending]).sort()).toEqual(
       [[secGen.id, true], [deputy.id, false], [chair.id, false]].sort(),
     );
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
     expect(cardsTo(h, secGen.id)).toEqual([]);
 
     // The others act meanwhile; the Secretary-General's card will show it.
@@ -512,7 +512,7 @@ describe('journey: a reviewer naps in their private chat', () => {
     expect(card.text).toContain('Status: 👀 Seen');
     expect(card.buttons).toEqual(['prog', 'impl', 'decl', 'reply', 'note']);
     expect((await h.store.listCards(result.caseId)).every((c) => !c.deliveryPending)).toBe(true);
-    expect(await h.app.runBatch()).toMatchObject({ copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ copies: 0, notices: 0 });
 
     // Nothing reached the team chat at any point.
     expect(teamCalls()).toHaveLength(teamBefore);
@@ -527,7 +527,7 @@ describe('journey: a reviewer naps in their private chat', () => {
     h = await createHarness({ store: new PrismaCaseStore(testPrisma()) });
     expect(await h.app.settings.isPaused(chair.id)).toBe(true);
     expect((await h.store.listCards(result.caseId)).map((c) => [c.chatId, c.deliveryPending])).toEqual([[chair.id, true]]);
-    expect(await h.app.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ cards: 0, copies: 0, notices: 0 });
     expect(h.tg.calls.filter((c) => c.method === 'sendMessage')).toEqual([]);
 
     await dm(chair, '/wakeup');

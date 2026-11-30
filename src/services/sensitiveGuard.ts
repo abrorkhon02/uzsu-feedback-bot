@@ -1,9 +1,11 @@
-import type { Api } from 'grammy';
-import type { RoutingConfig } from '../config';
-import { reviewer } from '../copy';
-import { systemClock, type Clock } from '../domain/dates';
-import { logError, type Logger } from '../logger';
+import type { RoutingConfig } from '../config.types';
+import { reviewer } from '../copy/reviewer';
+import { systemClock } from '../domain/dates';
+import type { Clock } from '../domain/domain.types';
+import { logError } from '../logger';
+import type { Logger } from '../logger.types';
 import { checkGroupMembers } from './groupMembers';
+import type { GuardApi } from './sensitiveGuard.types';
 
 /** A passing check is reused for at most this long. */
 export const GUARD_CACHE_MS = 60 * 1000;
@@ -12,11 +14,8 @@ export const GUARD_FAILURE_CACHE_MS = 5 * 1000;
 
 /** Thrown for a message to the confidential group while its membership check fails. */
 export class SensitiveGroupBlockedError extends Error {
-  override readonly name = 'SensitiveGroupBlockedError';
+  public override readonly name = 'SensitiveGroupBlockedError';
 }
-
-/** The Telegram calls the guard makes: two reads, and the warning to each reviewer. */
-export type GuardApi = Pick<Api, 'getChatMemberCount' | 'getChatMember' | 'sendMessage'>;
 
 /**
  * The membership guard of the confidential group. Before anything about a
@@ -43,7 +42,7 @@ export class SensitiveGroupGuard {
   /** Reviewers the last check found outside the group. */
   private absent: ReadonlySet<number> = new Set();
 
-  constructor(
+  public constructor(
     private readonly api: GuardApi,
     private readonly routing: RoutingConfig,
     private readonly logger: Logger,
@@ -51,7 +50,7 @@ export class SensitiveGroupGuard {
   ) {}
 
   /** The confidential group's chat id, or null when none is configured. */
-  get chatId(): number | null {
+  public get chatId(): number | null {
     return this.routing.sensitive?.chatId ?? null;
   }
 
@@ -61,12 +60,12 @@ export class SensitiveGroupGuard {
    * reviewer stops seeing cases. A check Telegram refused keeps the
    * previous answer.
    */
-  absentReviewers(): ReadonlySet<number> {
+  public absentReviewers(): ReadonlySet<number> {
     return this.absent;
   }
 
   /** Whether the bot may post or edit in the confidential group now. Never throws. */
-  allows(): Promise<boolean> {
+  public allows(): Promise<boolean> {
     if (!this.routing.sensitive) return Promise.resolve(false);
     const now = this.clock().getTime();
     // A failure is reused only briefly, so a reviewer who leaves a failing group is found within seconds.

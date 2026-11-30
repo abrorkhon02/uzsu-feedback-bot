@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { groupAdminCommands, groupCommands, reviewer as copy } from '../../src/copy';
+import { groupAdminCommands, groupCommands } from '../../src/copy/commands';
+import { reviewer as copy } from '../../src/copy/reviewer';
 import { GUARD_CACHE_MS, GUARD_FAILURE_CACHE_MS } from '../../src/services/sensitiveGuard';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
@@ -458,7 +459,7 @@ describe('the membership guard of the confidential group', () => {
     // Fixed: after the cache window the batch posts the held group cards, with no new warning.
     fixGroup();
     passGuardCache();
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     // The batch posts cases of the same day by reference.
     expect(groupCards().map((t) => t.split(' | ')[0])).toEqual([first.reference, second.reference].sort());
     for (const r of SENSITIVE) expect(h.tg.textsTo(r.id).filter((t) => t === WARNING)).toHaveLength(1);
@@ -514,9 +515,9 @@ describe('the membership guard of the confidential group', () => {
     setConfidentialMembers(h.tg, [secGen.id, chair.id], 2);
     h.now.value = new Date(h.now.value.getTime() + GUARD_FAILURE_CACHE_MS + 1000);
     const after = await submitCase(h, nora, person('After the deputy left.'));
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     passGuardCache();
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     await act(h, secGen, 'note', before.caseId, 'A note on the earlier case.');
 
     // Neither case, nor anything about them, reached the deputy; the others have both.
@@ -578,7 +579,7 @@ describe('the membership guard of the confidential group', () => {
     // Fixed: the batch edits the card and posts the held detail in the group.
     fixGroup();
     passGuardCache();
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
     expect(h.tg.textsTo(CHATS.confidential).filter((t) => t.includes('A new detail.'))).toHaveLength(1);
     const card = (await h.store.listCards(p.caseId)).find((c) => c.kind === 'SENSITIVE_CARD')!;
     expect(card.refreshPending).toBe(false);
@@ -664,7 +665,7 @@ describe('the team chat never sees a confidential case, and the group never sees
     setConfidentialMembers(h.tg, h.routing.sensitiveReviewers, 1);
     passGuardCache();
     await submitCase(h, nora, person('Sent privately body.'));
-    await h.app.runBatch();
+    await h.app.delivery.runBatch();
 
     for (const needle of [p.reference, 'A confidential body.', 'Confidential note text.', 'Sent privately body.']) {
       expect(callsMentioning(CHATS.team, needle)).toEqual([]);

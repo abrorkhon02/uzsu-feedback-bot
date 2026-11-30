@@ -1,7 +1,8 @@
-/** Upper bound for one outgoing message, below Telegram's 4096 limit. */
+import type { RefTarget, RetryOptions, Sleep } from './text.types';
+import type { MessagePlace } from './domain/domain.types';
 export const MESSAGE_CHUNK = 4000;
 
-/** Telegram's limit for one message, counted after HTML parsing. */
+/** Telegram counts this limit after HTML parsing. */
 export const TELEGRAM_MAX_TEXT = 4096;
 
 /** Escapes text for Telegram's HTML parse mode. Every user-supplied value goes through this. */
@@ -9,27 +10,18 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Bold, already-safe HTML. */
 export const bold = (html: string) => `<b>${html}</b>`;
-/** Monospace, tap-to-copy; escapes its argument. */
 export const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
 
-/** A quoted block; escapes its argument. */
 export const quote = (text: string) => `<blockquote>${escapeHtml(text)}</blockquote>`;
 
-/**
- * Where the bot's username comes from, for the case deep links. Set once by
- * createApp from the bot's own getMe answer (botInfo); before that, or
- * without it, references are shown as plain text.
- */
 let botUsername: () => string | undefined = () => undefined;
 
 export function setBotUsername(source: () => string | undefined): void {
   botUsername = source;
 }
 
-/** The deep link that opens a case in the bot: https://t.me/<bot>?start=case_<REF>. */
-export function caseDeepLink(reference: string): string | null {
+function caseDeepLink(reference: string): string | null {
   let username: string | undefined;
   try {
     username = botUsername();
@@ -48,40 +40,8 @@ export function caseLink(reference: string): string {
   return url ? `<a href="${escapeHtml(url)}">${escapeHtml(reference)}</a>` : escapeHtml(reference);
 }
 
-/** A message in a forum topic of a supergroup, or in a chat without topics. */
-export interface MessagePlace {
-  chatId: number;
-  threadId: number | null;
-  messageId: number;
-}
-
-/**
- * A link to a message in a supergroup:
- * https://t.me/c/<chat id without -100>/<topic id>/<message id>. Without a
- * topic the topic part is left out.
- */
-export function topicMessageLink(place: MessagePlace): string {
-  const internal = String(place.chatId).replace(/^-100/, '');
-  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
-}
-
-/**
- * Where a message naming a case goes, which decides how the reference is
- * linked (caseRef):
- * - private: a private chat; the bot deep link (?start=case_<REF>);
- * - group: a group topic the bot works in (the team chat, or the
- *   confidential group); the case's live card message in that same chat,
- *   so a tap stays in the group, or plain text when there is none (held by
- *   a nap, pending, or a card that lives in another chat);
- * - card: the card itself; plain text.
- */
-export type RefTarget =
-  | { kind: 'private' }
-  | { kind: 'group'; chatId: number; card: MessagePlace | null }
-  | { kind: 'card' };
 export const IN_PRIVATE: RefTarget = { kind: 'private' };
 export const ON_CARD: RefTarget = { kind: 'card' };
-/** A message posted in the group `chatId`, about a case whose live card there is `card`. */
 export const inGroup = (chatId: number, card: MessagePlace | null): RefTarget => ({ kind: 'group', chatId, card });
 
 /** A case reference as HTML for the given destination. The one place the link is chosen. */
@@ -99,12 +59,6 @@ export function caseRef(reference: string, target: RefTarget = IN_PRIVATE): stri
   }
 }
 
-/**
- * Packs whole blocks into messages of at most `max` characters as Telegram
- * counts them (tags not counted), joined by
- * `separator`, so a block (a blockquote with its heading) is never cut
- * across two messages. A single block longer than `max` is split by lines.
- */
 export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\n'): string[] {
   const parts: string[] = [];
   let current: string | null = null;
@@ -126,12 +80,11 @@ export function packBlocks(blocks: string[], max = MESSAGE_CHUNK, separator = '\
   return parts.length > 0 ? parts : [''];
 }
 
-/** Length of HTML as Telegram counts it: tags removed, entities as one character. */
+/** Telegram counts text with tags removed and each entity as one character. */
 export function visibleLength(html: string): number {
   return html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#\d+);/g, '_').length;
 }
 
-/** Cuts escaped HTML text to at most `max` characters without splitting an entity. */
 function safeCut(text: string, max: number): number {
   const amp = text.lastIndexOf('&', max - 1);
   if (amp >= 0 && amp > max - 8) {
@@ -141,11 +94,6 @@ function safeCut(text: string, max: number): number {
   return max;
 }
 
-/**
- * Splits text into messages of at most `max` characters, breaking at line
- * ends where possible and inside a line only when the line itself is longer.
- * A break inside a line never splits an HTML entity; tags never span lines.
- */
 export function splitMessage(text: string, max = MESSAGE_CHUNK): string[] {
   const parts: string[] = [];
   let current = '';
@@ -172,17 +120,11 @@ export function splitMessage(text: string, max = MESSAGE_CHUNK): string[] {
   return parts.length > 0 ? parts : [''];
 }
 
-export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Runs `fn` up to `delaysMs.length + 1` times, waiting the given delay
- * before each retry. `onFailure` sees every failed attempt; the last error
- * is rethrown.
- */
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  options: { delaysMs: number[]; sleep: Sleep; onFailure: (error: unknown, attempt: number) => void },
+  options: RetryOptions,
 ): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -194,4 +136,10 @@ export async function withRetry<T>(
       await options.sleep(delay);
     }
   }
+}
+
+/** A link to a message in a supergroup, inside its forum topic when it has one. */
+export function topicMessageLink(place: MessagePlace): string {
+  const internal = String(place.chatId).replace(/^-100/, '');
+  return `https://t.me/c/${internal}/${place.threadId ? `${place.threadId}/` : ''}${place.messageId}`;
 }

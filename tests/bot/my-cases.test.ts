@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import type { SubmitterIdentity } from '../../src/domain/types';
+import type { SubmitterIdentity } from '../../src/domain/domain.types';
 import { createHarness, submitCase, tap, testPrisma, usingPrisma, type Harness } from '../helpers/harness';
 import { plainText, privateCallback, privateText, user, type ApiCall } from '../helpers/telegram';
 

@@ -116,39 +116,41 @@ function replyKeyboard(markup: unknown): string[] | null {
 
 export class TelegramStub {
   /** Every call except background ones, in order. */
-  readonly calls: ApiCall[] = [];
+  public readonly calls: ApiCall[] = [];
+
   /** Every call, background ones included, in order. */
-  readonly allCalls: ApiCall[] = [];
-  /**
-   * Calls kept out of `calls` and its query helpers. The harness sets it to
-   * the open-cases board, so card tests see cards only; board tests read
-   * `allCalls`.
-   */
-  background: (call: ApiCall) => boolean = () => false;
-  origin: number | null = null;
-  /** The time the stub stamps on sent messages; the harness points it at the app clock. */
-  clock: () => number = () => 0;
-  private nextMessageId = 1000;
+  public readonly allCalls: ApiCall[] = [];
+
+  public origin: number | null = null;
+
   /** Messages by "<chatId>:<messageId>", as the chat currently shows them. */
-  readonly shown = new Map<string, ShownMessage>();
+  public readonly shown = new Map<string, ShownMessage>();
+
   /** Texts rejected by the HTML check; tests expect this to stay empty. */
-  readonly htmlErrors: string[] = [];
+  public readonly htmlErrors: string[] = [];
+
   /** Inline keyboards with an empty row; tests expect this to stay empty. */
-  readonly markupErrors: string[] = [];
+  public readonly markupErrors: string[] = [];
+
   /** Jobs the app scheduled for later (hint deletion); run with runScheduled(). */
-  readonly scheduled: { job: () => void; ms: number }[] = [];
+  public readonly scheduled: { job: () => void; ms: number }[] = [];
+
   /** Bot profile state behind getMy* and setMy*. */
-  readonly profile: { commands: Record<string, BotCommand[]>; shortDescription: string; description: string } = {
+  public readonly profile: { commands: Record<string, BotCommand[]>; shortDescription: string; description: string } = {
     commands: {},
     shortDescription: '',
     description: '',
   };
+
   /**
    * Group membership behind getChatMemberCount and getChatMember, by chat
    * id: the member count Telegram reports, and each user's status (a user
    * not listed is "left").
    */
-  readonly groups = new Map<number, { count: number; status: Record<number, string> }>();
+  public readonly groups = new Map<number, { count: number; status: Record<number, string> }>();
+
+  private nextMessageId = 1000;
+
   private readonly failures: {
     method: string;
     code: number;
@@ -161,49 +163,16 @@ export class TelegramStub {
   private gate: { chatId: number; started: () => void; released: Promise<void> } | null = null;
 
   /**
-   * Holds the next sendMessage to `chatId` in flight until release() is
-   * called; `started` resolves once that send has begun.
+   * Calls kept out of `calls` and its query helpers. The harness sets it to
+   * the open-cases board, so card tests see cards only; board tests read
+   * `allCalls`.
    */
-  gateNextSend(chatId: number): { started: Promise<void>; release: () => void } {
-    let release!: () => void;
-    let started!: () => void;
-    const startedPromise = new Promise<void>((resolve) => (started = resolve));
-    const released = new Promise<void>((resolve) => (release = resolve));
-    this.gate = { chatId, started, released };
-    return { started: startedPromise, release };
-  }
+  public background: (call: ApiCall) => boolean = () => false;
 
-  /**
-   * The next call of `method` fails with a Bot API error; when given, only a
-   * call to `chatId` whose text, as the reader sees it, contains `textIncludes`.
-   */
-  failNext(method: string, code: number, description: string, chatId?: number, textIncludes?: string): void {
-    this.failures.push({
-      method,
-      code,
-      description,
-      ...(chatId === undefined ? {} : { chatId }),
-      ...(textIncludes === undefined ? {} : { textIncludes }),
-    });
-  }
+  /** The time the stub stamps on sent messages; the harness points it at the app clock. */
+  public clock: () => number = () => 0;
 
-  /**
-   * The next `times` calls of `method` (to `chatId`, when given) are refused
-   * by flood control: 429 with `retry_after` seconds.
-   */
-  rateLimitNext(method: string, retryAfter: number, times = 1, chatId?: number): void {
-    for (let i = 0; i < times; i += 1) {
-      this.failures.push({
-        method,
-        code: 429,
-        description: `Too Many Requests: retry after ${retryAfter}`,
-        retryAfter,
-        ...(chatId === undefined ? {} : { chatId }),
-      });
-    }
-  }
-
-  readonly transformer: Transformer = async (_prev, method, payload) => {
+  public readonly transformer: Transformer = async (_prev, method, payload) => {
     const plain = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
     const gate = this.gate;
     if (gate && method === 'sendMessage' && plain.chat_id === gate.chatId) {
@@ -254,6 +223,119 @@ export class TelegramStub {
     return { ok: true, result } as never;
   };
 
+  /**
+   * Holds the next sendMessage to `chatId` in flight until release() is
+   * called; `started` resolves once that send has begun.
+   */
+  public gateNextSend(chatId: number): { started: Promise<void>; release: () => void } {
+    let release!: () => void;
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => (started = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    this.gate = { chatId, started, released };
+    return { started: startedPromise, release };
+  }
+
+  /**
+   * The next call of `method` fails with a Bot API error; when given, only a
+   * call to `chatId` whose text, as the reader sees it, contains `textIncludes`.
+   */
+  public failNext(method: string, code: number, description: string, chatId?: number, textIncludes?: string): void {
+    this.failures.push({
+      method,
+      code,
+      description,
+      ...(chatId === undefined ? {} : { chatId }),
+      ...(textIncludes === undefined ? {} : { textIncludes }),
+    });
+  }
+
+  /**
+   * The next `times` calls of `method` (to `chatId`, when given) are refused
+   * by flood control: 429 with `retry_after` seconds.
+   */
+  public rateLimitNext(method: string, retryAfter: number, times = 1, chatId?: number): void {
+    for (let i = 0; i < times; i += 1) {
+      this.failures.push({
+        method,
+        code: 429,
+        description: `Too Many Requests: retry after ${retryAfter}`,
+        retryAfter,
+        ...(chatId === undefined ? {} : { chatId }),
+      });
+    }
+  }
+
+  /** Runs and clears the scheduled jobs. */
+  public runScheduled(): void {
+    for (const { job } of this.scheduled.splice(0)) job();
+  }
+
+  /**
+   * The newest message in a chat that currently carries the button, or
+   * undefined. A button bound to a flow ("m:dept:IT#<token>") matches its
+   * data without the token.
+   */
+  public messageWithButton(chatId: number, data: string): ShownMessage | undefined {
+    let found: ShownMessage | undefined;
+    for (const m of this.shown.values()) {
+      if (m.chatId === chatId && !m.deleted && buttonFor(m, data) !== undefined) {
+        if (!found || m.messageId > found.messageId) found = m;
+      }
+    }
+    return found;
+  }
+
+  /** Messages in a chat that still carry inline buttons. */
+  public withButtons(chatId: number): ShownMessage[] {
+    return [...this.shown.values()].filter((m) => m.chatId === chatId && !m.deleted && m.buttons.length > 0);
+  }
+
+  /** Text of the last message sent or edited in a chat (by call order), as the reader sees it. */
+  public lastShownTo(chatId: number): string {
+    for (let i = this.calls.length - 1; i >= 0; i -= 1) {
+      const c = this.calls[i]!;
+      if (c.failed || c.payload.chat_id !== chatId) continue;
+      if (c.method === 'sendMessage' || c.method === 'editMessageText') return plainText(String(c.payload.text));
+    }
+    return '';
+  }
+
+  /** Messages delivered to a chat (failed attempts excluded). */
+  public messagesTo(chatId: number): ApiCall[] {
+    return this.calls.filter((c) => c.method === 'sendMessage' && !c.failed && c.payload.chat_id === chatId);
+  }
+
+  /** Texts sent to a chat as the reader sees them (HTML removed). */
+  public textsTo(chatId: number): string[] {
+    return this.messagesTo(chatId).map((c) => plainText(String(c.payload.text)));
+  }
+
+  /** Texts sent to a chat as sent, with their HTML. */
+  public rawTextsTo(chatId: number): string[] {
+    return this.messagesTo(chatId).map((c) => String(c.payload.text));
+  }
+
+  public lastTextTo(chatId: number): string {
+    const texts = this.textsTo(chatId);
+    return texts[texts.length - 1] ?? '';
+  }
+
+  /** The newest "case sent" confirmation in a chat; a short menu message follows it. */
+  public confirmationTo(chatId: number): string {
+    return this.textsTo(chatId).filter((t) => / was sent\.\n/.test(t)).at(-1) ?? '';
+  }
+
+  public reset(): void {
+    this.calls.length = 0;
+    this.allCalls.length = 0;
+  }
+
+  /** Calls of one method, failed attempts excluded. */
+  public callsOf(method: string): ApiCall[] {
+    return this.calls.filter((c) => c.method === method && !c.failed);
+  }
+
   private track(method: string, payload: Record<string, unknown>, sentId?: number): void {
     const chatId = payload.chat_id as number;
     const messageId = (sentId ?? payload.message_id) as number;
@@ -287,41 +369,6 @@ export class TelegramStub {
         if (existing) existing.deleted = true;
         return;
     }
-  }
-
-  /** Runs and clears the scheduled jobs. */
-  runScheduled(): void {
-    for (const { job } of this.scheduled.splice(0)) job();
-  }
-
-  /**
-   * The newest message in a chat that currently carries the button, or
-   * undefined. A button bound to a flow ("m:dept:IT#<token>") matches its
-   * data without the token.
-   */
-  messageWithButton(chatId: number, data: string): ShownMessage | undefined {
-    let found: ShownMessage | undefined;
-    for (const m of this.shown.values()) {
-      if (m.chatId === chatId && !m.deleted && buttonFor(m, data) !== undefined) {
-        if (!found || m.messageId > found.messageId) found = m;
-      }
-    }
-    return found;
-  }
-
-  /** Messages in a chat that still carry inline buttons. */
-  withButtons(chatId: number): ShownMessage[] {
-    return [...this.shown.values()].filter((m) => m.chatId === chatId && !m.deleted && m.buttons.length > 0);
-  }
-
-  /** Text of the last message sent or edited in a chat (by call order), as the reader sees it. */
-  lastShownTo(chatId: number): string {
-    for (let i = this.calls.length - 1; i >= 0; i -= 1) {
-      const c = this.calls[i]!;
-      if (c.failed || c.payload.chat_id !== chatId) continue;
-      if (c.method === 'sendMessage' || c.method === 'editMessageText') return plainText(String(c.payload.text));
-    }
-    return '';
   }
 
   private result(method: string, payload: Record<string, unknown>): unknown {
@@ -367,41 +414,6 @@ export class TelegramStub {
       default:
         return true;
     }
-  }
-
-  /** Messages delivered to a chat (failed attempts excluded). */
-  messagesTo(chatId: number): ApiCall[] {
-    return this.calls.filter((c) => c.method === 'sendMessage' && !c.failed && c.payload.chat_id === chatId);
-  }
-
-  /** Texts sent to a chat as the reader sees them (HTML removed). */
-  textsTo(chatId: number): string[] {
-    return this.messagesTo(chatId).map((c) => plainText(String(c.payload.text)));
-  }
-
-  /** Texts sent to a chat as sent, with their HTML. */
-  rawTextsTo(chatId: number): string[] {
-    return this.messagesTo(chatId).map((c) => String(c.payload.text));
-  }
-
-  lastTextTo(chatId: number): string {
-    const texts = this.textsTo(chatId);
-    return texts[texts.length - 1] ?? '';
-  }
-
-  /** The newest "case sent" confirmation in a chat; a short menu message follows it. */
-  confirmationTo(chatId: number): string {
-    return this.textsTo(chatId).filter((t) => / was sent\.\n/.test(t)).at(-1) ?? '';
-  }
-
-  reset(): void {
-    this.calls.length = 0;
-    this.allCalls.length = 0;
-  }
-
-  /** Calls of one method, failed attempts excluded. */
-  callsOf(method: string): ApiCall[] {
-    return this.calls.filter((c) => c.method === method && !c.failed);
   }
 }
 

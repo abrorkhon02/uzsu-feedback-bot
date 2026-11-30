@@ -1,5 +1,4 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { memberCommands, profile } from '../../src/copy';
 import { visibleLength } from '../../src/text';
 import {
   CHATS,
@@ -19,6 +18,7 @@ import {
   type Harness,
 } from '../helpers/harness';
 import { groupText, plainText, privateCallback, privateText, user } from '../helpers/telegram';
+import { memberCommands, profile } from '../../src/copy/commands';
 
 const alice = user(5550001, 'Alice', 'alice_member');
 const { manager, outsider } = PEOPLE;
@@ -678,7 +678,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([true]);
     expect(h.logs.join('')).toContain('card_edit_failed');
 
-    const batch = await h.app.runBatch();
+    const batch = await h.app.delivery.runBatch();
     expect(batch).toMatchObject({ refreshes: 1, failures: 0 });
     expect(teamCard()).toContain('3 Oct, Rita: Saved while Telegram was down.');
     expect((await h.store.listCards(result.caseId)).map((c) => c.refreshPending)).toEqual([false]);
@@ -687,7 +687,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([prompt, answer]);
     h.tg.runScheduled();
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.message_id)).toEqual([prompt, answer, hint]);
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 0 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 0 });
   });
 
   it('answers a status button with a short toast when the card edit is refused', async () => {
@@ -696,7 +696,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     await press(h, manager, 'seen', result.caseId);
     expect(h.tg.callsOf('answerCallbackQuery').at(-1)!.payload.text).toBe('Saved. The card will update shortly.');
     expect((await h.store.findCaseById(result.caseId))!.status).toBe('SEEN');
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 1 });
     expect(teamCard()).toContain('Status: 👀 Seen');
   });
 
@@ -708,7 +708,7 @@ describe('round 8: a refused card edit is retried and keeps the prompt', () => {
     expect(h.tg.callsOf('deleteMessage').map((c) => c.payload.chat_id)).toEqual([PEOPLE.secGen.id, PEOPLE.secGen.id]);
     const copies = await h.store.listCards(result.caseId);
     expect(copies.filter((c) => c.refreshPending).map((c) => c.chatId)).toEqual([PEOPLE.chair.id]);
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 1 });
     expect((await h.store.listCards(result.caseId)).every((c) => !c.refreshPending)).toBe(true);
   });
 
@@ -787,7 +787,7 @@ describe('round 8: an added detail updates the card', () => {
     expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(true);
     // The detail itself still reached the topic.
     expect(h.tg.textsTo(CHATS.team).some((t) => t.includes('Second detail.'))).toBe(true);
-    expect(await h.app.runBatch()).toMatchObject({ refreshes: 1 });
+    expect(await h.app.delivery.runBatch()).toMatchObject({ refreshes: 1 });
     expect((await h.store.listCards(result.caseId))[0]!.refreshPending).toBe(false);
   });
 

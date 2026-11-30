@@ -3,15 +3,13 @@ import { PrismaClient } from '@prisma/client';
 import { BotError } from 'grammy';
 import type { Update, User } from 'grammy/types';
 import { expect } from 'vitest';
-import { createApp, type App } from '../../src/app';
-import { PUSH_DELAY_MS } from '../../src/services/delivery';
-import type { BotContext } from '../../src/bot/context';
-import { parseRouting, type RoutingConfig } from '../../src/config';
-import type { CaseServiceOptions } from '../../src/services/caseService';
-import { createLogger, type Logger } from '../../src/logger';
+import { createApp } from '../../src/app';
+import { PUSH_DELAY_MS } from '../../src/services/pushes';
+import { parseRouting } from '../../src/config';
+import { createLogger } from '../../src/logger';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
-import type { CaseStore } from '../../src/store/types';
-import type { CaseType, Sentiment } from '../../src/domain/types';
+import type { CaseStore } from '../../src/store/store.types';
+import type { CaseType, Sentiment } from '../../src/domain/domain.types';
 import { MemoryCaseStore } from './memoryStore';
 import {
   BOT_INFO,
@@ -29,6 +27,11 @@ import {
   privateText,
   user,
 } from './telegram';
+import type { App } from '../../src/app.types';
+import type { BotContext } from '../../src/bot/context.types';
+import type { CaseServiceOptions } from '../../src/services/caseService.types';
+import type { RoutingConfig } from '../../src/config.types';
+import type { Logger } from '../../src/logger.types';
 
 export const CHATS = {
   /** The leadership group holding the "Internal Feedback" topic. */
@@ -211,7 +214,7 @@ export function setConfidentialMembers(tg: TelegramStub, reviewers: readonly num
 export async function elapse(h: Harness, ms: number = PUSH_DELAY_MS): Promise<void> {
   h.now.value = new Date(h.now.value.getTime() + ms);
   for (const { job } of h.pushTimers.splice(0)) job();
-  await h.app.delivery.pushesSettled();
+  await h.app.pushes.settled();
 }
 
 export interface CaseSpec {

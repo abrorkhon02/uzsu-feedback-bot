@@ -3,10 +3,19 @@ import {
   availableReviewerTargets,
   canWithdraw,
   checkReviewerTransition,
-  isClosed,
   requiresText,
 } from '../../src/domain/status';
-import { CASE_STATUSES } from '../../src/domain/types';
+import type { CaseStatus } from '../../src/domain/domain.types';
+
+const EVERY_STATUS: Record<CaseStatus, true> = {
+  RECEIVED: true,
+  SEEN: true,
+  IN_PROGRESS: true,
+  IMPLEMENTED: true,
+  DECLINED: true,
+  WITHDRAWN: true,
+};
+const CASE_STATUSES = Object.keys(EVERY_STATUS) as CaseStatus[];
 
 describe('status transitions', () => {
   it('follows RECEIVED -> SEEN -> IN_PROGRESS -> IMPLEMENTED | DECLINED', () => {
@@ -34,7 +43,6 @@ describe('status transitions', () => {
 
   it('treats closed statuses as terminal', () => {
     for (const from of ['IMPLEMENTED', 'DECLINED', 'WITHDRAWN'] as const) {
-      expect(isClosed(from)).toBe(true);
       expect(checkReviewerTransition(from, 'SEEN')).toEqual({ ok: false, reason: 'closed' });
       expect(checkReviewerTransition(from, 'DECLINED', 'x')).toEqual({ ok: false, reason: 'closed' });
       expect(availableReviewerTargets(from)).toEqual([]);

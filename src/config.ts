@@ -1,8 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-
-// Environment and routing configuration, both validated at boot. A failed
-// validation stops the process before the bot connects to Telegram.
+import type { Department, Env, RoutingConfig, WorkGroup } from './config.types';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
@@ -15,8 +13,6 @@ export const envSchema = z.object({
     .regex(/^postgres(ql)?:\/\//, 'DATABASE_URL must be a postgresql:// URL'),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
 });
-
-export type Env = z.infer<typeof envSchema>;
 
 const userIdListSchema = z
   .array(z.number().int().positive('a Telegram user id is a positive number'))
@@ -63,8 +59,6 @@ export const routingSchema = z
     sensitiveReviewers: userIdListSchema,
     globalReviewers: userIdListSchema,
     privacyContact: z.string().trim().min(3).max(200),
-    // Groups the bot stays in without acting there, for example the previous
-    // team chat while another one is tried. Updates from them are ignored.
     standbyChats: z
       .array(z.number().int().refine((n) => n < 0, 'standbyChats holds group chat ids (negative numbers)'))
       .max(10)
@@ -100,11 +94,8 @@ export const routingSchema = z
     });
   });
 
-export type RoutingConfig = z.infer<typeof routingSchema>;
-export type Department = RoutingConfig['departments'][number];
-
 export class ConfigError extends Error {
-  override readonly name = 'ConfigError';
+  public override readonly name = 'ConfigError';
 }
 
 /** Lists each invalid path and message, without echoing any value. */
@@ -138,31 +129,19 @@ export function loadRouting(path: string): RoutingConfig {
   return parseRouting(raw);
 }
 
-// Route keys stored on a case.
 export const TEAM_ROUTE = 'team';
 export const SENSITIVE_ROUTE = 'sensitive';
 export const GLOBAL_ROUTE = 'global';
-export type RouteKey = typeof TEAM_ROUTE | typeof SENSITIVE_ROUTE | typeof GLOBAL_ROUTE;
 
 export function findDepartment(routing: RoutingConfig, key: string): Department | undefined {
   return routing.departments.find((d) => d.key === key);
 }
 
-/** Users who may act on cases of a route; empty for an unknown route. */
 export function allowedActors(routing: RoutingConfig, routeKey: string): readonly number[] {
   if (routeKey === TEAM_ROUTE) return routing.managers;
   if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
   if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
   return [];
-}
-
-/** A group topic the bot works in, with the route whose cards it holds and who may act there. */
-export interface WorkGroup {
-  routeKey: typeof TEAM_ROUTE | typeof SENSITIVE_ROUTE;
-  chatId: number;
-  topicId: number;
-  /** Users who may act in the topic: `managers`, or `sensitiveReviewers`. */
-  actors: readonly number[];
 }
 
 /** The groups the bot works in: the team chat, and the confidential group when configured. */
@@ -182,19 +161,13 @@ export function workGroupFor(routing: RoutingConfig, routeKey: string): WorkGrou
   return workGroups(routing).find((g) => g.routeKey === routeKey);
 }
 
-/** Reviewers who receive a DM card for a route; empty for the team route. */
 export function dmRecipients(routing: RoutingConfig, routeKey: string): readonly number[] {
   if (routeKey === SENSITIVE_ROUTE) return routing.sensitiveReviewers;
   if (routeKey === GLOBAL_ROUTE) return routing.globalReviewers;
   return [];
 }
 
-/**
- * Users whose private chat with the bot has its own switches (/takeanap,
- * /wakeup, /shutup, /speak, /vibecheck): managers, sensitive reviewers and
- * global reviewers. A private chat id is the user's id.
- */
-export function isSwitchUser(routing: RoutingConfig, userId: number): boolean {
+export function isStaff(routing: RoutingConfig, userId: number): boolean {
   return (
     routing.managers.includes(userId) ||
     routing.sensitiveReviewers.includes(userId) ||
