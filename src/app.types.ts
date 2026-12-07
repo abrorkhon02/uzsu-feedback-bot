@@ -25,6 +25,8 @@ export interface AppOptions {
   clock?: Clock;
   botInfo?: UserFromGetMe;
   caseOptions?: CaseServiceOptions;
+  /** Overrides the totals per day across all accounts; for tests. */
+  limits?: { casesPerDay?: number; sensitiveCasesPerDay?: number; additionsPerDay?: number };
   sleep?: Sleep;
   schedule?: Schedule;
   pushSchedule?: Schedule;

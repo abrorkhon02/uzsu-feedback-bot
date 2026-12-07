@@ -1,4 +1,6 @@
 import { InlineKeyboard } from 'grammy';
+import { SENSITIVE_ROUTE } from '../config';
+import type { DailyCap } from '../domain/dailyCap';
 import { berlinDate } from '../domain/dates';
 import type { CaseRecord } from '../domain/domain.types';
 import { logError } from '../logger';
@@ -28,7 +30,7 @@ import { member, toast } from '../copy/member';
 const CONFIRMATION_RETRY_DELAYS_MS = [1000, 3000];
 
 export function memberActions(deps: MemberDeps): MemberActions {
-  const { routing, cases, store, delivery, rateLimiter, logger, now, sleep } = deps;
+  const { routing, cases, store, delivery, rateLimiter, caps, logger, now, sleep } = deps;
   const currentYear = () => Number(berlinDate(new Date(now())).slice(0, 4));
 
   async function stripButtons(ctx: BotContext, messageId: number | null | undefined): Promise<void> {
@@ -86,6 +88,10 @@ export function memberActions(deps: MemberDeps): MemberActions {
       await sendMenu(ctx, member.rateLimited);
       return;
     }
+    if (caps.cases.remaining() === 0) {
+      await sendMenu(ctx, member.dailyCapReached);
+      return;
+    }
     ctx.session.draft = {};
     ctx.session.draftToken = newDraftToken();
     await showStep(ctx, 'choose_type', { edit: false, intro });
@@ -107,11 +113,25 @@ export function memberActions(deps: MemberDeps): MemberActions {
       await sendMenu(ctx, member.rateLimited);
       return;
     }
+    const takenCaps = [caps.cases, ...(draft.routeKey === SENSITIVE_ROUTE ? [caps.sensitive] : [])];
+    const refundCaps = () => takenCaps.forEach((cap) => cap.refund());
+    const taken: DailyCap[] = [];
+    for (const cap of takenCaps) {
+      if (!cap.tryConsume()) {
+        taken.forEach((t) => t.refund());
+        rateLimiter.refund(memberId);
+        await reset(ctx);
+        await sendMenu(ctx, member.dailyCapReached);
+        return;
+      }
+      taken.push(cap);
+    }
     // The identity is read only for a named case. For an anonymous case
     // nothing from the update reaches the case service.
     const submitter = draft.anonymous ? null : namedIdentity(ctx);
     if (!draft.anonymous && !submitter) {
       rateLimiter.refund(memberId);
+      refundCaps();
       await reset(ctx);
       await sendMenu(ctx, member.sendFailed);
       return;
@@ -131,6 +151,7 @@ export function memberActions(deps: MemberDeps): MemberActions {
       created = await cases.createCase(input, submitter);
     } catch (error) {
       rateLimiter.refund(memberId);
+      refundCaps();
       logError(logger, error, 'case_create_failed');
       await sendMenu(ctx, member.sendFailed);
       return;

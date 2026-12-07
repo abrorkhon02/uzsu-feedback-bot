@@ -27,7 +27,7 @@ import {
   privateText,
   user,
 } from './telegram';
-import type { App } from '../../src/app.types';
+import type { App, AppOptions } from '../../src/app.types';
 import type { BotContext } from '../../src/bot/context.types';
 import type { CaseServiceOptions } from '../../src/services/caseService.types';
 import type { RoutingConfig } from '../../src/config.types';
@@ -128,6 +128,7 @@ export interface Harness {
 export async function createHarness(
   options: {
     caseOptions?: CaseServiceOptions;
+    limits?: AppOptions['limits'];
     store?: CaseStore;
     /**
      * Configures the confidential group (routing.sensitive) at
@@ -172,6 +173,7 @@ export async function createHarness(
     schedule: (job, ms) => tg.scheduled.push({ job, ms }),
     pushSchedule: (job, ms) => pushTimers.push({ job, ms }),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
+    ...(options.limits ? { limits: options.limits } : {}),
   });
   // bot.handleUpdate rethrows middleware errors; the polling loop of
   // bot.start() hands them to the installed error handler instead. The

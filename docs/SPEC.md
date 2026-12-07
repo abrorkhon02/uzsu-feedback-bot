@@ -95,8 +95,9 @@ prompt, the board), it checks that the group holds exactly the configured
 of sensitive reviewers plus one, and `getChatMember` must find each reviewer
 as member, administrator or creator. Since the bot is a member itself, an
 equal count with every reviewer present leaves room for nobody else. A
-result is reused for at most 60 seconds, so each delivery re-checks within a
-minute. When the check fails, or Telegram refuses one of the reads:
+passing result is reused for at most 5 seconds and is dropped at once on a
+`chat_member` or `my_chat_member` update for the group, so each delivery
+re-checks within seconds. When the check fails, or Telegram refuses one of the reads:
 
 - nothing is posted or edited in the group (the copy there keeps what it
   owes as pending, and every other call that would post there is refused
@@ -535,6 +536,11 @@ never stored or logged with anything that identifies its sender:
 - Rate limiting (5 new cases per member per day) runs in memory, keyed by an
   HMAC of the Telegram id with a key regenerated daily and never written to
   disk.
+- The bot is open to any Telegram account, so totals per Berlin day apply
+  across all accounts, in memory and without identity: 100 new cases, of which
+  at most 20 on the confidential route, and 300 added details. Beyond a total,
+  a submission is refused with "The bot has reached its limit of submissions for
+  today. Please try again tomorrow." and reaches no reviewer.
 - A case accepts at most 10 added details per Berlin calendar day, counted
   from the stored event dates, so no identity is involved. A detail over the
   cap is refused with "You can add up to 10 details to a case per day. Please

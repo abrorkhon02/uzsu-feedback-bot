@@ -61,6 +61,7 @@ export const member = {
     'Save this key. It is shown only once. You will receive updates here, and you can also send the key to check the case.',
   cancelled: 'Cancelled. Nothing was sent.',
   rateLimited: `You have reached the limit of ${DAILY_CASE_LIMIT} new cases per day. Please try again tomorrow.`,
+  dailyCapReached: 'The bot has reached its limit of submissions for today. Please try again tomorrow.',
   sendFailed: 'Sorry, the case could not be saved. Please try again in a few minutes.',
   askKey: `Send your private access key, for example ${code('K7QF-2M9X-H4TR-8WPD')}.`,
   keyNotFound: 'No case matches this key. Check it and send it again.',

@@ -20,7 +20,7 @@ const MY_CASE = new RegExp(`^m:mine:c:(${UUID_SOURCE})$`);
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
 
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
-  const { routing, cases, store, delivery, rateLimiter, logger, sessions } = deps;
+  const { routing, cases, store, delivery, rateLimiter, caps, logger, sessions } = deps;
   const composer = new Composer<BotContext>();
   const priv = composer.chatType('private');
 
@@ -149,6 +149,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await stripButtons(ctx, tapped);
         await reset(ctx);
         return sendMenu(ctx, member.rateLimited);
+      }
+      if (caps.cases.remaining() === 0) {
+        await stripButtons(ctx, tapped);
+        await reset(ctx);
+        return sendMenu(ctx, member.dailyCapReached);
       }
       if (fresh) {
         const old = ctx.session.builderId;
@@ -318,9 +323,15 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await askKey(ctx);
         return;
       }
+      if (!caps.additions.tryConsume()) {
+        await reset(ctx);
+        await ctx.reply(member.dailyCapReached);
+        return;
+      }
       const result = await cases.addDetail(caseId, text);
       await reset(ctx);
       if (!result.ok) {
+        caps.additions.refund();
         await ctx.reply(result.reason === 'limit' ? member.additionLimited(DAILY_ADDITION_LIMIT) : member.caseClosed);
       } else {
         await ctx.reply(member.additionSaved);
