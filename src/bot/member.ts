@@ -212,6 +212,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     const routeMatch = /^m:route:(sensitive|global)$/.exec(data);
     if (routeMatch && step === 'choose_route') {
       await ctx.answerCallbackQuery();
+      if (routeMatch[1] === 'sensitive' && caps.sensitive.remaining() === 0) {
+        await stripButtons(ctx, tapped);
+        await reset(ctx);
+        return sendMenu(ctx, member.dailyCapReached);
+      }
       draft.routeKey = routeMatch[1] === 'global' ? GLOBAL_ROUTE : SENSITIVE_ROUTE;
       return showStep(ctx, 'choose_identity', { edit: true });
     }
@@ -328,7 +333,13 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await ctx.reply(member.dailyCapReached);
         return;
       }
-      const result = await cases.addDetail(caseId, text);
+      let result: Awaited<ReturnType<typeof cases.addDetail>>;
+      try {
+        result = await cases.addDetail(caseId, text);
+      } catch (error) {
+        caps.additions.refund();
+        throw error;
+      }
       await reset(ctx);
       if (!result.ok) {
         caps.additions.refund();

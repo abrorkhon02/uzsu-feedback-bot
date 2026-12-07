@@ -152,10 +152,12 @@ export function createApp(options: AppOptions): App {
     guard,
   );
   const rateLimiter = new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
+  // The log line carries the cap name and the Berlin day only.
+  const capReached = (cap: string) => (day: string) => options.logger.warn({ event: 'daily_cap_reached', cap, day }, 'daily_cap_reached');
   const caps = {
-    cases: new DailyCap(options.limits?.casesPerDay ?? GLOBAL_DAILY_CASE_LIMIT, clock),
-    sensitive: new DailyCap(options.limits?.sensitiveCasesPerDay ?? SENSITIVE_DAILY_CASE_LIMIT, clock),
-    additions: new DailyCap(options.limits?.additionsPerDay ?? GLOBAL_DAILY_ADDITION_LIMIT, clock),
+    cases: new DailyCap(options.limits?.casesPerDay ?? GLOBAL_DAILY_CASE_LIMIT, clock, capReached('cases')),
+    sensitive: new DailyCap(options.limits?.sensitiveCasesPerDay ?? SENSITIVE_DAILY_CASE_LIMIT, clock, capReached('sensitive')),
+    additions: new DailyCap(options.limits?.additionsPerDay ?? GLOBAL_DAILY_ADDITION_LIMIT, clock, capReached('additions')),
   };
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);

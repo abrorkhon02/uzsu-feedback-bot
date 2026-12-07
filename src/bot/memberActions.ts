@@ -120,6 +120,12 @@ export function memberActions(deps: MemberDeps): MemberActions {
       if (!cap.tryConsume()) {
         taken.forEach((t) => t.refund());
         rateLimiter.refund(memberId);
+        if (cap === caps.sensitive) {
+          // The report was typed with effort: keep it and show the preview again for a later send.
+          await ctx.reply(member.dailyCapReached);
+          await showStep(ctx, 'preview', { edit: false });
+          return;
+        }
         await reset(ctx);
         await sendMenu(ctx, member.dailyCapReached);
         return;

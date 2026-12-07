@@ -32,4 +32,21 @@ describe('DailyCap', () => {
     state.now = new Date('2026-10-03T22:01:00Z');
     expect(cap.tryConsume()).toBe(true);
   });
+
+  it('reports exhaustion once per Berlin day and again after the day changes', () => {
+    const { state, clock } = clockAt('2026-10-03T10:00:00Z');
+    const days: string[] = [];
+    const cap = new DailyCap(1, clock, (day) => days.push(day));
+    cap.tryConsume();
+    expect(days).toEqual([]);
+    cap.tryConsume();
+    cap.tryConsume();
+    cap.remaining();
+    expect(days).toEqual(['2026-10-03']);
+    state.now = new Date('2026-10-04T10:00:00Z');
+    cap.tryConsume();
+    cap.tryConsume();
+    cap.tryConsume();
+    expect(days).toEqual(['2026-10-03', '2026-10-04']);
+  });
 });

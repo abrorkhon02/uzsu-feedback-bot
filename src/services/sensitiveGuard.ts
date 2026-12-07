@@ -108,7 +108,9 @@ export class SensitiveGroupGuard {
       ok = false;
       logError(this.logger, error, 'sensitive_group_guard_failed');
     }
-    if (generation === this.generation) this.cached = { ok, at: this.clock().getTime() };
+    // A check that predates an invalidation leaves no trace: no cache entry, no absent set, no episode change.
+    if (generation !== this.generation) return ok;
+    this.cached = { ok, at: this.clock().getTime() };
     this.absent = absent;
     if (ok) {
       if (this.failing) this.logger.info({ event: 'sensitive_group_guard_recovered' }, 'sensitive_group_guard_recovered');
