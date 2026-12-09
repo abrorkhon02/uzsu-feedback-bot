@@ -91,6 +91,20 @@ npm run build
 - `npm start` runs the built bot with `--env-file=.env`.
 - `npm run smoke` runs the read-only post-deploy check, one `PASS` or `FAIL` line per check.
 
+## Run in Docker
+
+The image holds the compiled bot and the Prisma CLI, and runs `node dist/main.js` as the non-root `node` user. It needs no `.env` file inside; configuration comes from an env file passed at runtime (keys as in `.env.example`). It exposes no port: the bot uses Telegram long polling and only makes outbound connections.
+
+```sh
+docker build -t uzsu-feedback-bot:$(git rev-parse --short HEAD) .
+docker run --rm --env-file /path/to/feedback-bot.env uzsu-feedback-bot:<tag> npx prisma migrate deploy
+docker run -d --name feedback-bot --env-file /path/to/feedback-bot.env uzsu-feedback-bot:<tag>
+```
+
+Mount `config/routing.json` (server-only, never baked into the image) read-only at `/app/config/routing.json`.
+
+Run exactly one container per bot token. In Compose, the migration is the one-off `docker compose run --rm <service> npx prisma migrate deploy`; it is never part of the start command.
+
 ## Deployment
 
 The bot runs on a Hetzner host under its own Linux user, PM2 process, database and role, and shares nothing with the Verify app. It uses long polling, so it needs no domain or inbound port, and deployments come only from a reviewed, tagged commit. Host setup, the `rsync` release, `prisma migrate deploy`, PM2, backups, and the Telegram group and topic setup are in [docs/DEPLOY.md](docs/DEPLOY.md).
