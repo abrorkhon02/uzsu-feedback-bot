@@ -22,7 +22,13 @@ import type { AppOptions, App } from './app.types';
 import type { BotContext, SessionData } from './bot/context.types';
 import type { RoutingConfig } from './config.types';
 import { realSchedule } from './scheduler';
-import { DAILY_CASE_LIMIT } from './domain/limits';
+import { DailyCap } from './domain/dailyCap';
+import {
+  DAILY_CASE_LIMIT,
+  GLOBAL_DAILY_ADDITION_LIMIT,
+  GLOBAL_DAILY_CASE_LIMIT,
+  SENSITIVE_DAILY_CASE_LIMIT,
+} from './domain/limits';
 import { toast } from './copy/member';
 
 const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
@@ -146,6 +152,13 @@ export function createApp(options: AppOptions): App {
     guard,
   );
   const rateLimiter = new DailyRateLimiter(DAILY_CASE_LIMIT, clock);
+  // The log line carries the cap name and the Berlin day only.
+  const capReached = (cap: string) => (day: string) => options.logger.warn({ event: 'daily_cap_reached', cap, day }, 'daily_cap_reached');
+  const caps = {
+    cases: new DailyCap(options.limits?.casesPerDay ?? GLOBAL_DAILY_CASE_LIMIT, clock, capReached('cases')),
+    sensitive: new DailyCap(options.limits?.sensitiveCasesPerDay ?? SENSITIVE_DAILY_CASE_LIMIT, clock, capReached('sensitive')),
+    additions: new DailyCap(options.limits?.additionsPerDay ?? GLOBAL_DAILY_ADDITION_LIMIT, clock, capReached('additions')),
+  };
   const now = () => clock().getTime();
   const sessions = new PurgingMemoryStorage<SessionData>(SESSION_TTL_MS, now, scrubSession);
 
@@ -175,6 +188,10 @@ export function createApp(options: AppOptions): App {
     topicCase,
     guard,
   });
+  bot.on(['chat_member', 'my_chat_member'], async (ctx, next) => {
+    if (ctx.chat.id === guard.chatId) guard.invalidate();
+    return next();
+  });
   bot.use(
     teamComposer({
       routing: options.routing,
@@ -198,6 +215,7 @@ export function createApp(options: AppOptions): App {
       store: options.store,
       delivery,
       rateLimiter,
+      caps,
       logger: options.logger,
       sessions,
       now,

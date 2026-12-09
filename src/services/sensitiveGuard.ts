@@ -8,7 +8,7 @@ import { checkGroupMembers } from './groupMembers';
 import type { GuardApi } from './sensitiveGuard.types';
 
 /** A passing check is reused for at most this long. */
-export const GUARD_CACHE_MS = 60 * 1000;
+export const GUARD_CACHE_MS = 5 * 1000;
 /** A failing check is reused for at most this long: enough for one delivery, short enough to notice a reviewer leaving. */
 export const GUARD_FAILURE_CACHE_MS = 5 * 1000;
 
@@ -37,6 +37,7 @@ export class SensitiveGroupBlockedError extends Error {
 export class SensitiveGroupGuard {
   private cached: { ok: boolean; at: number } | null = null;
   private running: Promise<boolean> | null = null;
+  private generation = 0;
   /** Inside a failure episode: the reviewers were warned already. */
   private failing = false;
   /** Reviewers the last check found outside the group. */
@@ -64,6 +65,13 @@ export class SensitiveGroupGuard {
     return this.absent;
   }
 
+  /** Forgets a cached pass and any check in flight, which may predate the change. */
+  public invalidate(): void {
+    this.cached = null;
+    this.running = null;
+    this.generation += 1;
+  }
+
   /** Whether the bot may post or edit in the confidential group now. Never throws. */
   public allows(): Promise<boolean> {
     if (!this.routing.sensitive) return Promise.resolve(false);
@@ -74,13 +82,17 @@ export class SensitiveGroupGuard {
       return Promise.resolve(this.cached.ok);
     }
     // Concurrent callers share one check.
-    this.running ??= this.check().finally(() => {
-      this.running = null;
-    });
+    if (!this.running) {
+      const run: Promise<boolean> = this.check().finally(() => {
+        if (this.running === run) this.running = null;
+      });
+      this.running = run;
+    }
     return this.running;
   }
 
   private async check(): Promise<boolean> {
+    const generation = this.generation;
     let ok = false;
     // A check Telegram refused keeps the reviewers last found outside the group.
     let absent = this.absent;
@@ -96,6 +108,8 @@ export class SensitiveGroupGuard {
       ok = false;
       logError(this.logger, error, 'sensitive_group_guard_failed');
     }
+    // A check that predates an invalidation leaves no trace: no cache entry, no absent set, no episode change.
+    if (generation !== this.generation) return ok;
     this.cached = { ok, at: this.clock().getTime() };
     this.absent = absent;
     if (ok) {

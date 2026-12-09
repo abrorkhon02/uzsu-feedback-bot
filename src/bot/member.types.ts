@@ -2,6 +2,7 @@ import type { CaseRecord } from '../domain/domain.types';
 import type { BotContext, SessionData } from './context.types';
 import type { InlineKeyboard } from 'grammy';
 import type { DailyRateLimiter } from '../domain/rateLimiter';
+import type { DailyCap } from '../domain/dailyCap';
 import type { CaseService } from '../services/caseService';
 import type { CaseStore } from '../store/store.types';
 import type { Delivery } from '../services/delivery';
@@ -16,6 +17,7 @@ export interface MemberDeps {
   store: CaseStore;
   delivery: Delivery;
   rateLimiter: DailyRateLimiter;
+  caps: { cases: DailyCap; sensitive: DailyCap; additions: DailyCap };
   logger: Logger;
   sessions: PurgingMemoryStorage<SessionData>;
   now: () => number;

@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { groupAdminCommands, groupCommands } from '../../src/copy/commands';
 import { reviewer as copy } from '../../src/copy/reviewer';
 import { GUARD_CACHE_MS, GUARD_FAILURE_CACHE_MS } from '../../src/services/sensitiveGuard';
+import { ALLOWED_UPDATES } from '../../src/updates';
 import { PrismaCaseStore } from '../../src/store/prismaStore';
 import {
   CHATS,
@@ -26,7 +27,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
-import { caseLinkHtml, groupText, plainText, privateText, scopeKey, user, type ApiCall } from '../helpers/telegram';
+import { caseLinkHtml, botMembership, groupText, memberChange, plainText, privateText, scopeKey, user, type ApiCall } from '../helpers/telegram';
 
 // Confidential cases (PERSON and COMPLIANCE on the sensitive route) go to
 // one card in the forum topic of a private group holding only the
@@ -543,7 +544,47 @@ describe('the membership guard of the confidential group', () => {
     expect(membershipChecks()).toBe(afterFirst + 1);
   });
 
-  it('reuses a check for at most 60 seconds', async () => {
+  describe('a membership change is noticed at once', () => {
+    const stranger = user(9990001, 'Stranger', 'stranger');
+
+    it('subscribes to chat_member and my_chat_member updates', () => {
+      expect(ALLOWED_UPDATES).toEqual(expect.arrayContaining(['chat_member', 'my_chat_member']));
+    });
+
+    it('keeps a pass for no more than a few seconds', () => {
+      expect(GUARD_CACHE_MS).toBeLessThanOrEqual(10 * 1000);
+    });
+
+    it('drops a cached pass on a chat_member update, so the next case is not posted into the changed group', async () => {
+      await submitCase(h, nora, person('Posted while the group was fine.'));
+      const checks = membershipChecks();
+      addStranger();
+      await h.send(memberChange(CHATS.confidential, stranger, 'member', secGen));
+      const groupPosts = postsTo(CHATS.confidential).length;
+      await submitCase(h, nora, person('Right after the stranger joined.'));
+      expect(membershipChecks()).toBeGreaterThan(checks);
+      expect(postsTo(CHATS.confidential)).toHaveLength(groupPosts);
+      for (const r of SENSITIVE) expect(h.tg.textsTo(r.id).some((t) => t.includes('Right after the stranger joined.'))).toBe(true);
+    });
+
+    it('drops a cached pass on a my_chat_member update for the group', async () => {
+      await submitCase(h, nora, person('Posted while the group was fine.'));
+      const checks = membershipChecks();
+      await h.send(botMembership({ id: CHATS.confidential, type: 'supergroup' }, 'administrator', secGen));
+      await submitCase(h, nora, person('After the bot was changed.'));
+      expect(membershipChecks()).toBeGreaterThan(checks);
+    });
+
+    it('ignores membership changes in other chats', async () => {
+      await submitCase(h, nora, person('Posted while the group was fine.'));
+      const checks = membershipChecks();
+      await h.send(memberChange(CHATS.team, stranger, 'member', secGen));
+      await submitCase(h, nora, person('Within the window.'));
+      expect(membershipChecks()).toBe(checks);
+    });
+  });
+
+  it('reuses a passing check for at most the cache window', async () => {
     await submitCase(h, nora, person('First.'));
     expect(membershipChecks()).toBe(1);
     await submitCase(h, nora, person('Within the minute.'));

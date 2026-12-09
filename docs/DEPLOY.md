@@ -164,8 +164,11 @@ mode settings of every chat survive a restart; held cases stay held until
 `/wakeup` in their chat.
 
 The bot receives messages, button presses and its own membership changes
-(`allowed_updates`: `message`, `callback_query`, `my_chat_member`); the last
-one lets it leave groups and channels it was not configured for.
+(`allowed_updates`: `message`, `callback_query`, `my_chat_member`,
+`chat_member`). `my_chat_member` lets it leave groups and channels it was not
+configured for. Both membership updates for the confidential group drop the
+cached membership check. Telegram sends `chat_member` only for groups where the
+bot is an administrator.
 
 Run exactly one instance. Two processes polling the same token conflict, and
 the in-memory rate limiter would split.
@@ -385,7 +388,7 @@ Membership guard. Before the bot posts or edits anything about a
 confidential case in the group, it checks that the group holds exactly the
 configured sensitive reviewers plus the bot (`getChatMemberCount` equals the
 number of sensitive reviewers plus one, and each reviewer is a member,
-administrator or creator). A result is reused for at most 60 seconds. When
+administrator or creator). A passing result is reused for at most 5 seconds and is dropped at once on a `chat_member` or `my_chat_member` update for the group. When
 the check fails or Telegram refuses it:
 
 - the bot posts nothing in the group and edits nothing there;

@@ -20,7 +20,7 @@ const MY_CASE = new RegExp(`^m:mine:c:(${UUID_SOURCE})$`);
 const KEY_SHAPE = /^[0-9A-Za-z]{4}([- ])[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}\1[0-9A-Za-z]{4}$/;
 
 export function memberComposer(deps: MemberDeps): Composer<BotContext> {
-  const { routing, cases, store, delivery, rateLimiter, logger, sessions } = deps;
+  const { routing, cases, store, delivery, rateLimiter, caps, logger, sessions } = deps;
   const composer = new Composer<BotContext>();
   const priv = composer.chatType('private');
 
@@ -150,6 +150,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await reset(ctx);
         return sendMenu(ctx, member.rateLimited);
       }
+      if (caps.cases.remaining() === 0) {
+        await stripButtons(ctx, tapped);
+        await reset(ctx);
+        return sendMenu(ctx, member.dailyCapReached);
+      }
       if (fresh) {
         const old = ctx.session.builderId;
         if (old !== tapped) await stripButtons(ctx, old);
@@ -207,6 +212,11 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
     const routeMatch = /^m:route:(sensitive|global)$/.exec(data);
     if (routeMatch && step === 'choose_route') {
       await ctx.answerCallbackQuery();
+      if (routeMatch[1] === 'sensitive' && caps.sensitive.remaining() === 0) {
+        await stripButtons(ctx, tapped);
+        await reset(ctx);
+        return sendMenu(ctx, member.dailyCapReached);
+      }
       draft.routeKey = routeMatch[1] === 'global' ? GLOBAL_ROUTE : SENSITIVE_ROUTE;
       return showStep(ctx, 'choose_identity', { edit: true });
     }
@@ -318,9 +328,21 @@ export function memberComposer(deps: MemberDeps): Composer<BotContext> {
         await askKey(ctx);
         return;
       }
-      const result = await cases.addDetail(caseId, text);
+      if (!caps.additions.tryConsume()) {
+        await reset(ctx);
+        await ctx.reply(member.dailyCapReached);
+        return;
+      }
+      let result: Awaited<ReturnType<typeof cases.addDetail>>;
+      try {
+        result = await cases.addDetail(caseId, text);
+      } catch (error) {
+        caps.additions.refund();
+        throw error;
+      }
       await reset(ctx);
       if (!result.ok) {
+        caps.additions.refund();
         await ctx.reply(result.reason === 'limit' ? member.additionLimited(DAILY_ADDITION_LIMIT) : member.caseClosed);
       } else {
         await ctx.reply(member.additionSaved);

@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { ConfigError, loadRouting, parseEnv } from './config';
 import { SESSION_PURGE_INTERVAL_MS } from './bot/context';
 import { createLogger, logError } from './logger';
+import { ALLOWED_UPDATES } from './updates';
 import { scheduleDaily, scheduleHourly } from './scheduler';
 import { PrismaCaseStore } from './store/prismaStore';
 
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
   await app.pushes.dispatchDue().catch((error: unknown) => logError(logger, error, 'startup_push_failed'));
   await app.syncProfile();
   await app.bot.start({
-    allowed_updates: ['message', 'callback_query', 'my_chat_member'],
+    allowed_updates: [...ALLOWED_UPDATES],
     onStart: () => logger.info('bot started'),
   });
 }

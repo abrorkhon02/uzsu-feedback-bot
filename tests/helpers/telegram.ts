@@ -569,6 +569,20 @@ export function botMembership(
   } as unknown as Update;
 }
 
+/** Another person's membership changed in a group, for example an account was added. */
+export function memberChange(chatId: number, who: User, status: 'member' | 'left', by: User): Update {
+  return {
+    update_id: updateId++,
+    chat_member: {
+      chat: { id: chatId, type: 'supergroup', title: 'Some group' },
+      from: by,
+      date: 0,
+      old_chat_member: { user: who, status: status === 'member' ? 'left' : 'member' },
+      new_chat_member: { user: who, status },
+    },
+  } as unknown as Update;
+}
+
 export function groupText(
   from: User,
   chatId: number,
