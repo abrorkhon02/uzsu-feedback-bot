@@ -27,8 +27,9 @@ export function signpostComposer(username: string, logger: Logger): Composer<Bot
   composer.chatType('private').on('message', (ctx) => ctx.reply(handover.moved, { reply_markup: open }));
 
   composer.on('callback_query', async (ctx) => {
-    await attempt(logger, 'handover_toast_failed', () => ctx.answerCallbackQuery({ text: ctx.callbackQuery.data?.startsWith('m:') ? handover.board : handover.caseMoved }),
-    );
+    // The buttons of the member's own flow, "Send" on a draft among them.
+    const text = ctx.callbackQuery.data?.startsWith('m:') ? handover.unsent : handover.caseMoved;
+    await attempt(logger, 'handover_toast_failed', () => ctx.answerCallbackQuery({ text }));
     await attempt(logger, 'handover_buttons_failed', async () => ctx.editMessageReplyMarkup());
   });
 

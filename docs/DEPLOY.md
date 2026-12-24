@@ -450,24 +450,26 @@ feedback moved to. A restart with it set turns this bot into a signpost.
   opens `https://t.me/<HANDOVER_BOT>?start=feedback`. The message is not
   stored or logged. The old reply keyboard stays, and its buttons lead to the
   same answer.
-- A press on an old card gets the toast "This case is in Rais now.", one in the
-  member's own flow "Feedback is in Rais now.", since a draft was never sent, and
-  that message loses its buttons. Groups get no other answer.
+- A press on an old card gets the toast "This case is in Rais now.". A press in
+  the member's own flow, "Send" on a draft for example, gets "Nothing was sent
+  or changed here. Feedback has moved to Rais.". The message loses its buttons.
+  Groups get no other answer.
 - At each start the bot takes the buttons off every stored card, changes each
   board to "Feedback is in Rais now.", unpins it, and leaves only /start in the
   command menus. It sends no message, so a restart repeats nothing visible. A
   message that is gone or refused is skipped and logged by name and code
-  (`handover_card_failed`, `handover_board_failed`,
-  `handover_commands_failed`). The membership check of the confidential group
+  (events `handover_..._failed`). The membership check of the confidential group
   is off, since no case is written there any more and the other bot is in it.
 - No card, push or hourly retry goes out. The daily deletion 12 months after
   closing keeps running.
 
-The `command menu` lines of `npm run smoke` compare with the old menus and
+The `command menu` and `confidential group members` lines of `npm run smoke` compare with the old menus and
 fail while `HANDOVER_BOT` is set. So do its lines on the two descriptions of
 the bot, which point to Rais as well.
 
-To go back, remove the line and restart. The menus and descriptions return at the start and the
+To go back, first take the other bot out of the confidential group, or the
+membership check fails there and its cards go to the reviewers privately. Then
+remove the line and restart. The menus and descriptions return at the start and the
 board text with the next hourly job; `/whatsup` pins the board again. A card
 gets its buttons back with its next change or with `/case UZ-XXXX`. Cards and
 pushes that were still waiting at the handover go out then.

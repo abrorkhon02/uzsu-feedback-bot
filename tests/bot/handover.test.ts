@@ -85,7 +85,7 @@ describe('the bot after its handover', () => {
     await press(h, manager, 'seen', caseId);
     await h.send(privateCallback(nora, 'm:send', menu.messageId));
 
-    expect(toasts()).toEqual([TOAST, 'Feedback is in Rais now.']);
+    expect(toasts()).toEqual([TOAST, 'Nothing was sent or changed here. Feedback has moved to Rais.']);
     expect(menu.buttons).toEqual([]);
     expect(card.buttons).toEqual([]);
     expect(sent()).toEqual([]);
