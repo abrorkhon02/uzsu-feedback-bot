@@ -130,8 +130,9 @@ export function createApp(options: AppOptions): App {
     }
     return prev(method, payload, signal);
   });
-  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock, !options.handoverBot);
-  bot.api.config.use(guardTransformer(options.routing, guard));
+  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock);
+  // After a handover nothing the bot writes carries a case, and the other bot in the confidential group fails the check.
+  if (!options.handoverBot) bot.api.config.use(guardTransformer(options.routing, guard));
   const board = new Board(bot.api, TEAM_ROUTE, options.routing, options.store, settings, options.logger, clock);
   const sensitiveBoard = new Board(bot.api, SENSITIVE_ROUTE, options.routing, options.store, settings, options.logger, clock, () =>
     guard.allows(),

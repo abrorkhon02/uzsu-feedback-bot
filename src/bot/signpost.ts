@@ -11,14 +11,11 @@ import type { Logger } from '../logger.types';
 import { isNotModified } from '../services/telegramErrors';
 
 /** Runs one step. A failure is logged by name and code and never stops the next step. */
-async function attempt(logger: Logger, event: string, step: () => Promise<unknown>): Promise<boolean> {
+async function attempt(logger: Logger, event: string, step: () => Promise<unknown>): Promise<void> {
   try {
     await step();
-    return true;
   } catch (error) {
-    if (isNotModified(error)) return true;
-    logError(logger, error, event);
-    return false;
+    if (!isNotModified(error)) logError(logger, error, event);
   }
 }
 
@@ -30,7 +27,8 @@ export function signpostComposer(username: string, logger: Logger): Composer<Bot
   composer.chatType('private').on('message', (ctx) => ctx.reply(handover.moved, { reply_markup: open }));
 
   composer.on('callback_query', async (ctx) => {
-    await attempt(logger, 'handover_toast_failed', () => ctx.answerCallbackQuery({ text: handover.caseMoved }));
+    await attempt(logger, 'handover_toast_failed', () => ctx.answerCallbackQuery({ text: ctx.callbackQuery.data?.startsWith('m:') ? handover.board : handover.caseMoved }),
+    );
     await attempt(logger, 'handover_buttons_failed', async () => ctx.editMessageReplyMarkup());
   });
 
@@ -39,20 +37,17 @@ export function signpostComposer(username: string, logger: Logger): Composer<Bot
 
 /**
  * Takes the buttons off every stored card, turns each board into a notice
- * and leaves only /start in the command menus and the way to Rais in the bot's
- * profile. It sends no message, so a
- * restart may repeat it. It never throws.
+ * and leaves only /start in the command menus and the way to Rais in the
+ * bot's profile. It sends no message, so a restart may repeat it. It never
+ * throws.
  */
 export async function retireOldMessages({ api, routing, store, settings, logger, clock }: RetireDeps): Promise<void> {
   for (const { chatId } of workGroups(routing)) {
     await attempt(logger, 'handover_board_failed', async () => {
       const board = await settings.board(chatId);
       if (!board) return;
-      // The edit passes the confidential group's guard, unpinning alone would not.
-      const edited = await attempt(logger, 'handover_board_failed', () =>
-        api.editMessageText(chatId, board.messageId, handover.board),
-      );
-      if (edited) await api.unpinChatMessage(chatId, board.messageId);
+      await attempt(logger, 'handover_board_failed', () => api.editMessageText(chatId, board.messageId, handover.board));
+      await api.unpinChatMessage(chatId, board.messageId);
     });
   }
 

@@ -807,7 +807,8 @@ Other rules for managers:
   its description, each only when it differs from the current one.
 - With `HANDOVER_BOT` set the bot is only a signpost to the bot that feedback
   moved to: no member or reviewer flow, no card, push or hourly retry. The
-  daily retention job keeps running. See [DEPLOY.md](DEPLOY.md), "Handover to
+  daily retention job keeps running. It stays silent in a group it does not
+  know and does not leave it. See [DEPLOY.md](DEPLOY.md), "Handover to
   another bot".
 - Updates received: messages, button presses, and the bot's own membership
   changes (to leave unknown groups).

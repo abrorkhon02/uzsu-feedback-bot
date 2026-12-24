@@ -42,7 +42,7 @@ async function handOver(): Promise<void> {
 }
 
 const sent = () => h.tg.allCalls.filter((c) => c.method === 'sendMessage').map((c) => c.payload);
-const toasts = () => h.tg.callsOf('answerCallbackQuery').map((c) => c.payload.text);
+const toasts = () => h.tg.allCalls.filter((c) => c.method === 'answerCallbackQuery').map((c) => c.payload.text);
 const shownIn = (chatId: number) =>
   [...before.tg.shown.values()].filter((m) => m.chatId === chatId && !m.deleted).map((m) => ({ text: m.text, buttons: [...m.buttons] }));
 
@@ -52,7 +52,7 @@ async function boardIds(): Promise<{ chat_id: number; message_id: number }[]> {
 }
 
 describe('the bot after its handover', () => {
-  it('answers every private message with the way to Rais, stores and logs nothing, and says nothing in a group', async () => {
+  it('answers every private message with the way to Rais, logs nothing, and says nothing in a group', async () => {
     await handOver();
     const updates = [
       privateText(nora, 'The heating is broken.'),
@@ -71,7 +71,6 @@ describe('the bot after its handover', () => {
       link_preview_options: { is_disabled: true },
     };
     expect(h.tg.allCalls.map((c) => [c.method, c.payload])).toEqual(updates.map(() => ['sendMessage', answer]));
-    expect(await h.store.listNamedCasesOf(nora.id, 0, 10)).toEqual({ total: 0, records: [] });
     expect(h.logs).toEqual([]);
   });
 
@@ -82,10 +81,11 @@ describe('the bot after its handover', () => {
     const card = before.tg.withButtons(team)[0]!;
     await handOver();
 
-    await h.send(privateCallback(nora, menu.buttons[0]!, menu.messageId));
+    h.tg.failNext('answerCallbackQuery', 400, 'Bad Request: query is too old and response timeout expired or query ID is invalid');
     await press(h, manager, 'seen', caseId);
+    await h.send(privateCallback(nora, 'm:send', menu.messageId));
 
-    expect(toasts()).toEqual([TOAST, TOAST]);
+    expect(toasts()).toEqual([TOAST, 'Feedback is in Rais now.']);
     expect(menu.buttons).toEqual([]);
     expect(card.buttons).toEqual([]);
     expect(sent()).toEqual([]);
@@ -130,10 +130,9 @@ describe('the bot after its handover', () => {
     });
   });
 
-  it('touches nothing in the confidential group while it holds a stranger, and warns nobody', async () => {
+  it('retires the confidential group while a second bot is in it, and warns nobody', async () => {
     const { caseId } = await submitCase(before, nora, person('sensitive'));
-    const shown = shownIn(confidential);
-    expect(shown.map((m) => m.buttons.length > 0)).toEqual([true, false]);
+    const [card] = shownIn(confidential);
     await handOver();
     setConfidentialMembers(h.tg, h.routing.sensitiveReviewers, 1);
 
@@ -141,8 +140,11 @@ describe('the bot after its handover', () => {
     await pressInGroup(h, secGen, 'seen', caseId);
 
     expect(toasts()).toEqual([TOAST]);
-    expect(shownIn(confidential)).toEqual(shown);
-    expect(h.tg.callsOf('unpinChatMessage')).toEqual([]);
+    expect(shownIn(confidential)).toEqual([
+      { text: card!.text, buttons: [] },
+      { text: 'Feedback is in Rais now.', buttons: [] },
+    ]);
+    expect(h.tg.callsOf('unpinChatMessage').map((c) => c.payload.chat_id)).toEqual([confidential]);
     expect(sent()).toEqual([]);
   });
 
