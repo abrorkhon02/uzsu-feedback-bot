@@ -48,6 +48,8 @@ export class SensitiveGroupGuard {
     private readonly routing: RoutingConfig,
     private readonly logger: Logger,
     private readonly clock: Clock = systemClock,
+    /** Off after a handover: the warning speaks of a flow that has ended. */
+    private readonly warns = true,
   ) {}
 
   /** The confidential group's chat id, or null when none is configured. */
@@ -117,7 +119,7 @@ export class SensitiveGroupGuard {
       this.failing = false;
     } else if (!this.failing) {
       this.failing = true;
-      await this.warnReviewers();
+      if (this.warns) await this.warnReviewers();
     }
     return ok;
   }

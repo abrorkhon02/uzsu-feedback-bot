@@ -6,6 +6,7 @@ import { logError } from './logger';
 import { memberComposer } from './bot/member';
 import { reviewerFlow } from './bot/reviewer';
 import { syncProfile } from './bot/profile';
+import { retireOldMessages, signpostComposer } from './bot/signpost';
 import { teamComposer, topicCaseLookup } from './bot/team';
 import { Settings } from './services/settings';
 import { Board } from './services/board';
@@ -129,7 +130,7 @@ export function createApp(options: AppOptions): App {
     }
     return prev(method, payload, signal);
   });
-  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock);
+  const guard = new SensitiveGroupGuard(bot.api, options.routing, options.logger, clock, !options.handoverBot);
   bot.api.config.use(guardTransformer(options.routing, guard));
   const board = new Board(bot.api, TEAM_ROUTE, options.routing, options.store, settings, options.logger, clock);
   const sensitiveBoard = new Board(bot.api, SENSITIVE_ROUTE, options.routing, options.store, settings, options.logger, clock, () =>
@@ -192,39 +193,51 @@ export function createApp(options: AppOptions): App {
     if (ctx.chat.id === guard.chatId) guard.invalidate();
     return next();
   });
-  bot.use(
-    teamComposer({
-      routing: options.routing,
-      store: options.store,
-      delivery,
-      settings,
-      boards: [board, sensitiveBoard],
-      logger: options.logger,
-      api: bot.api,
-      now,
-      schedule,
-      topicCase,
-      askCaseReference: reviewers.askCaseReference,
-    }),
-  );
-  bot.use(reviewers.composer);
-  bot.use(
-    memberComposer({
-      routing: options.routing,
-      cases,
-      store: options.store,
-      delivery,
-      rateLimiter,
-      caps,
-      logger: options.logger,
-      sessions,
-      now,
-      sleep: options.sleep ?? realSleep,
-    }),
-  );
-  bot.on('callback_query', async (ctx) => {
-    await ctx.answerCallbackQuery({ text: toast.staleStep });
-  });
+  if (options.handoverBot) {
+    bot.use(signpostComposer(options.handoverBot, options.logger));
+  } else {
+    bot.use(
+      teamComposer({
+        routing: options.routing,
+        store: options.store,
+        delivery,
+        settings,
+        boards: [board, sensitiveBoard],
+        logger: options.logger,
+        api: bot.api,
+        now,
+        schedule,
+        topicCase,
+        askCaseReference: reviewers.askCaseReference,
+      }),
+    );
+    bot.use(reviewers.composer);
+    bot.use(
+      memberComposer({
+        routing: options.routing,
+        cases,
+        store: options.store,
+        delivery,
+        rateLimiter,
+        caps,
+        logger: options.logger,
+        sessions,
+        now,
+        sleep: options.sleep ?? realSleep,
+      }),
+    );
+    bot.on('callback_query', async (ctx) => {
+      await ctx.answerCallbackQuery({ text: toast.staleStep });
+    });
+  }
+
+  const startUp = async () => {
+    await delivery.reportPendingDms();
+    await pushes.dispatchDue().catch((error: unknown) => logError(options.logger, error, 'startup_push_failed'));
+    await syncProfile(bot.api, options.logger, options.routing);
+  };
+  const retire = () =>
+    retireOldMessages({ api: bot.api, routing: options.routing, store: options.store, settings, logger: options.logger, clock });
 
   return {
     bot,
@@ -232,6 +245,10 @@ export function createApp(options: AppOptions): App {
     delivery,
     sessions,
     pushes,
+    startUp: options.handoverBot ? retire : startUp,
+    runBatch: async () => {
+      if (!options.handoverBot) await delivery.runBatch();
+    },
     runRetention: () => runRetention(options.store, options.logger, clock, (record) => delivery.deleteCards(record)),
     purgeSessions: async () => sessions.purge() + (await reviewers.purgePrompts()),
     syncProfile: () => syncProfile(bot.api, options.logger, options.routing),

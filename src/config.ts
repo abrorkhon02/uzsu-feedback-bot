@@ -12,6 +12,10 @@ export const envSchema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, 'DATABASE_URL must be a postgresql:// URL'),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+  HANDOVER_BOT: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/, 'HANDOVER_BOT must be a bot username without @')
+    .optional(),
 });
 
 const userIdListSchema = z
