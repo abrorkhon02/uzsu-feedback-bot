@@ -20,6 +20,8 @@ import type { Logger } from './logger.types';
 export interface AppOptions {
   token: string;
   routing: RoutingConfig;
+  /** The bot feedback moved to (HANDOVER_BOT). With it set, this bot only points there. */
+  handoverBot?: string | undefined;
   store: CaseStore;
   logger: Logger;
   clock?: Clock;
@@ -40,6 +42,10 @@ export interface App {
   delivery: Delivery;
   sessions: PurgingMemoryStorage<SessionData>;
   pushes: SubmitterPushes;
+  /** The work done once at each start, after the bot knows its username. */
+  startUp: () => Promise<void>;
+  /** The hourly retry of failed deliveries; does nothing after a handover. */
+  runBatch: () => Promise<void>;
   runRetention: () => Promise<number>;
   purgeSessions: () => Promise<number>;
   syncProfile: () => Promise<ProfileSyncResult>;

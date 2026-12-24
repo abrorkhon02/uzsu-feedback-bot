@@ -37,7 +37,7 @@ TypeScript on Node 20.19 or later, grammY over long polling (no domain, webhook 
 | Path | Contents |
 |---|---|
 | `src/main.ts`, `src/app.ts` | Startup, config and wiring, bot start. |
-| `src/bot/` | Telegram handlers: the member builder and status views, reviewer card actions and forced-reply prompts, team-topic commands, access checks, in-memory session storage. |
+| `src/bot/` | Telegram handlers: the member builder and status views, the signpost after a handover, reviewer card actions and forced-reply prompts, team-topic commands, access checks, in-memory session storage. |
 | `src/copy/` | All user-facing text: member, reviewer and team messages, and command menus. |
 | `src/domain/` | Rules independent of Telegram: Berlin dates, status transitions, references and keys, limits, the rate limiter. |
 | `src/services/` | Case workflow, card rendering and delivery, the open-cases board, submitter pushes, the confidential group guard, retention, per-chat settings. |
@@ -58,6 +58,7 @@ Runtime environment variables, set in `.env` on the server only (mode 600):
 | `BOT_TOKEN` | Token from BotFather. Required; the bot refuses to start without it. |
 | `DATABASE_URL` | PostgreSQL URL of the bot's own database and role. Required. |
 | `LOG_LEVEL` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. Default `info`. |
+| `HANDOVER_BOT` | Optional username, without @, of the bot that feedback moved to. With it set, this bot only points there; see [docs/DEPLOY.md](docs/DEPLOY.md), "Handover to another bot". |
 
 `config/routing.json` is not committed. Create it from [`config/routing.example.json`](config/routing.example.json) and set mode 600 on it:
 

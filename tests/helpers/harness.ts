@@ -136,6 +136,10 @@ export async function createHarness(
      * bot, so it passes the membership check.
      */
     confidentialGroup?: boolean;
+    /** Sets HANDOVER_BOT: the bot only points to this one. */
+    handoverBot?: string;
+    /** The Telegram of an earlier harness, with the messages it shows (a restart). */
+    tg?: TelegramStub;
   } = {},
 ): Promise<Harness> {
   const logs: string[] = [];
@@ -149,7 +153,7 @@ export async function createHarness(
   const store = options.store ?? (await makeStore());
   const now = { value: new Date('2026-10-03T12:34:56.000Z') };
   const routing = structuredClone(ROUTING);
-  const tg = new TelegramStub();
+  const tg = options.tg ?? new TelegramStub();
   if (options.confidentialGroup) {
     routing.sensitive = { chatId: CHATS.confidential, topicId: CONFIDENTIAL_TOPIC };
     setConfidentialMembers(tg, routing.sensitiveReviewers);
@@ -173,6 +177,7 @@ export async function createHarness(
     schedule: (job, ms) => tg.scheduled.push({ job, ms }),
     pushSchedule: (job, ms) => pushTimers.push({ job, ms }),
     ...(options.caseOptions ? { caseOptions: options.caseOptions } : {}),
+    ...(options.handoverBot ? { handoverBot: options.handoverBot } : {}),
     ...(options.limits ? { limits: options.limits } : {}),
   });
   // bot.handleUpdate rethrows middleware errors; the polling loop of

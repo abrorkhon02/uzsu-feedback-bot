@@ -66,6 +66,8 @@ Set in `.env`:
 - `BOT_TOKEN`: the token from BotFather.
 - `DATABASE_URL`: `postgresql://feedbackbot:<generated password>@127.0.0.1:5432/uzsu_feedback?schema=public`
 - `LOG_LEVEL`: `info`.
+- `HANDOVER_BOT`: leave it out until feedback moves to another bot (section 5,
+  "Handover to another bot").
 
 Never set `DEBUG=grammy*` in this environment: grammY's debug output prints
 update payloads, which contain identities.
@@ -438,6 +440,39 @@ code, never with an id (`commands_sync_failed`, `group_commands_sync_failed`,
 `reviewer_commands_sync_failed`,
 `short_description_sync_failed`, `description_sync_failed`), and the bot
 starts anyway.
+
+### Handover to another bot
+
+`HANDOVER_BOT` in `.env` holds the username, without @, of the bot that
+feedback moved to. A restart with it set turns this bot into a signpost.
+
+- Every private message gets one answer with an "Open Rais" button that
+  opens `https://t.me/<HANDOVER_BOT>?start=feedback`. The message is not
+  stored or logged. The old reply keyboard stays, and its buttons lead to the
+  same answer.
+- A press on an old card gets the toast "This case is in Rais now.". A press in
+  the member's own flow, "Send" on a draft for example, gets "Nothing was sent
+  or changed here. Feedback has moved to Rais.". The message loses its buttons.
+  Groups get no other answer.
+- At each start the bot takes the buttons off every stored card, changes each
+  board to "Feedback is in Rais now.", unpins it, and leaves only /start in the
+  command menus. It sends no message, so a restart repeats nothing visible. A
+  message that is gone or refused is skipped and logged by name and code
+  (events `handover_..._failed`). The membership check of the confidential group
+  is off, since no case is written there any more and the other bot is in it.
+- No card, push or hourly retry goes out. The daily deletion 12 months after
+  closing keeps running.
+
+The `command menu` and `confidential group members` lines of `npm run smoke` compare with the old menus and
+fail while `HANDOVER_BOT` is set. So do its lines on the two descriptions of
+the bot, which point to Rais as well.
+
+To go back, first take the other bot out of the confidential group, or the
+membership check fails there and its cards go to the reviewers privately. Then
+remove the line and restart. The menus and descriptions return at the start and the
+board text with the next hourly job; `/whatsup` pins the board again. A card
+gets its buttons back with its next change or with `/case UZ-XXXX`. Cards and
+pushes that were still waiting at the handover go out then.
 
 ### Reviewer ids
 

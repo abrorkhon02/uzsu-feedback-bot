@@ -401,6 +401,9 @@ export class TelegramStub {
       case 'setMyCommands':
         this.profile.commands[scopeKey(payload.scope)] = payload.commands as BotCommand[];
         return true;
+      case 'deleteMyCommands':
+        delete this.profile.commands[scopeKey(payload.scope)];
+        return true;
       case 'getMyShortDescription':
         return { short_description: this.profile.shortDescription };
       case 'setMyShortDescription':
